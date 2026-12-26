@@ -624,7 +624,7 @@ impl<'a> PdfFile<'a> {
 
     // ---- streams -------------------------------------------------------------------------------
 
-    fn filter_specs(&mut self, dict: &Dict) -> Vec<FilterSpec> {
+    pub(super) fn filter_specs(&mut self, dict: &Dict) -> Vec<FilterSpec> {
         let filter = self.get(dict, "Filter");
         let names: Vec<String> = match &filter {
             Obj::Name(n) => vec![n.to_string()],

@@ -27,9 +27,12 @@
 //! listeners, DDE links, plug-ins, OLE frames, links that leave the package,
 //! thumbnails, signatures and embedded objects; see `odf.rs`.
 //!
-//! Legacy binary formats (`.doc`, `.xls`, `.ppt`), RTF and PDF are not
-//! rebuilt structurally: their safe export path is the flattened PDF produced
-//! by the Phase 3 renderer. [`sanitize`] reports them as unsupported.
+//! Legacy binary formats (`.doc`, `.xls`, `.ppt`), RTF, PDF and images are
+//! not rebuilt by [`sanitize`] itself (it returns [`SanitizeError::Unsupported`]):
+//! the sandbox guest handles them via [`sanitize_with`] using `arca-preview` —
+//! PDFs are rebuilt structurally, `.doc`/`.xls`/`.ppt`/RTF are rebuilt as
+//! macro-free OOXML, and PNG/JPEG/GIF/BMP images are re-encoded as clean PNGs —
+//! and every output passes the same verification checks.
 
 mod odf;
 mod opc;
@@ -39,7 +42,7 @@ use core::fmt;
 use arca_abi::{wire_enum, wire_struct};
 
 use crate::format::FileFormat;
-use crate::report::{Category, Severity, Verdict, XRayReport};
+use crate::report::{Category, Severity, ThreatKind, Verdict, XRayReport};
 use crate::{ScanPolicy, scan};
 
 /// What the sterilisation removes.
@@ -200,7 +203,7 @@ pub fn sanitize(
     } else {
         opc::rebuild(data, policy, options, before.format)?
     };
-    verified(bytes, format, actions, policy)
+    verified(bytes, format, actions, policy, options.strip_metadata)
 }
 
 /// Produces a sterile copy of a document whose format this crate cannot rebuild itself: the
@@ -219,15 +222,38 @@ pub fn sanitize_with(
         return Err(SanitizeError::Rejected(before.rejection));
     }
     let (bytes, format, actions) = rebuild(data)?;
-    verified(bytes, format, actions, policy)
+    verified(bytes, format, actions, policy, false)
 }
 
-/// Re-scans a rebuilt file; it is returned only if nothing active, remote or unreadable is left.
+/// Privacy findings that must be absent when metadata stripping is enabled.
+///
+/// Separate options govern tracked changes (`accept_revisions`), comments and
+/// co-author lists (`remove_comments`), and benign colour profiles
+/// (`ImageHiddenMetadata` at `Info` severity), so only findings directly tied
+/// to `strip_metadata` are rejected here.
+#[must_use]
+pub const fn is_stripped_metadata_leak(kind: ThreatKind) -> bool {
+    matches!(
+        kind,
+        ThreatKind::AuthorMetadata
+            | ThreatKind::LocalPathLeak
+            | ThreatKind::PrinterMetadata
+            | ThreatKind::EditingSessionIds
+            | ThreatKind::CustomProperties
+            | ThreatKind::ImageGpsLocation
+            | ThreatKind::ImageCameraIdentity
+            | ThreatKind::ImageEmbeddedThumbnail
+    )
+}
+
+/// Re-scans a rebuilt file; it is returned only if nothing active, remote,
+/// stripped-metadata or unreadable is left.
 fn verified(
     bytes: Vec<u8>,
     format: FileFormat,
     actions: Vec<SanitizeAction>,
     policy: &ScanPolicy,
+    strip_metadata: bool,
 ) -> Result<SanitizedDocument, SanitizeError> {
     let verification = scan(&bytes, policy);
     if verification.verdict == Verdict::Rejected {
@@ -256,6 +282,7 @@ fn verified(
         .filter(|f| {
             (f.kind.category() == Category::ActiveContent && f.severity >= Severity::Medium)
                 || (f.kind.category() == Category::RemoteContent && f.severity >= Severity::Medium)
+                || (strip_metadata && is_stripped_metadata_leak(f.kind))
         })
         .map(|f| format!("{:?} at {}", f.kind, f.location))
         .collect();

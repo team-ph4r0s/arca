@@ -13,15 +13,24 @@
 use crate::report::{RefKind, Severity, ThreatKind};
 use crate::{Ctx, ooxml};
 
-/// The arguments of a field instruction, each with whether it was written in quotes.
-fn split_tokens(instr: &str) -> Vec<(String, bool)> {
+/// Maximum number of tokens kept when splitting a field instruction.
+const MAX_TOKENS: usize = 4_096;
+
+/// The arguments of a field instruction, each with whether it was written in quotes,
+/// plus `true` if more than [`MAX_TOKENS`] tokens were present and parsing stopped early.
+fn split_tokens_checked(instr: &str) -> (Vec<(String, bool)>, bool) {
     let mut out = Vec::new();
     let mut chars = instr.chars().peekable();
-    while out.len() < 64 {
+    let mut truncated = false;
+    loop {
         while chars.peek().is_some_and(|c| c.is_whitespace()) {
             chars.next();
         }
         let Some(&first) = chars.peek() else { break };
+        if out.len() >= MAX_TOKENS {
+            truncated = true;
+            break;
+        }
         let mut arg = String::new();
         let quoted = first == '"' || first == '\u{201C}' || first == '\u{201D}';
         if quoted {
@@ -53,7 +62,20 @@ fn split_tokens(instr: &str) -> Vec<(String, bool)> {
         }
         out.push((arg, quoted));
     }
-    out
+    (out, truncated)
+}
+
+/// The arguments of a field instruction, each with whether it was written in quotes.
+fn split_tokens(instr: &str) -> Vec<(String, bool)> {
+    split_tokens_checked(instr).0
+}
+
+fn floor_char_boundary(s: &str, max: usize) -> usize {
+    let mut i = max.min(s.len());
+    while i > 0 && !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
 }
 
 /// Splits a field instruction into arguments (quotes and doubled backslashes
@@ -145,6 +167,8 @@ struct Open {
     instr: String,
     in_instr: bool,
     computed_keyword: bool,
+    in_quote: bool,
+    truncated: bool,
 }
 
 /// Follows `begin` / `separate` / `end` markers of nested fields.
@@ -156,6 +180,8 @@ pub(crate) struct Tracker {
     overflow: usize,
     /// `true` once a field nested deeper than [`Tracker::MAX_DEPTH`] was seen.
     pub(crate) too_deep: bool,
+    /// `true` once a field instruction exceeded [`Tracker::MAX_INSTR`] and was truncated.
+    pub(crate) truncated: bool,
 }
 
 impl Tracker {
@@ -178,20 +204,49 @@ impl Tracker {
             instr: String::new(),
             in_instr: true,
             computed_keyword: false,
+            in_quote: false,
+            truncated: false,
         });
         Some(index)
     }
 
     /// Instruction text of the innermost field (ignored once its result has started).
+    ///
+    /// Leading whitespace is skipped and runs of unquoted whitespace are collapsed to a
+    /// single space so padding cannot push a keyword or target past [`Tracker::MAX_INSTR`].
     pub(crate) fn push_text(&mut self, text: &str) {
         if self.overflow > 0 {
             return;
         }
-        if let Some(f) = self.stack.last_mut()
-            && f.in_instr
-            && f.instr.len() < Self::MAX_INSTR
-        {
-            f.instr.push_str(text);
+        let Some(f) = self.stack.last_mut() else { return };
+        if !f.in_instr || f.truncated {
+            return;
+        }
+        for c in text.chars() {
+            if c.is_whitespace() && !f.in_quote {
+                if f.instr.is_empty() || f.instr.ends_with(' ') {
+                    continue;
+                }
+                if f.instr.len() < Self::MAX_INSTR {
+                    f.instr.push(' ');
+                }
+                continue;
+            }
+            if !f.in_quote {
+                if (c == '"' || c == '\u{201C}' || c == '\u{201D}')
+                    && (f.instr.is_empty() || f.instr.ends_with(' '))
+                {
+                    f.in_quote = true;
+                }
+            } else if c == '"' || c == '\u{201C}' || c == '\u{201D}' {
+                f.in_quote = false;
+            }
+            if f.instr.len() + c.len_utf8() > Self::MAX_INSTR {
+                f.truncated = true;
+                self.truncated = true;
+                return;
+            }
+            f.instr.push(c);
         }
     }
 
@@ -221,7 +276,15 @@ impl Tracker {
             && parent.in_instr
         {
             match nest(&mut parent.instr, &f.instr) {
-                Nested::Merged => merged = true,
+                Nested::Merged => {
+                    merged = true;
+                    if parent.instr.len() > Self::MAX_INSTR {
+                        let cut = floor_char_boundary(&parent.instr, Self::MAX_INSTR);
+                        parent.instr.truncate(cut);
+                        parent.truncated = true;
+                        self.truncated = true;
+                    }
+                }
                 Nested::Keyword => parent.computed_keyword = true,
                 Nested::Argument => {}
             }
@@ -264,9 +327,83 @@ pub(crate) fn analyze_finished(ctx: &mut Ctx<'_>, f: &Finished, loc: &str) {
     analyze(ctx, &f.instr, loc);
 }
 
+fn record_include_targets(
+    ctx: &mut Ctx<'_>,
+    args: &[String],
+    kind: RefKind,
+    loc: &str,
+    display: &str,
+) {
+    let mut recorded_primary = false;
+    let mut remote_added = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if is_switch(arg) {
+            if matches!(arg.as_str(), "\\c" | "\\C")
+                && let Some(val) = iter.next()
+                && crate::url::leaves_package(val)
+            {
+                ooxml::record_external(ctx, val, kind, true, loc);
+                if !remote_added && crate::url::is_network(crate::url::classify(val)) {
+                    ctx.report.add(ThreatKind::RemoteFieldInclude, loc, display);
+                    remote_added = true;
+                }
+            }
+            continue;
+        }
+        if !recorded_primary {
+            ooxml::record_external(ctx, arg, kind, true, loc);
+            if !remote_added && crate::url::is_network(crate::url::classify(arg)) {
+                ctx.report.add(ThreatKind::RemoteFieldInclude, loc, display);
+                remote_added = true;
+            }
+            recorded_primary = true;
+        } else if crate::url::leaves_package(arg) {
+            ooxml::record_external(ctx, arg, kind, true, loc);
+            if !remote_added && crate::url::is_network(crate::url::classify(arg)) {
+                ctx.report.add(ThreatKind::RemoteFieldInclude, loc, display);
+                remote_added = true;
+            }
+        }
+    }
+}
+
+fn record_hyperlink_targets(ctx: &mut Ctx<'_>, args: &[String], loc: &str) {
+    let mut recorded_primary = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if is_switch(arg) {
+            // In Word, `\l` (bookmark), `\o` (ScreenTip), and `\t` (frame) take one argument.
+            if matches!(arg.as_str(), "\\l" | "\\L" | "\\o" | "\\O" | "\\t" | "\\T")
+                && let Some(val) = iter.next()
+                && crate::url::leaves_package(val)
+            {
+                ooxml::record_external(ctx, val, RefKind::Hyperlink, false, loc);
+            }
+            continue;
+        }
+        if !recorded_primary {
+            ooxml::record_external(ctx, arg, RefKind::Hyperlink, false, loc);
+            recorded_primary = true;
+        } else if crate::url::leaves_package(arg) {
+            ooxml::record_external(ctx, arg, RefKind::Hyperlink, false, loc);
+        }
+    }
+}
+
 /// Analyses one complete field instruction.
 pub(crate) fn analyze(ctx: &mut Ctx<'_>, instr: &str, loc: &str) {
-    let args = split_args(instr);
+    let (tokens, truncated) = split_tokens_checked(instr);
+    if truncated {
+        ctx.report.add(
+            ThreatKind::ScanLimitReached,
+            loc,
+            format!(
+                "field instruction exceeded the {MAX_TOKENS}-token analysis limit and was truncated"
+            ),
+        );
+    }
+    let args: Vec<String> = tokens.into_iter().map(|(a, _)| a).collect();
     let Some(keyword) = args.first() else { return };
     let kw = keyword.trim_start_matches('\\').to_ascii_uppercase();
     let display = arca_container::text::display_safe(instr.trim(), 300);
@@ -276,21 +413,27 @@ pub(crate) fn analyze(ctx: &mut Ctx<'_>, instr: &str, loc: &str) {
             ctx.report.add_with(ThreatKind::DdeField, sev, loc, display);
         }
         "INCLUDEPICTURE" | "INCLUDETEXT" | "IMPORT" | "INCLUDE" => {
-            if let Some(target) = args.get(1) {
-                let kind = if kw == "INCLUDEPICTURE" || kw == "IMPORT" {
-                    RefKind::Image
-                } else {
-                    RefKind::Field
-                };
-                ooxml::record_external(ctx, target, kind, true, loc);
-                if crate::url::is_network(crate::url::classify(target)) {
-                    ctx.report.add(ThreatKind::RemoteFieldInclude, loc, display);
-                }
-            }
+            let kind = if kw == "INCLUDEPICTURE" || kw == "IMPORT" {
+                RefKind::Image
+            } else {
+                RefKind::Field
+            };
+            record_include_targets(ctx, &args, kind, loc, &display);
         }
         "LINK" => {
-            if let Some(target) = args.get(2) {
+            let mut non_switch = args.iter().skip(1).filter(|a| !is_switch(a));
+            if let Some(class) = non_switch.next()
+                && crate::url::leaves_package(class)
+            {
+                ooxml::record_external(ctx, class, RefKind::ObjectLink, true, loc);
+            }
+            if let Some(target) = non_switch.next() {
                 ooxml::record_external(ctx, target, RefKind::ObjectLink, true, loc);
+            }
+            for extra in non_switch {
+                if crate::url::leaves_package(extra) {
+                    ooxml::record_external(ctx, extra, RefKind::ObjectLink, true, loc);
+                }
             }
             ctx.report.add_with(ThreatKind::ExternalObjectLink, Severity::Medium, loc, display);
         }
@@ -301,9 +444,7 @@ pub(crate) fn analyze(ctx: &mut Ctx<'_>, instr: &str, loc: &str) {
             ctx.report.add(ThreatKind::MacroButtonField, loc, display);
         }
         "HYPERLINK" => {
-            if let Some(target) = args.iter().skip(1).find(|a| !is_switch(a)) {
-                ooxml::record_external(ctx, target, RefKind::Hyperlink, false, loc);
-            }
+            record_hyperlink_targets(ctx, &args, loc);
         }
         _ => {}
     }
@@ -355,7 +496,7 @@ mod tests {
         t.push_text(" cmd");
         t.separate();
         let outer = t.end().unwrap();
-        assert_eq!(outer.instr, " DDEAUTO cmd");
+        assert_eq!(outer.instr, "DDEAUTO cmd");
         assert!(!outer.computed_keyword);
     }
 
@@ -392,5 +533,195 @@ mod tests {
         assert!(is_switch(r"\l"));
         assert!(!is_switch(r"\\host\share"));
         assert!(!is_switch(r"\attacker"));
+    }
+
+    fn test_ctx(policy: &crate::ScanPolicy) -> Ctx<'_> {
+        Ctx {
+            policy,
+            budget: arca_container::InflateBudget::new(
+                policy.inflate_budget,
+                policy.aggregate_ratio,
+                16 << 20,
+            ),
+            report: crate::report::ReportBuilder::new(policy.max_findings),
+            depth: 0,
+            top_format: crate::FileFormat::Docx,
+            attr_collisions: false,
+        }
+    }
+
+    #[test]
+    fn leading_whitespace_does_not_truncate_dde_or_includepicture() {
+        let policy = crate::ScanPolicy::default();
+        let mut ctx = test_ctx(&policy);
+
+        // Single-chunk leading whitespace before DDEAUTO.
+        let mut t = Tracker::default();
+        t.begin();
+        t.push_text(&format!("{}DDEAUTO cmd \"/c calc\"", " ".repeat(9_000)));
+        t.separate();
+        let f = t.end();
+        assert!(!t.truncated);
+        assert!(f.is_some());
+        if let Some(f) = f {
+            assert_eq!(f.instr, r#"DDEAUTO cmd "/c calc""#);
+            analyze_finished(&mut ctx, &f, "word/document.xml");
+        }
+        assert!(ctx.report.has(ThreatKind::DdeField));
+
+        // Chunked leading whitespace before INCLUDEPICTURE.
+        let mut t = Tracker::default();
+        t.begin();
+        for _ in 0..10 {
+            t.push_text(&" ".repeat(1_000));
+        }
+        t.push_text(r#"INCLUDEPICTURE "https://example.invalid/px.png" \d"#);
+        t.separate();
+        let f = t.end();
+        assert!(!t.truncated);
+        if let Some(f) = f {
+            analyze_finished(&mut ctx, &f, "word/document.xml");
+        }
+        assert!(ctx.report.has(ThreatKind::RemoteFieldInclude));
+        assert!(!ctx.report.has(ThreatKind::ScanLimitReached));
+    }
+
+    #[test]
+    fn interior_whitespace_does_not_hide_includepicture_target() {
+        let policy = crate::ScanPolicy::default();
+        let mut ctx = test_ctx(&policy);
+        let mut t = Tracker::default();
+        t.begin();
+        t.push_text("INCLUDEPICTURE");
+        t.push_text(&" ".repeat(9_000));
+        t.push_text(r#""https://example.invalid/px.png" \d"#);
+        t.separate();
+        let f = t.end();
+        assert!(!t.truncated);
+        if let Some(f) = f {
+            analyze_finished(&mut ctx, &f, "word/document.xml");
+        }
+        assert!(ctx.report.has(ThreatKind::RemoteFieldInclude));
+        assert!(
+            ctx.report.external_refs.iter().any(|r| r.target == "https://example.invalid/px.png")
+        );
+    }
+
+    #[test]
+    fn overlong_instruction_sets_truncated_and_stays_valid_utf8() {
+        // A 3-byte UTF-8 char straddling MAX_INSTR must truncate safely.
+        let mut t = Tracker::default();
+        t.begin();
+        t.push_text(&"a".repeat(Tracker::MAX_INSTR - 1));
+        assert!(!t.truncated);
+        t.push_text("€");
+        assert!(t.truncated);
+        let f = t.end();
+        assert!(f.is_some_and(|f| f.instr.len() == Tracker::MAX_INSTR - 1));
+
+        // Trailing spaces alone at MAX_INSTR must not mark truncated.
+        let mut t2 = Tracker::default();
+        t2.begin();
+        t2.push_text(&"a".repeat(Tracker::MAX_INSTR));
+        t2.push_text("   ");
+        assert!(!t2.truncated);
+        assert!(t2.end().is_some_and(|f| f.instr.len() == Tracker::MAX_INSTR));
+
+        // Non-whitespace bytes past MAX_INSTR must mark truncated.
+        let mut t3 = Tracker::default();
+        t3.begin();
+        t3.push_text(&"x".repeat(Tracker::MAX_INSTR + 500));
+        assert!(t3.truncated);
+        let f3 = t3.end();
+        assert!(f3.is_some_and(|f| f.instr.len() == Tracker::MAX_INSTR));
+    }
+
+    #[test]
+    fn nested_quote_overflow_sets_truncated() {
+        let mut t = Tracker::default();
+        t.begin();
+        t.push_text(&"a".repeat(Tracker::MAX_INSTR - 2));
+        t.begin();
+        t.push_text("QUOTE \"bcdef\"");
+        t.separate();
+        let inner = t.end();
+        assert!(inner.is_some_and(|f| f.merged));
+        assert!(t.truncated);
+        let outer = t.end();
+        assert!(outer.is_some_and(|f| f.instr.len() == Tracker::MAX_INSTR));
+    }
+
+    #[test]
+    fn hyperlink_with_many_switches_keeps_target_uri() {
+        let policy = crate::ScanPolicy::default();
+        let mut ctx = test_ctx(&policy);
+        let switches = "\\m ".repeat(70);
+        let instr = format!(r#"HYPERLINK {switches}"https://example.invalid/target""#);
+        analyze(&mut ctx, &instr, "word/document.xml");
+        assert!(ctx.report.external_refs.iter().any(|r| {
+            r.kind == RefKind::Hyperlink && r.target == "https://example.invalid/target"
+        }));
+        assert!(!ctx.report.has(ThreatKind::ScanLimitReached));
+    }
+
+    #[test]
+    fn hyperlink_exceeding_token_cap_reports_scan_limit() {
+        let policy = crate::ScanPolicy::default();
+        let mut ctx = test_ctx(&policy);
+        let switches = "\\m ".repeat(MAX_TOKENS + 10);
+        let instr = format!(r#"HYPERLINK {switches}"https://example.invalid/target""#);
+        analyze(&mut ctx, &instr, "word/document.xml");
+        assert!(ctx.report.has(ThreatKind::ScanLimitReached));
+    }
+
+    #[test]
+    fn switches_with_arguments_do_not_hide_targets() {
+        let policy = crate::ScanPolicy::default();
+        let mut ctx = test_ctx(&policy);
+
+        analyze(
+            &mut ctx,
+            r#"HYPERLINK \l bookmark "https://example.invalid/after-l""#,
+            "word/document.xml",
+        );
+        assert!(
+            ctx.report.external_refs.iter().any(|r| r.target == "https://example.invalid/after-l")
+        );
+
+        analyze(
+            &mut ctx,
+            r#"HYPERLINK \o "Click" "ms-msdt:/id PCWDiagnostic""#,
+            "word/document.xml",
+        );
+        assert!(ctx.report.has(ThreatKind::DangerousProtocolUri));
+
+        analyze(
+            &mut ctx,
+            r#"INCLUDEPICTURE \d \d "https://example.invalid/pic.png""#,
+            "word/document.xml",
+        );
+        assert!(ctx.report.has(ThreatKind::RemoteFieldInclude));
+
+        analyze(
+            &mut ctx,
+            r#"INCLUDETEXT \c HTML "https://example.invalid/doc.html""#,
+            "word/document.xml",
+        );
+        assert!(
+            ctx.report
+                .external_refs
+                .iter()
+                .any(|r| r.kind == RefKind::Field && r.target == "https://example.invalid/doc.html")
+        );
+
+        analyze(
+            &mut ctx,
+            r#"LINK \a \a Excel.Sheet.12 "https://example.invalid/x.xlsx""#,
+            "word/document.xml",
+        );
+        assert!(ctx.report.external_refs.iter().any(|r| {
+            r.kind == RefKind::ObjectLink && r.target == "https://example.invalid/x.xlsx"
+        }));
+        assert!(ctx.report.has(ThreatKind::ExternalObjectLink));
     }
 }

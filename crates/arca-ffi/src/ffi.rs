@@ -1,5 +1,3 @@
-// SAFETY: the caller passes `len` readable bytes at `password` (or null with 0).
-// SAFETY: the caller passes `len` readable bytes at `data` (or null with 0).
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPLv3 section 7: see LICENSE_ADDITIONAL_TERMS.md in the repository root.
 
@@ -47,17 +45,28 @@ impl ArcaBuffer {
         Self { data: null_mut(), len: 0 }
     }
 
-    /// Creates an `ArcaBuffer` from a `Vec<u8>`.
+    /// Creates an `ArcaBuffer` from a `Vec<u8>` without leaving an unwiped copy behind.
+    ///
+    /// When `v` has spare capacity, its bytes are copied into an exact-sized `Box<[u8]>` and
+    /// the original buffer is wiped with `zeroize` before being freed, so
+    /// `Vec::into_boxed_slice` never reallocates and frees unwiped plaintext.
     #[must_use]
-    pub fn from_vec(v: Vec<u8>) -> Self {
-        let boxed: Box<[u8]> = v.into_boxed_slice();
-        let len = boxed.len();
+    pub fn from_vec(mut v: Vec<u8>) -> Self {
+        let len = v.len();
         if len == 0 {
-            Self::empty()
-        } else {
-            let ptr = Box::into_raw(boxed) as *mut u8;
-            Self { data: ptr, len }
+            v.zeroize();
+            return Self::empty();
         }
+        let boxed: Box<[u8]> = if v.capacity() == len {
+            v.into_boxed_slice()
+        } else {
+            let boxed = Box::<[u8]>::from(v.as_slice());
+            v.zeroize();
+            drop(v);
+            boxed
+        };
+        let ptr = Box::into_raw(boxed) as *mut u8;
+        Self { data: ptr, len }
     }
 }
 
@@ -71,14 +80,16 @@ impl ArcaBuffer {
 /// one); the caller must not use its pointer afterwards.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_buffer_free(buf: ArcaBuffer) {
-    if !buf.data.is_null() && buf.len > 0 {
-        let slice = core::ptr::slice_from_raw_parts_mut(buf.data, buf.len);
-        // SAFETY: buf.data was allocated via Box::into_raw with length buf.len (the caller
-        // guarantees it came from this library and was not freed before).
-        let mut boxed: Box<[u8]> = unsafe { Box::from_raw(slice) };
-        boxed.zeroize();
-        drop(boxed);
-    }
+    guard((), || {
+        if !buf.data.is_null() && buf.len > 0 && isize::try_from(buf.len).is_ok() {
+            let slice = core::ptr::slice_from_raw_parts_mut(buf.data, buf.len);
+            // SAFETY: buf.data was allocated via Box::into_raw with length buf.len (the caller
+            // guarantees it came from this library and was not freed before).
+            let mut boxed: Box<[u8]> = unsafe { Box::from_raw(slice) };
+            boxed.zeroize();
+            drop(boxed);
+        }
+    });
 }
 
 /// Clears `*out` (when it can be written) and answers [`Status::BadArgument`].
@@ -230,13 +241,31 @@ pub extern "C" fn arca_is_init() -> i32 {
     guard(0, || if api::is_init() { 1 } else { 0 })
 }
 
+/// Checks the embedded WebAssembly guest against its build-time SHA-256 and prepares it in
+/// memory once per process, avoiding repeated validation on each `arca_run`.
+///
+/// Idempotent and safe to call before [`arca_init`]. Returns 0 (`Status::Ok`),
+/// `Status::NotReady` if no guest is embedded, or `Status::Fault` if validation fails.
+#[unsafe(no_mangle)]
+pub extern "C" fn arca_preload_guest() -> i32 {
+    guard(Status::Fault.code(), api::preload_guest)
+}
+
 /// Writes engine and guest metadata JSON into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_info(out: *mut ArcaBuffer) -> i32 {
     optional_buffer_result(out, api::info)
 }
 
 /// Runs the built-in self-test and writes its JSON report into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_self_test(out: *mut ArcaBuffer) -> i32 {
     optional_buffer_result(out, api::self_test)
@@ -257,6 +286,10 @@ pub extern "C" fn arca_doc_new(max_bytes: i64) -> i64 {
 /// Appends a byte chunk to the document.
 ///
 /// Returns 0 on success or a status error code.
+///
+/// # Safety
+///
+/// When `len > 0`, `data` must be null or point to `len` readable bytes valid for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_doc_append(doc: i64, data: *const u8, len: usize) -> i32 {
     guard(Status::Fault.code(), || {
@@ -290,6 +323,10 @@ pub unsafe extern "C" fn arca_doc_read_fd(doc: i64, fd: i32) -> i64 {
 /// Remembers the password (UTF-8) for subsequent runs over the document.
 ///
 /// Passing `len = 0` clears the password.
+///
+/// # Safety
+///
+/// When `len > 0`, `password` must be null or point to `len` readable bytes valid for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_doc_set_password(doc: i64, password: *const u8, len: usize) -> i32 {
     guard(Status::Fault.code(), || {
@@ -346,6 +383,7 @@ pub extern "C" fn arca_job_free(job: i64) {
 /// Runs an operation synchronously (blocking).
 ///
 /// `op`: 1 = Scan, 2 = Sanitize, 3 = Preview, 4 = Render, 5 = Image.
+/// For `ARCA_OP_IMAGE`, `flags` is interpreted as an unsigned 32-bit image identifier bit pattern.
 /// Returns a positive outcome handle, or a negative `-status` code.
 #[unsafe(no_mangle)]
 pub extern "C" fn arca_run(job: i64, doc: i64, op: i32, flags: i32) -> i64 {
@@ -363,54 +401,86 @@ pub extern "C" fn arca_outcome_status(outcome: i64) -> i32 {
 }
 
 /// Writes outcome diagnostics JSON into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_outcome_info(outcome: i64, out: *mut ArcaBuffer) -> i32 {
     buffer_result(out, || api::outcome_info(outcome))
 }
 
 /// Writes the threat X-ray report JSON into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_outcome_report(outcome: i64, out: *mut ArcaBuffer) -> i32 {
     buffer_result(out, || api::report(outcome))
 }
 
 /// Writes preview metadata JSON (sections, counts, notices) into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_outcome_preview_meta(outcome: i64, out: *mut ArcaBuffer) -> i32 {
     buffer_result(out, || api::preview_meta(outcome))
 }
 
 /// Writes a page of preview items JSON into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_outcome_preview_items(
     outcome: i64,
-    section: i32,
-    from: i64,
-    count: i32,
+    section: u32,
+    from: u64,
+    count: u32,
     out: *mut ArcaBuffer,
 ) -> i32 {
     buffer_result(out, || api::preview_items(outcome, section, from, count))
 }
 
 /// Writes rendered page primitives JSON into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_outcome_page(outcome: i64, out: *mut ArcaBuffer) -> i32 {
     buffer_result(out, || api::page(outcome))
 }
 
 /// Writes picture metadata facts JSON into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_outcome_image_info(outcome: i64, out: *mut ArcaBuffer) -> i32 {
     buffer_result(out, || api::image_info(outcome))
 }
 
 /// Writes premultiplied RGBA pixel bytes (4 bytes per pixel) into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_outcome_image_pixels(outcome: i64, out: *mut ArcaBuffer) -> i32 {
     buffer_result(out, || api::image_pixels(outcome))
 }
 
 /// Writes description JSON of a sterile copy into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_outcome_sanitized_info(outcome: i64, out: *mut ArcaBuffer) -> i32 {
     buffer_result(out, || api::sanitized_info(outcome))
@@ -426,6 +496,10 @@ pub extern "C" fn arca_outcome_sanitized_len(outcome: i64) -> i64 {
 }
 
 /// Writes the full byte contents of the sterile copy into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_outcome_sanitized_bytes(outcome: i64, out: *mut ArcaBuffer) -> i32 {
     buffer_result(out, || api::sanitized_bytes(outcome))
@@ -461,12 +535,21 @@ pub extern "C" fn arca_outcome_free(outcome: i64) {
 // ---------------------------------------------------------------------------
 
 /// Writes the "About & Support" screen JSON into `out` (`lang`: 0 = Ru, 1 = En).
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_about(lang: i32, out: *mut ArcaBuffer) -> i32 {
     buffer_result_direct(out, || api::about(lang))
 }
 
 /// Writes the Patron Passport JSON into `out` for a given 36-byte record.
+///
+/// # Safety
+///
+/// When `record_len > 0`, `record` must be null or point to `record_len` readable bytes valid for
+/// the call. `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_passport(
     lang: i32,
@@ -483,6 +566,11 @@ pub unsafe extern "C" fn arca_passport(
 }
 
 /// Updates the 36-byte patron record after one document and writes it into `out`.
+///
+/// # Safety
+///
+/// When `record_len > 0`, `record` must be null or point to `record_len` readable bytes valid for
+/// the call. `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_passport_update(
     record: *const u8,
@@ -500,6 +588,11 @@ pub unsafe extern "C" fn arca_passport_update(
 }
 
 /// Local statistics: the blob after one scan (verdict = wire tag 0..4), written into `out`.
+///
+/// # Safety
+///
+/// When `blob_len > 0`, `blob` must be null or point to `blob_len` readable bytes valid for the
+/// call. `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_stats_record_scan(
     blob: *const u8,
@@ -517,6 +610,11 @@ pub unsafe extern "C" fn arca_stats_record_scan(
 }
 
 /// Local statistics: the blob after a sterile copy (1) or an opened picture (2).
+///
+/// # Safety
+///
+/// When `blob_len > 0`, `blob` must be null or point to `blob_len` readable bytes valid for the
+/// call. `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_stats_record_event(
     blob: *const u8,
@@ -532,6 +630,11 @@ pub unsafe extern "C" fn arca_stats_record_event(
 }
 
 /// Local statistics: the flat all-time totals as JSON.
+///
+/// # Safety
+///
+/// When `blob_len > 0`, `blob` must be null or point to `blob_len` readable bytes valid for the
+/// call. `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_stats_summary(
     blob: *const u8,
@@ -546,6 +649,11 @@ pub unsafe extern "C" fn arca_stats_summary(
 }
 
 /// Local statistics: the Patron Passport JSON built from the statistics blob.
+///
+/// # Safety
+///
+/// When `blob_len > 0`, `blob` must be null or point to `blob_len` readable bytes valid for the
+/// call. `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_stats_passport(
     lang: i32,
@@ -579,6 +687,10 @@ pub extern "C" fn arca_reminder_refine(
 }
 
 /// Reminder rules: what to do when the reminder fires, as JSON.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_reminder_on_fire(
     now_ms: i64,
@@ -595,6 +707,10 @@ pub unsafe extern "C" fn arca_reminder_on_fire(
 }
 
 /// Reminder rules: what to do with the stored time when the app starts, as JSON.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_reminder_on_start(
     next_ms: i64,
@@ -621,18 +737,32 @@ pub extern "C" fn arca_reminder_item_count() -> i32 {
 
 /// Writes the extra support addresses (wallets, Boosty) as JSON into `out`; the list is empty
 /// until the owner configures it.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_extra_support(out: *mut ArcaBuffer) -> i32 {
     buffer_result_direct(out, api::extra_support)
 }
 
 /// Writes license text into `out` (`0` = AGPLv3, `1` = Additional Terms Ru, `2` = En).
+///
+/// Returns `Status::BadArgument` when `which` is out of range.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_license_text(which: i32, out: *mut ArcaBuffer) -> i32 {
-    optional_buffer_result(out, || api::license_text(which))
+    buffer_result(out, || api::license_text(which).ok_or(Status::BadArgument))
 }
 
 /// Writes release readiness JSON into `out`.
+///
+/// # Safety
+///
+/// `out` must be null or point to a writable, properly aligned [`ArcaBuffer`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn arca_release_info(out: *mut ArcaBuffer) -> i32 {
     buffer_result_direct(out, api::release_info)
@@ -720,6 +850,58 @@ mod tests {
     #[test]
     fn the_abi_version_is_the_engine_s() {
         assert_eq!(arca_abi_version(), arca_engine::ABI_VERSION);
+    }
+
+    #[test]
+    fn buffer_from_vec_with_spare_capacity_round_trips_and_frees() {
+        let mut v = Vec::with_capacity(1024);
+        v.extend_from_slice(b"secret-payload");
+        assert!(v.capacity() > v.len());
+
+        let buf = ArcaBuffer::from_vec(v);
+        assert_eq!(buf.len, b"secret-payload".len());
+        assert!(!buf.data.is_null());
+        let slice = unsafe { core::slice::from_raw_parts(buf.data, buf.len) };
+        assert_eq!(slice, b"secret-payload");
+        unsafe {
+            arca_buffer_free(buf);
+        }
+
+        let empty_cap = Vec::with_capacity(64);
+        let empty_buf = ArcaBuffer::from_vec(empty_cap);
+        assert!(empty_buf.data.is_null());
+        assert_eq!(empty_buf.len, 0);
+    }
+
+    #[test]
+    fn license_text_invalid_which_returns_bad_argument() {
+        let mut out = ArcaBuffer::empty();
+        unsafe {
+            assert_eq!(arca_license_text(-1, &raw mut out), Status::BadArgument.code());
+            assert!(out.data.is_null());
+            assert_eq!(arca_license_text(99, &raw mut out), Status::BadArgument.code());
+            assert!(out.data.is_null());
+            assert_eq!(arca_license_text(0, &raw mut out), Status::Ok.code());
+            assert!(!out.data.is_null());
+            arca_buffer_free(out);
+        }
+    }
+
+    #[test]
+    fn preview_items_accepts_unsigned_header_types() {
+        unsafe {
+            assert_eq!(
+                arca_outcome_preview_items(0, u32::MAX, u64::MAX, u32::MAX, null_mut()),
+                Status::BadArgument.code()
+            );
+        }
+    }
+
+    #[test]
+    fn preload_guest_reports_not_ready_without_guest() {
+        if !api::has_guest() {
+            assert_eq!(arca_preload_guest(), Status::NotReady.code());
+        }
     }
 }
 

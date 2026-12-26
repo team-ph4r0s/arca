@@ -1,6 +1,8 @@
 //! OpenDocument packages (`.odt .ods .odp .odg`): Basic macros, scripts,
 //! event listeners, linked content, metadata and encryption.
 
+use std::borrow::Cow;
+
 use arca_container::xml;
 use arca_container::zip::ZipArchive;
 use quick_xml::events::BytesStart;
@@ -9,8 +11,28 @@ use crate::format::{FileFormat, odf_format_from_mimetype};
 use crate::report::{
     MacroIntent, MacroLanguage, MacroModule, MetaKey, RefKind, Severity, ThreatKind,
 };
-use crate::xmlwalk::{self, Ancestors, NoopVisitor, Visitor};
+use crate::xmlwalk::{self, Ancestors, Visitor};
 use crate::{Abort, Ctx, formulas, macro_analysis, memfind_ci, ooxml, url};
+
+/// Matches `formulas::MAX_FORMULA_CHARS` so truncated formulas report a coverage gap.
+const MAX_FORMULA_CHARS: usize = 8_192;
+/// Matches the pipe scan cap in `formulas::assess`.
+const MAX_FORMULA_PIPES: usize = 64;
+
+/// Replaces non-space whitespace (`\t`, `\n`, `\r`, Unicode spaces) with ASCII space so
+/// `formulas::assess` and `formulas::url_uses` do not miss `FUNC\t(...)` bypasses.
+fn normalize_formula_ws(formula: &str) -> Cow<'_, str> {
+    if formula.chars().any(|c| c.is_whitespace() && c != ' ') {
+        Cow::Owned(formula.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect())
+    } else {
+        Cow::Borrowed(formula)
+    }
+}
+
+fn formula_hits_limit(formula: &str) -> bool {
+    formula.chars().nth(MAX_FORMULA_CHARS).is_some()
+        || formula.bytes().filter(|&b| b == b'|').nth(MAX_FORMULA_PIPES).is_some()
+}
 
 /// Scans an ODF package.
 pub(crate) fn scan(
@@ -160,20 +182,30 @@ fn scan_package(
         }
         if lname.ends_with(".xml") || lname.ends_with(".rdf") {
             if let Some(bytes) = ctx.read_member(zip, entry, &loc)? {
-                if lname == "meta.xml" {
+                if lname == "meta.xml" || lname.ends_with("/meta.xml") {
                     meta(ctx, &bytes, &loc)?;
-                } else if lname == "settings.xml" {
-                    settings(ctx, &bytes, &loc)?;
-                } else if lname == "content.xml"
-                    || lname == "styles.xml"
-                    || lname.ends_with("/content.xml")
-                    || lname.ends_with("/styles.xml")
-                    || lname.starts_with("dialogs/")
-                {
                     let mut v = ContentVisitor { loc: loc.clone() };
                     xmlwalk::walk(ctx, &bytes, &loc, &mut v)?;
+                } else if lname == "settings.xml" || lname.ends_with("/settings.xml") {
+                    settings(ctx, &bytes, &loc)?;
+                    let mut v = ContentVisitor { loc: loc.clone() };
+                    xmlwalk::walk(ctx, &bytes, &loc, &mut v)?;
+                } else if lname.ends_with("/meta-inf/manifest.xml") {
+                    let mut v = ManifestVisitor { loc: loc.clone(), encrypted: 0 };
+                    xmlwalk::walk(ctx, &bytes, &loc, &mut v)?;
+                    if v.encrypted > 0 {
+                        ctx.report.add(
+                            ThreatKind::EncryptedDocument,
+                            &loc,
+                            format!(
+                                "{} encrypted member(s); contents cannot be inspected without the password",
+                                v.encrypted
+                            ),
+                        );
+                    }
                 } else {
-                    xmlwalk::walk(ctx, &bytes, &loc, &mut NoopVisitor)?;
+                    let mut v = ContentVisitor { loc: loc.clone() };
+                    xmlwalk::walk(ctx, &bytes, &loc, &mut v)?;
                 }
             }
             continue;
@@ -307,16 +339,44 @@ struct ContentVisitor {
 impl Visitor for ContentVisitor {
     fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, anc: &Ancestors) {
         let local = xml::local_name(e);
-        if matches!(local, "table-cell" | "covered-table-cell") {
+        if matches!(local, "table-cell" | "covered-table-cell")
+            || e.attributes_raw().contains("formula")
+        {
             // Every `formula` attribute counts, whatever its prefix: a consumer picks the one
             // in the right namespace, and the scanner cannot tell which that is.
             for raw in xmlwalk::attr_all(e, "formula") {
-                let formula = formulas::strip_odf_prefix(&raw);
-                formulas::report(ctx, formula, &self.loc);
-                for doc in formulas::odf_document_refs(formula) {
+                let stripped = formulas::strip_odf_prefix(&raw).trim();
+                let formula = normalize_formula_ws(stripped);
+                if formula_hits_limit(&formula) {
+                    ctx.report.add(
+                        ThreatKind::ScanLimitReached,
+                        &self.loc,
+                        "formula exceeds analysis limit",
+                    );
+                }
+                formulas::report(ctx, &formula, &self.loc);
+                for doc in formulas::odf_document_refs(&formula) {
                     ooxml::record_external(ctx, &doc, RefKind::WorkbookLink, true, &self.loc);
                 }
             }
+        }
+        if local == "script"
+            || (anc.last().is_some_and(|a| a == "scripts") && local != "event-listeners")
+        {
+            let lang = xml::attr(e, "language").unwrap_or_default();
+            let detail = if lang.is_empty() {
+                format!("<{local}> embedded script element")
+            } else {
+                format!("<{local}> embedded script element ({lang})")
+            };
+            ctx.report.add(ThreatKind::EmbeddedScript, &self.loc, detail);
+        }
+        if matches!(local, "plugin" | "applet" | "floating-frame" | "object-ole") {
+            ctx.report.add(
+                ThreatKind::OleObject,
+                &self.loc,
+                format!("<{local}> embedded active object"),
+            );
         }
         if matches!(local, "dde-source" | "dde-link" | "dde-connection-decl") {
             let part = |name| xml::attr(e, name).unwrap_or_default();
@@ -366,9 +426,8 @@ impl Visitor for ContentVisitor {
             let (kind, auto) = match local {
                 "image" | "fill-image" => (RefKind::Image, true),
                 "a" => (RefKind::Hyperlink, false),
-                "section-source" | "table-source" | "plugin" | "applet" | "object" | "frame" => {
-                    (RefKind::Frame, true)
-                }
+                "section-source" | "table-source" | "plugin" | "applet" | "object"
+                | "object-ole" | "frame" | "floating-frame" => (RefKind::Frame, true),
                 "template" => (RefKind::Template, true),
                 _ if anc.iter().any(|a| a == "form") => (RefKind::DataConnection, false),
                 _ => (RefKind::Other, true),
@@ -578,5 +637,59 @@ mod tests {
         assert_eq!(iso_duration_minutes("P1DT1H"), Some(1500));
         assert_eq!(iso_duration_minutes("PT45S"), Some(0));
         assert_eq!(iso_duration_minutes("garbage"), None);
+    }
+
+    #[test]
+    fn active_elements_and_extra_xml_prevent_clean() {
+        use crate::report::Verdict;
+        use crate::scan_default;
+        use arca_container::zip::writer::{Compression, ZipWriter};
+
+        let make_odt = |content: &str, extra: &[(&str, &[u8])]| {
+            let mut z = ZipWriter::new();
+            z.add("mimetype", b"application/vnd.oasis.opendocument.text", Compression::Stored)
+                .unwrap_or(());
+            z.add("content.xml", content.as_bytes(), Compression::Deflated).unwrap_or(());
+            for (name, bytes) in extra {
+                z.add(name, bytes, Compression::Deflated).unwrap_or(());
+            }
+            z.finish().unwrap_or_default()
+        };
+
+        let base_start = r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">"#;
+        let base_end = "</office:document-content>";
+
+        for snippet in [
+            "<office:scripts><office:script/></office:scripts>",
+            "<office:script>Sub Main()\nEnd Sub</office:script>",
+            "<draw:plugin/>",
+            "<draw:applet/>",
+            "<draw:floating-frame/>",
+            "<draw:object-ole/>",
+        ] {
+            let odt = make_odt(&format!("{base_start}{snippet}{base_end}"), &[]);
+            let r = scan_default(&odt);
+            assert_eq!(r.verdict, Verdict::ActiveContentNeutralized, "snippet: {snippet}");
+        }
+
+        let extra_xml = format!("{base_start}<draw:plugin/>{base_end}");
+        let odt_extra = make_odt(
+            &format!("{base_start}{base_end}"),
+            &[("custom/hidden.xml", extra_xml.as_bytes())],
+        );
+        assert_eq!(scan_default(&odt_extra).verdict, Verdict::ActiveContentNeutralized);
+
+        let ws_formula = format!(
+            r#"{base_start}<table:table-cell table:formula="of:=WEBSERVICE&#9;(&quot;http://evil.example/&quot;)"/>{base_end}"#
+        );
+        let r_ws = scan_default(&make_odt(&ws_formula, &[]));
+        assert!(r_ws.has(ThreatKind::DangerousFormula), "{:#?}", r_ws.findings);
+
+        let huge_formula = format!(
+            r#"{base_start}<table:table-cell table:formula="of:={}"/>{base_end}"#,
+            "A1+".repeat(3_000) + "1"
+        );
+        let r_huge = scan_default(&make_odt(&huge_formula, &[]));
+        assert!(r_huge.has(ThreatKind::ScanLimitReached), "{:#?}", r_huge.findings);
     }
 }

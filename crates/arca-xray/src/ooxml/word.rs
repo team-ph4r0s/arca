@@ -273,6 +273,13 @@ pub(crate) fn scan_body(
             "fields are nested deeper than the scanner follows; the inner ones were not inspected",
         );
     }
+    if v.tracker.truncated {
+        ctx.report.add(
+            ThreatKind::ScanLimitReached,
+            loc,
+            "a field instruction exceeded the analysis limit and was truncated",
+        );
+    }
     if v.hidden_runs > 0 {
         ctx.report.add(
             ThreatKind::HiddenText,
@@ -400,11 +407,51 @@ pub(crate) fn scan_vml(ctx: &mut Ctx<'_>, bytes: &[u8], loc: &str) -> Result<(),
 mod tests {
     use super::*;
 
+    fn docx_with_instr(instr_xml: &str) -> Vec<u8> {
+        let body = format!(
+            "<w:p>\
+             <w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>\
+             <w:r><w:instrText xml:space=\"preserve\">{instr_xml}</w:instrText></w:r>\
+             <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>\
+             <w:r><w:t>x</w:t></w:r>\
+             <w:r><w:fldChar w:fldCharType=\"end\"/></w:r>\
+             </w:p>"
+        );
+        let mut o = crate::tests::fixtures::docx();
+        o.set("word/document.xml", crate::tests::fixtures::document(&body));
+        o.build()
+    }
+
     #[test]
     fn dark_colors() {
         assert!(is_dark_hex("000000"));
         assert!(is_dark_hex("1F1F1F"));
         assert!(!is_dark_hex("FFFFFF"));
         assert!(!is_dark_hex("auto"));
+    }
+
+    #[test]
+    fn truncated_field_instruction_reports_scan_limit() {
+        let instr = format!("DDEAUTO {}", "a".repeat(9_000));
+        let report = crate::scan_default(&docx_with_instr(&instr));
+        assert!(report.has(ThreatKind::DdeField));
+        assert!(report.has(ThreatKind::ScanLimitReached));
+    }
+
+    #[test]
+    fn cdata_field_instruction_is_scanned() {
+        let report = crate::scan_default(&docx_with_instr("<![CDATA[DDEAUTO cmd]]>"));
+        assert!(report.has(ThreatKind::DdeField));
+    }
+
+    #[test]
+    fn padded_includepicture_field_is_detected_without_truncation() {
+        let instr = format!(
+            "{}INCLUDEPICTURE &quot;https://example.invalid/px.png&quot; \\d",
+            " ".repeat(9_000)
+        );
+        let report = crate::scan_default(&docx_with_instr(&instr));
+        assert!(report.has(ThreatKind::RemoteFieldInclude));
+        assert!(!report.has(ThreatKind::ScanLimitReached));
     }
 }

@@ -16,9 +16,11 @@
 //! * old revisions, deleted objects and bytes after the last `%%EOF` are not reachable from the
 //!   pages, so they do not survive either.
 //!
-//! Content streams, fonts and pictures are copied byte for byte (still compressed): nothing is
-//! decoded, so nothing in the copy depends on a decoder being correct. The file is written
-//! with a classic cross-reference table, in a fixed order, so the result is reproducible.
+//! Content streams and raw font programs (plus `JBIG2Decode`/`JPXDecode` image streams) are
+//! copied byte for byte without decoding their codecs. When `strip_metadata` is enabled,
+//! `DCTDecode` JPEG streams have APP/COM metadata segments and trailing bytes stripped in place
+//! (segment-by-segment, without decoding pixels). The file is written with a classic
+//! cross-reference table, in a fixed order, so the result is reproducible.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -51,6 +53,7 @@ const DROP_KEYS: &[&str] = &[
     "Metadata",
     "PieceInfo",
     "Thumb",
+    "StructParent",
     "StructParents",
     "StructTreeRoot",
     "EmbeddedFile",
@@ -136,6 +139,8 @@ struct Cleaner<'f, 'a> {
     /// (`/Font << ... >>` and the like) inside one: written without dropping keys by name.
     resource_dicts: HashSet<u32>,
     name_maps: HashSet<u32>,
+    strip_metadata: bool,
+    scrubbed_jpegs: u64,
     bytes: usize,
     max_bytes: usize,
     overflow: bool,
@@ -310,6 +315,10 @@ impl Cleaner<'_, '_> {
             if DROP_KEYS.contains(&&**k) || extra_drop.contains(&&**k) {
                 continue;
             }
+            if matches!(&**k, "FontFile" | "FontFile2" | "FontFile3") {
+                // Font programs are passed through untouched (no font re-encoder in the sandbox);
+                // surface this as a notice once ActionKind gains a non-destructive variant.
+            }
             out.push(b' ');
             name(k, out);
             out.push(b' ');
@@ -324,16 +333,52 @@ impl Cleaner<'_, '_> {
             out.extend_from_slice(b"null");
             return;
         }
-        let raw = self.pdf.raw(s).into_owned();
+        let filters = self.pdf.filter_specs(&s.dict);
+        // `JBIG2Decode` and `JPXDecode` streams are copied untouched (not decoded by arca-image);
+        // surface this as a notice once ActionKind gains a non-destructive variant.
+        let mut raw = self.pdf.raw(s).into_owned();
+        let mut rewrite_filter_dct = false;
+        if self.strip_metadata && filters.last().is_some_and(|f| f.name == "DCTDecode") {
+            if filters.len() == 1 {
+                if let Some(scrubbed) = strip_jpeg_metadata(&raw) {
+                    raw = scrubbed;
+                    self.scrubbed_jpegs = self.scrubbed_jpegs.saturating_add(1);
+                }
+            } else {
+                let cap = self.max_bytes.min(64 << 20);
+                if let Ok((decoded, Some(codec))) = self.pdf.image_stream(s, cap)
+                    && codec == "DCTDecode"
+                    && !decoded.damaged
+                    && !decoded.capped
+                    && let Some(scrubbed) = strip_jpeg_metadata(&decoded.data)
+                {
+                    raw = scrubbed;
+                    rewrite_filter_dct = true;
+                    self.scrubbed_jpegs = self.scrubbed_jpegs.saturating_add(1);
+                }
+            }
+        }
         out.extend_from_slice(b"<<");
+        let mut wrote_filter_dct = false;
         for (k, v) in &s.dict {
-            if DROP_KEYS.contains(&&**k) || STREAM_DROP_KEYS.contains(&&**k) {
+            if DROP_KEYS.contains(&&**k)
+                || STREAM_DROP_KEYS.contains(&&**k)
+                || (rewrite_filter_dct && &**k == "DecodeParms")
+            {
+                continue;
+            }
+            if rewrite_filter_dct && &**k == "Filter" {
+                out.extend_from_slice(b" /Filter /DCTDecode");
+                wrote_filter_dct = true;
                 continue;
             }
             out.push(b' ');
             name(k, out);
             out.push(b' ');
             self.write_value(k, v, out, 1);
+        }
+        if rewrite_filter_dct && !wrote_filter_dct {
+            out.extend_from_slice(b" /Filter /DCTDecode");
         }
         if self.forms.contains(&old) {
             if !s.dict.contains_key("Type") {
@@ -347,6 +392,106 @@ impl Cleaner<'_, '_> {
         out.extend_from_slice(&raw);
         out.extend_from_slice(b"\nendstream");
     }
+}
+
+/// Segment-level JPEG metadata stripper for PDF `DCTDecode` streams: drops APP1..APP15
+/// (except the 12-byte Adobe APP14 colour flag), APP0 thumbnail/extension bytes (keeping
+/// minimal 14-byte `JFIF\0`), COM comments, and trailing bytes after EOI (`0xFFD9`).
+/// Returns `Some(cleaned)` only when bytes were actually removed or normalized.
+fn strip_jpeg_metadata(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 4 || data.get(..2) != Some(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len());
+    out.extend_from_slice(&[0xFF, 0xD8]);
+    let mut at = 2usize;
+    while at < data.len() {
+        if *data.get(at)? != 0xFF {
+            return None;
+        }
+        while data.get(at) == Some(&0xFF) {
+            at += 1;
+        }
+        let marker = *data.get(at)?;
+        at += 1;
+        match marker {
+            0x00 | 0xD8 => return None,
+            0xD9 => {
+                out.extend_from_slice(&[0xFF, 0xD9]);
+                return (out != data).then_some(out);
+            }
+            0x01 | 0xD0..=0xD7 => {
+                out.extend_from_slice(&[0xFF, marker]);
+            }
+            _ => {
+                let len_bytes = data.get(at..at.checked_add(2)?)?;
+                let seg_len =
+                    usize::from(u16::from_be_bytes([*len_bytes.first()?, *len_bytes.get(1)?]));
+                if seg_len < 2 {
+                    return None;
+                }
+                let seg_end = at.checked_add(seg_len)?;
+                let seg_body = data.get(at.checked_add(2)?..seg_end)?;
+                let seg_all = data.get(at..seg_end)?;
+                at = seg_end;
+                match marker {
+                    0xE0 => {
+                        if seg_body.starts_with(b"JFIF\0") && seg_body.len() >= 14 {
+                            out.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x10]);
+                            out.extend_from_slice(seg_body.get(..12)?);
+                            out.extend_from_slice(&[0x00, 0x00]);
+                        }
+                    }
+                    0xEE => {
+                        if seg_body.starts_with(b"Adobe") && seg_body.len() >= 12 {
+                            out.extend_from_slice(&[0xFF, 0xEE, 0x00, 0x0E]);
+                            out.extend_from_slice(seg_body.get(..12)?);
+                        }
+                    }
+                    0xE1..=0xEF | 0xFE => {}
+                    0xDA => {
+                        out.extend_from_slice(&[0xFF, 0xDA]);
+                        out.extend_from_slice(seg_all);
+                        let mut scan_start = at;
+                        while at < data.len() {
+                            if *data.get(at)? != 0xFF {
+                                at += 1;
+                                continue;
+                            }
+                            out.extend_from_slice(data.get(scan_start..at)?);
+                            let ff_start = at;
+                            while data.get(at) == Some(&0xFF) {
+                                at += 1;
+                            }
+                            match data.get(at).copied() {
+                                Some(0x00 | 0xD0..=0xD7) => {
+                                    out.extend_from_slice(data.get(ff_start..=at)?);
+                                    at += 1;
+                                    scan_start = at;
+                                }
+                                Some(_) => {
+                                    at -= 1;
+                                    break;
+                                }
+                                None => {
+                                    out.extend_from_slice(data.get(ff_start..)?);
+                                    return (out != data).then_some(out);
+                                }
+                            }
+                        }
+                        if at == data.len() && scan_start < at {
+                            out.extend_from_slice(data.get(scan_start..at)?);
+                        }
+                    }
+                    _ => {
+                        out.extend_from_slice(&[0xFF, marker]);
+                        out.extend_from_slice(seg_all);
+                    }
+                }
+            }
+        }
+    }
+    (out != data).then_some(out)
 }
 
 fn is_action(d: &Dict) -> bool {
@@ -720,6 +865,8 @@ pub(crate) fn clean(
         forms: HashSet::new(),
         resource_dicts: HashSet::new(),
         name_maps: HashSet::new(),
+        strip_metadata: opts.strip_metadata,
+        scrubbed_jpegs: 0,
         bytes: 0,
         max_bytes: policy.max_input_bytes.saturating_mul(2).saturating_add(1 << 20),
         overflow: false,
@@ -773,6 +920,12 @@ pub(crate) fn clean(
     }
 
     note_annotations(&stats, &mut actions);
+    if c.scrubbed_jpegs > 0 {
+        actions.push(action(
+            ActionKind::StrippedMetadata,
+            format!("image metadata stripped from {} JPEG stream(s)", c.scrubbed_jpegs),
+        ));
+    }
     let kept = c.map.len();
     let unreachable = object_count.saturating_sub(kept);
     if unreachable > 0 {
@@ -1280,5 +1433,63 @@ mod tests {
         for cut in (0..base.len()).step_by(37) {
             let _ = clean(base.get(..cut).unwrap_or_default(), &PreviewPolicy::default(), opts());
         }
+    }
+
+    #[test]
+    fn dct_jpeg_stream_metadata_is_stripped_and_struct_parent_dropped() {
+        let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x0A]);
+        jpeg.extend_from_slice(b"Exif\0\0XX");
+        jpeg.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x06]);
+        jpeg.extend_from_slice(b"note");
+        jpeg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF,
+            0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x12, 0x34, 0xFF, 0xD9, b'T',
+            b'A', b'I', b'L',
+        ]);
+        let mut hex_jpeg = String::new();
+        for b in &jpeg {
+            hex_jpeg.push_str(&format!("{b:02X}"));
+        }
+        hex_jpeg.push('>');
+
+        let mut b = PdfBuilder::new();
+        b.add_raw(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        b.add_raw(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add_raw(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R /Im1 6 0 R >> >> >>",
+        );
+        b.add_stream(4, "", b"q /Im0 Do /Im1 Do Q");
+        b.add_stream(
+            5,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode /StructParent 7 /PieceInfo << /Test 1 >> /Metadata 8 0 R",
+            &jpeg,
+        );
+        b.add_stream(
+            6,
+            "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/ASCIIHexDecode /DCTDecode]",
+            hex_jpeg.as_bytes(),
+        );
+        b.add_stream(8, "/Type /Metadata /Subtype /XML", b"<x:xmpmeta>SECRET</x:xmpmeta>");
+        let input = b.build();
+
+        let (out, actions) = clean(&input, &PreviewPolicy::default(), opts()).expect("clean pdf");
+        assert!(!has(&out, "Exif\0\0"));
+        assert!(!has(&out, "note"));
+        assert!(!has(&out, "TAIL"));
+        assert!(!has(&out, "StructParent"));
+        assert!(!has(&out, "PieceInfo"));
+        assert!(!has(&out, "Metadata"));
+        assert!(!has(&out, "ASCIIHexDecode"));
+        assert!(has(&out, "/Filter /DCTDecode"));
+        assert!(actions.iter().any(|a| a.kind == ActionKind::StrippedMetadata));
+
+        let (twice, _) = clean(&out, &PreviewPolicy::default(), opts()).expect("idempotent clean");
+        assert_eq!(twice, out);
+
+        let keep = CleanOptions { strip_metadata: false, remove_comments: false };
+        let (kept, _) = clean(&input, &PreviewPolicy::default(), keep).expect("keep metadata");
+        assert!(kept.windows(6).any(|w| w == b"Exif\0\0"));
     }
 }

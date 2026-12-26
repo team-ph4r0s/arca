@@ -49,7 +49,12 @@ pub(crate) fn scan(ctx: &mut Ctx<'_>, data: &[u8], loc: &str) -> Result<FileForm
     // Markup is looked for in every kind of text: a note, a CSV cell or a Markdown file can
     // all carry `<script>` or `onload=`, and which kind a file was taken for is the author's
     // choice.
-    scan_markup(ctx, &text, loc);
+    let markup_text = if format == FileFormat::Markdown {
+        strip_markdown_fences(&text)
+    } else {
+        std::borrow::Cow::Borrowed(text.as_ref())
+    };
+    scan_markup(ctx, &markup_text, loc);
     match format {
         FileFormat::Csv | FileFormat::Tsv => {
             if text.starts_with("ID;") {
@@ -407,6 +412,101 @@ fn name_ends(b: Option<&u8>) -> bool {
     !b.is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
 }
 
+/// Explicit allowlist of HTML event-handler attribute names (lower case).
+const HTML_EVENT_HANDLERS: &[&str] = &[
+    "onafterprint",
+    "onanimationstart",
+    "onauxclick",
+    "onbeforeunload",
+    "onblur",
+    "onchange",
+    "onclick",
+    "oncontextmenu",
+    "oncopy",
+    "oncut",
+    "ondblclick",
+    "ondrag",
+    "ondrop",
+    "onerror",
+    "onfocus",
+    "onfocusin",
+    "onfocusout",
+    "onhashchange",
+    "oninput",
+    "onkeydown",
+    "onkeypress",
+    "onkeyup",
+    "onload",
+    "onmessage",
+    "onmousedown",
+    "onmouseenter",
+    "onmouseleave",
+    "onmousemove",
+    "onmouseout",
+    "onmouseover",
+    "onmouseup",
+    "onpageshow",
+    "onpaste",
+    "onpointerdown",
+    "onresize",
+    "onscroll",
+    "onstorage",
+    "onsubmit",
+    "ontoggle",
+    "ontransitionend",
+    "onunload",
+    "onwheel",
+];
+
+/// Parses a CommonMark fenced code block marker at the start of a line.
+fn fence_marker(line: &str) -> Option<(u8, usize, &str)> {
+    let indent = line.bytes().take(4).take_while(|&b| b == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let rest = line.get(indent..)?;
+    let ch = *rest.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let count = rest.bytes().take_while(|&b| b == ch).count();
+    if count < 3 {
+        return None;
+    }
+    let after = rest.get(count..)?;
+    Some((ch, count, after))
+}
+
+/// Returns `text` without Markdown fenced code blocks (`` ``` `` or `~~~`), so code examples
+/// in documentation are not treated as live HTML markup.
+fn strip_markdown_fences(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut fence: Option<(u8, usize)> = None;
+    let mut out: Option<String> = None;
+    let mut offset = 0usize;
+    for chunk in text.split_inclusive('\n') {
+        let line = chunk.trim_end_matches(['\r', '\n']);
+        let marker = fence_marker(line);
+        if let Some((fc, flen)) = fence {
+            if let Some((c, len, after)) = marker
+                && c == fc
+                && len >= flen
+                && after.trim().is_empty()
+            {
+                fence = None;
+            }
+        } else if let Some((c, len, after)) = marker
+            && (c == b'~' || !after.contains('`'))
+        {
+            fence = Some((c, len));
+            out.get_or_insert_with(|| text.get(..offset).unwrap_or_default().to_owned());
+        } else if let Some(buf) = out.as_mut() {
+            buf.push_str(chunk);
+        }
+        offset += chunk.len();
+    }
+    out.map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
+}
+
 /// One pass over `text` for the constructs that make markup active: script-bearing elements,
 /// event-handler attributes, script URLs and meta redirects. External pictures are recorded too.
 fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
@@ -426,12 +526,26 @@ fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
             seen.push(what);
         }
     };
+    let mut in_tag = false;
+    let mut tag_quote: Option<u8> = None;
     let mut images = 0usize;
     let mut i = 0usize;
     while let Some(&b) = bytes.get(i) {
+        if in_tag {
+            match (tag_quote, b) {
+                (Some(q), c) if c == q => tag_quote = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') => tag_quote = Some(b),
+                (None, b'>') => in_tag = false,
+                _ => {}
+            }
+        }
         match b {
             b'<' => {
                 let rest = bytes.get(i + 1..).unwrap_or(&[]);
+                if tag_quote.is_none() && rest.first().is_some_and(u8::is_ascii_alphabetic) {
+                    in_tag = true;
+                }
                 for (name, what) in TAGS {
                     if starts_with_ci(rest, name) && name_ends(rest.get(name.len())) {
                         note(what);
@@ -460,8 +574,8 @@ fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
                     }
                 }
             }
-            b'=' => {
-                // `onload=`, `onerror =`: an identifier starting with "on" before the equals sign.
+            b'=' if in_tag && tag_quote.is_none() => {
+                // Only known HTML event-handler attributes inside an opening tag.
                 let mut end = i;
                 while end > 0 && bytes.get(end - 1).is_some_and(|c| c.is_ascii_whitespace()) {
                     end -= 1;
@@ -475,7 +589,9 @@ fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
                     || bytes.get(start - 1).is_some_and(|c| {
                         c.is_ascii_whitespace() || matches!(c, b'"' | b'\'' | b'/')
                     });
-                if ident.len() >= 4 && boundary && starts_with_ci(ident, b"on") {
+                if boundary
+                    && HTML_EVENT_HANDLERS.iter().any(|h| ident.eq_ignore_ascii_case(h.as_bytes()))
+                {
                     note("event handler attribute (on...=)");
                 }
             }
@@ -752,5 +868,41 @@ mod tests {
             Some("a:b")
         );
         assert_eq!(first_element("no markup"), None);
+    }
+
+    #[test]
+    fn ordinary_on_words_are_clean() {
+        let r = crate::scan_default(b"only=1 online=true ongoing=yes once=2 ones=3\n");
+        assert_eq!(r.verdict, crate::report::Verdict::Clean, "{:#?}", r.findings);
+        assert!(!r.has(ThreatKind::HtmlActiveContent));
+    }
+
+    #[test]
+    fn markdown_fenced_script_is_clean() {
+        let backticks = "# Guide\n\n```html\n<script>alert(1)</script>\n```\n\nDone.\n";
+        let r = crate::scan_default(backticks.as_bytes());
+        assert_eq!(r.verdict, crate::report::Verdict::Clean, "{:#?}", r.findings);
+        assert!(!r.has(ThreatKind::HtmlActiveContent));
+
+        let tildes = "# Guide\n\n~~~html\n<script>alert(1)</script>\n~~~\n\nDone.\n";
+        let r2 = crate::scan_default(tildes.as_bytes());
+        assert_eq!(r2.verdict, crate::report::Verdict::Clean, "{:#?}", r2.findings);
+        assert!(!r2.has(ThreatKind::HtmlActiveContent));
+    }
+
+    #[test]
+    fn markdown_inline_script_outside_fence_is_flagged() {
+        let md = "# Guide\n\n```html\n<p>ok</p>\n```\n\n<img src=x onerror=alert(1)>\n";
+        let r = crate::scan_default(md.as_bytes());
+        assert!(r.has(ThreatKind::HtmlActiveContent), "{:#?}", r.findings);
+    }
+
+    #[test]
+    fn real_html_event_handler_is_flagged() {
+        let r = crate::scan_default(b"<img src=x onerror=alert(1)>");
+        assert!(r.has(ThreatKind::HtmlActiveContent), "{:#?}", r.findings);
+
+        let r2 = crate::scan_default(b"plain text onclick=alert(1)");
+        assert!(!r2.has(ThreatKind::HtmlActiveContent), "{:#?}", r2.findings);
     }
 }

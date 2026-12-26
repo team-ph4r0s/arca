@@ -294,9 +294,30 @@ pub fn report_json_within(report: &XRayReport, max_bytes: usize) -> Option<Vec<u
 /// * `["T", x, y, size, angle, width, style, color, "text"]`;
 /// * `["I", a, b, c, d, e, f, "label", "id"]` — the id is a decimal string;
 /// * `["S"]` save, `["R"]` restore, `["C", x, y, w, h]` clip.
+///
+/// Bounded by [`MAX_PAGE_JSON_BYTES`]: if the full page would exceed the limit, returns a valid
+/// truncated page envelope with `"truncated":true` and `"p":[]`.
 #[must_use]
 pub fn page_json(page: &PageModel) -> Vec<u8> {
-    let mut w = JsonWriter::new();
+    if let Some(json) = page_json_within(page, MAX_PAGE_JSON_BYTES) {
+        return json;
+    }
+    let truncated = PageModel {
+        width: page.width,
+        height: page.height,
+        index: page.index,
+        pages: page.pages,
+        prims: Vec::new(),
+        truncated: true,
+        approximate: page.approximate,
+    };
+    page_json_within(&truncated, MAX_PAGE_JSON_BYTES).unwrap_or_default()
+}
+
+/// As [`page_json`], or `None` if the document would be longer than `max_bytes`.
+#[must_use]
+pub fn page_json_within(page: &PageModel, max_bytes: usize) -> Option<Vec<u8>> {
+    let mut w = JsonWriter::with_limit(max_bytes);
     w.begin_object();
     w.key("w");
     w.f32(page.width);
@@ -309,55 +330,65 @@ pub fn page_json(page: &PageModel) -> Vec<u8> {
     w.key("p");
     w.begin_array();
     for p in &page.prims {
-        w.begin_array();
-        match p {
-            Prim::Path { ops, fill, stroke, width, even_odd } => {
-                w.string("P");
-                w.u64(u64::from(*fill));
-                w.u64(u64::from(*stroke));
-                w.f32(*width);
-                w.u64(u64::from(*even_odd));
-                w.begin_array();
-                for v in ops {
-                    w.f32(*v);
-                }
-                w.end_array();
-            }
-            Prim::Text { x, y, size, angle, width, style, color, text } => {
-                w.string("T");
-                for v in [x, y, size] {
-                    w.f32(*v);
-                }
-                // The angle needs more precision than a coordinate.
-                w.f32((*angle * 1000.0).round() / 1000.0);
-                w.f32(*width);
-                w.u64(u64::from(*style));
-                w.u64(u64::from(*color));
-                w.string(text);
-            }
-            Prim::Image { m, label, id } => {
-                w.string("I");
-                for v in m {
-                    w.f32(*v);
-                }
-                w.label(label, LABEL_CHARS);
-                // A decimal string: a reader that parses numbers as floats would round big ids.
-                w.string(&id.to_string());
-            }
-            Prim::Save => w.string("S"),
-            Prim::Restore => w.string("R"),
-            Prim::Clip { x, y, w: cw, h } => {
-                w.string("C");
-                for v in [x, y, cw, h] {
-                    w.f32(*v);
-                }
-            }
+        if w.is_over() {
+            break;
         }
-        w.end_array();
+        write_page_prim(&mut w, p);
     }
     w.end_array();
     w.end_object();
-    w.finish()
+    w.finish_within()
+}
+
+fn write_page_prim(w: &mut JsonWriter, p: &Prim) {
+    w.begin_array();
+    match p {
+        Prim::Path { ops, fill, stroke, width, even_odd } => {
+            w.string("P");
+            w.u64(u64::from(*fill));
+            w.u64(u64::from(*stroke));
+            w.f32(*width);
+            w.u64(u64::from(*even_odd));
+            w.begin_array();
+            for v in ops {
+                if w.is_over() {
+                    break;
+                }
+                w.f32(*v);
+            }
+            w.end_array();
+        }
+        Prim::Text { x, y, size, angle, width, style, color, text } => {
+            w.string("T");
+            for v in [x, y, size] {
+                w.f32(*v);
+            }
+            // The angle needs more precision than a coordinate.
+            w.f32((*angle * 1000.0).round() / 1000.0);
+            w.f32(*width);
+            w.u64(u64::from(*style));
+            w.u64(u64::from(*color));
+            w.string(text);
+        }
+        Prim::Image { m, label, id } => {
+            w.string("I");
+            for v in m {
+                w.f32(*v);
+            }
+            w.label(label, LABEL_CHARS);
+            // A decimal string: a reader that parses numbers as floats would round big ids.
+            w.string(&id.to_string());
+        }
+        Prim::Save => w.string("S"),
+        Prim::Restore => w.string("R"),
+        Prim::Clip { x, y, w: cw, h } => {
+            w.string("C");
+            for v in [x, y, cw, h] {
+                w.f32(*v);
+            }
+        }
+    }
+    w.end_array();
 }
 
 /// Writes the description of a sterile copy (not the bytes) as JSON.

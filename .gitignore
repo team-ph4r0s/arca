@@ -38,3 +38,6 @@
 /app/.swiftpm/
 xcuserdata/
 DerivedData/
+
+# Local code knowledge graph (graphify)
+/graphify-out/

@@ -209,10 +209,17 @@ pub fn job_free(job: i64) {
 }
 
 /// Runs an operation (blocking); returns the outcome handle or `-status`.
+///
+/// Negative `flags` are rejected except for [`arca_engine::op::IMAGE`], where `flags` carries an
+/// arbitrary unsigned 32-bit picture identifier passed through Java's signed `int`.
 #[must_use]
 pub fn run(job: i64, doc: i64, op: i32, flags: i32) -> i64 {
-    let (Ok(op), Ok(flags)) = (u16::try_from(op), u32::try_from(flags)) else {
-        return neg(Status::BadArgument);
+    let Ok(op) = u16::try_from(op) else { return neg(Status::BadArgument) };
+    let flags = if op == arca_engine::op::IMAGE {
+        u32::from_ne_bytes(flags.to_ne_bytes())
+    } else {
+        let Ok(flags) = u32::try_from(flags) else { return neg(Status::BadArgument) };
+        flags
     };
     handle_or_status(host().and_then(|h| h.run(handle(job)?, handle(doc)?, op, flags)))
 }

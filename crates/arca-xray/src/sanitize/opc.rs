@@ -18,6 +18,72 @@ use crate::{ScanPolicy, fields, formulas, url};
 /// Relationship-valued attribute local names (with an `r:` prefix).
 const REL_ATTRS: &[&str] = &["id", "embed", "link", "pict", "href", "dm", "lo", "qs", "cs"];
 
+/// Maximum text length captured for formulas, defined names and field instructions.
+const MAX_FORMULA_BYTES: usize = 8_192;
+
+/// Maximum token count inspected in a Word field instruction before neutralising it.
+const MAX_FIELD_TOKENS: usize = 64;
+
+/// VML Office namespace URI for `o:href` attributes regardless of prefix.
+const OFFICE_NS: &str = "urn:schemas-microsoft-com:office:office";
+
+/// Appends `text` to `buf` up to `limit` bytes on a UTF-8 boundary, returning
+/// `true` if any bytes were dropped.
+fn push_capped(buf: &mut String, text: &str, limit: usize) -> bool {
+    if buf.len() >= limit {
+        return !text.is_empty();
+    }
+    let remaining = limit - buf.len();
+    if text.len() <= remaining {
+        buf.push_str(text);
+        false
+    } else {
+        let mut end = remaining;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some(prefix) = text.get(..end) {
+            buf.push_str(prefix);
+        }
+        true
+    }
+}
+
+/// Decodes a text, CDATA, or general-ref event and appends it to `buf` up to
+/// `limit` bytes, returning `true` if any bytes were dropped.
+fn push_event_capped(buf: &mut String, event: &Event<'_>, limit: usize) -> bool {
+    let mut chunk = String::new();
+    xml::push_text(event, &mut chunk);
+    push_capped(buf, &chunk, limit)
+}
+
+/// Extracts `xmlns:<prefix>="<uri>"` declarations from a start or empty tag.
+fn xmlns_bindings(e: &BytesStart<'_>) -> Vec<(String, String)> {
+    xml::attrs(e)
+        .into_iter()
+        .filter_map(|(k, v)| k.strip_prefix("xmlns:").map(|p| (p.to_owned(), v)))
+        .collect()
+}
+
+/// `true` if `prefix` resolves to [`OFFICE_NS`] in the current scope, or is
+/// the undeclared legacy `o:` prefix.
+fn is_office_prefix(
+    ns_stack: &[Vec<(String, String)>],
+    elem_bindings: &[(String, String)],
+    prefix: Option<&str>,
+) -> bool {
+    let Some(p) = prefix else { return false };
+    if let Some((_, uri)) = elem_bindings.iter().rev().find(|(k, _)| k == p) {
+        return uri.eq_ignore_ascii_case(OFFICE_NS);
+    }
+    for frame in ns_stack.iter().rev() {
+        if let Some((_, uri)) = frame.iter().rev().find(|(k, _)| k == p) {
+            return uri.eq_ignore_ascii_case(OFFICE_NS);
+        }
+    }
+    p == "o"
+}
+
 /// Elements removed entirely when they point at a removed relationship.
 const DROP_IF_REFS: &[&str] = &[
     "attachedTemplate",
@@ -444,6 +510,14 @@ pub(super) fn rebuild(
         let is_xml = !matches!(r, Role::Binary | Role::Thumbnail)
             && (lname.ends_with(".xml") || lname.ends_with(".vml") || ct_of(name).contains("xml"));
         if !is_xml {
+            if opts.strip_metadata
+                && (is_media_path(&lname) || arca_image::sniff(bytes).is_some())
+                && let Some(scrubbed) = strip_image_metadata(bytes)
+            {
+                act(ActionKind::StrippedMetadata, &format!("{name} (image metadata)"));
+                out_parts.insert(lname, scrubbed);
+                continue;
+            }
             out_parts.insert(lname, bytes.clone());
             continue;
         }
@@ -548,7 +622,13 @@ fn generic_action(item: &XmlItem<'_>, ids: &BTreeSet<String>) -> Action {
 }
 
 fn is_dangerous_field(instr: &str) -> bool {
+    if instr.len() >= MAX_FORMULA_BYTES {
+        return true;
+    }
     let args = fields::split_args(instr);
+    if args.len() >= MAX_FIELD_TOKENS {
+        return true;
+    }
     let kw =
         args.first().map(|k| k.trim_start_matches('\\').to_ascii_uppercase()).unwrap_or_default();
     // A link that is not an ordinary web or mail link is neutralised (its text stays); the
@@ -590,18 +670,31 @@ fn word_body(
     // whose keyword comes out of a nested field is dangerous because nothing says what it is.
     let mut instrs: Vec<String> = Vec::new();
     let mut computed: Vec<bool> = Vec::new();
+    let mut truncated: Vec<bool> = Vec::new();
     {
-        let mut tracker = fields::Tracker::default();
-        let mut record = |f: fields::Finished| {
+        struct LocalField {
+            index: usize,
+            in_instr: bool,
+            instr_bytes: usize,
+        }
+        fn record(
+            instrs: &mut Vec<String>,
+            computed: &mut Vec<bool>,
+            truncated: &mut Vec<bool>,
+            f: fields::Finished,
+        ) {
             if instrs.len() <= f.index {
                 instrs.resize(f.index + 1, String::new());
                 computed.resize(f.index + 1, false);
+                truncated.resize(f.index + 1, false);
             }
             if let (Some(slot), Some(flag)) = (instrs.get_mut(f.index), computed.get_mut(f.index)) {
                 *slot = f.instr;
                 *flag = f.computed_keyword || f.merged;
             }
-        };
+        }
+        let mut tracker = fields::Tracker::default();
+        let mut local_stack: Vec<LocalField> = Vec::new();
         let mut r = SecureXmlReader::new(src, limits).map_err(err)?;
         let mut in_instr_text = false;
         while let Some(item) = r.next_item().map_err(err)? {
@@ -609,14 +702,34 @@ fn word_body(
                 Event::Start(e) | Event::Empty(e) if xml::local_name(e) == "fldChar" => {
                     match xml::attr(e, "fldCharType").as_deref() {
                         Some("begin") => {
-                            if tracker.begin().is_none() {
+                            let Some(idx) = tracker.begin() else {
                                 return Err(err("fields are nested too deeply to rebuild"));
+                            };
+                            if truncated.len() <= idx {
+                                truncated.resize(idx + 1, false);
+                            }
+                            local_stack.push(LocalField {
+                                index: idx,
+                                in_instr: true,
+                                instr_bytes: 0,
+                            });
+                        }
+                        Some("separate") => {
+                            tracker.separate();
+                            if let Some(frame) = local_stack.last_mut() {
+                                frame.in_instr = false;
                             }
                         }
-                        Some("separate") => tracker.separate(),
                         Some("end") => {
+                            let finished_frame = local_stack.pop();
                             if let Some(f) = tracker.end() {
-                                record(f);
+                                if let Some(frame) = finished_frame
+                                    && frame.instr_bytes >= MAX_FORMULA_BYTES
+                                    && let Some(flag) = truncated.get_mut(f.index)
+                                {
+                                    *flag = true;
+                                }
+                                record(&mut instrs, &mut computed, &mut truncated, f);
                             }
                         }
                         _ => {}
@@ -633,20 +746,49 @@ fn word_body(
                 Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) if in_instr_text => {
                     let mut text = String::new();
                     xml::push_text(&item.event, &mut text);
+                    if let Some(frame) = local_stack.last_mut()
+                        && frame.in_instr
+                    {
+                        frame.instr_bytes = frame.instr_bytes.saturating_add(text.len());
+                        if frame.instr_bytes >= MAX_FORMULA_BYTES
+                            && let Some(flag) = truncated.get_mut(frame.index)
+                        {
+                            *flag = true;
+                        }
+                    }
                     tracker.push_text(&text);
                 }
                 _ => {}
             }
         }
         for f in tracker.finish() {
-            record(f);
+            record(&mut instrs, &mut computed, &mut truncated, f);
         }
     }
-    let dangerous: Vec<bool> =
-        instrs.iter().zip(&computed).map(|(s, c)| *c || is_dangerous_field(s)).collect();
-    for (s, d) in instrs.iter().zip(&dangerous) {
+    let dangerous: Vec<bool> = instrs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let is_computed = computed.get(i).copied().unwrap_or(false);
+            let is_truncated = truncated.get(i).copied().unwrap_or(false);
+            is_computed || is_truncated || s.len() >= MAX_FORMULA_BYTES || is_dangerous_field(s)
+        })
+        .collect();
+    for (i, (s, d)) in instrs.iter().zip(&dangerous).enumerate() {
         if *d {
-            act(ActionKind::NeutralizedField, s.trim());
+            let is_truncated =
+                truncated.get(i).copied().unwrap_or(false) || s.len() >= MAX_FORMULA_BYTES;
+            if is_truncated {
+                act(
+                    ActionKind::NeutralizedField,
+                    &format!(
+                        "oversized field instruction (>={MAX_FORMULA_BYTES} bytes): {}",
+                        s.trim()
+                    ),
+                );
+            } else {
+                act(ActionKind::NeutralizedField, s.trim());
+            }
         }
     }
 
@@ -855,12 +997,12 @@ fn workbook(
     limits: XmlLimits,
     act: &mut dyn FnMut(ActionKind, &str),
 ) -> Result<String, SanitizeError> {
-    // Pass 1: names of removed sheets and texts of defined names.
+    // Pass 1: names of removed sheets and texts of defined names (including CDATA).
     let mut removed_sheets: Vec<String> = Vec::new();
-    let mut names: Vec<(String, String)> = Vec::new();
+    let mut names: Vec<(String, String, bool)> = Vec::new();
     {
         let mut r = SecureXmlReader::new(src, limits).map_err(err)?;
-        let mut current: Option<(String, String)> = None;
+        let mut current: Option<(String, String, bool)> = None;
         while let Some(item) = r.next_item().map_err(err)? {
             match &item.event {
                 Event::Start(e) | Event::Empty(e)
@@ -869,34 +1011,58 @@ fn workbook(
                     removed_sheets.push(xml::attr(e, "name").unwrap_or_default());
                 }
                 Event::Start(e) if xml::local_name(e) == "definedName" => {
-                    current = Some((xml::attr(e, "name").unwrap_or_default(), String::new()))
+                    current =
+                        Some((xml::attr(e, "name").unwrap_or_default(), String::new(), false));
                 }
                 Event::Empty(e) if xml::local_name(e) == "definedName" => {
-                    names.push((xml::attr(e, "name").unwrap_or_default(), String::new()))
+                    names.push((xml::attr(e, "name").unwrap_or_default(), String::new(), false));
                 }
                 Event::End(e) if e.local_name().as_ref() == "definedName" => {
                     if let Some(c) = current.take() {
                         names.push(c);
                     }
                 }
-                Event::Text(_) | Event::GeneralRef(_) => {
-                    if let Some((_, t)) = current.as_mut() {
-                        xml::push_text(&item.event, t);
+                Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) => {
+                    if let Some((_, t, truncated)) = current.as_mut()
+                        && push_event_capped(t, &item.event, MAX_FORMULA_BYTES)
+                    {
+                        *truncated = true;
                     }
                 }
                 _ => {}
             }
         }
     }
-    let drop_name: Vec<bool> = names
+    let drop_reason: Vec<Option<&'static str>> = names
         .iter()
-        .map(|(n, text)| {
-            is_auto_name(n)
+        .map(|(n, text, truncated)| {
+            if *truncated {
+                return Some("oversized defined name");
+            }
+            if !formulas::assess(text).is_empty() {
+                return Some("defined name with dangerous formula");
+            }
+            let dangerous_url = formulas::url_uses(text).iter().any(|u| {
+                let class = url::classify(&u.target);
+                url::is_network(class)
+                    || !matches!(
+                        class,
+                        TargetClass::Web | TargetClass::Mail | TargetClass::Relative
+                    )
+            });
+            if dangerous_url {
+                return Some("defined name with external URL");
+            }
+            if is_auto_name(n)
                 || removed_sheets.iter().any(|s| {
                     !s.is_empty()
                         && (text.contains(&format!("{s}!")) || text.contains(&format!("'{s}'!")))
                 })
                 || text.contains('[')
+            {
+                return Some("defined name");
+            }
+            None
         })
         .collect();
     let mut name_idx = 0usize;
@@ -910,13 +1076,11 @@ fn workbook(
                 return Ok(Action::Drop);
             }
             "definedName" => {
-                let d = drop_name.get(name_idx).copied().unwrap_or(false);
+                let reason = drop_reason.get(name_idx).copied().flatten();
                 name_idx += 1;
-                if d {
-                    removed.push(format!(
-                        "defined name {:?}",
-                        xml::attr(e, "name").unwrap_or_default()
-                    ));
+                if let Some(reason) = reason {
+                    removed
+                        .push(format!("{reason} {:?}", xml::attr(e, "name").unwrap_or_default()));
                     return Ok(Action::Drop);
                 }
             }
@@ -945,34 +1109,46 @@ fn worksheet(
     limits: XmlLimits,
     act: &mut dyn FnMut(ActionKind, &str),
 ) -> Result<String, SanitizeError> {
-    // Pass 1: which <f> elements are dangerous.
-    let mut flags: Vec<(bool, String)> = Vec::new();
+    // Pass 1: which <f> elements are dangerous or exceed the formula length cap.
+    let mut flags: Vec<(bool, bool, String)> = Vec::new();
     {
         let mut r = SecureXmlReader::new(src, limits).map_err(err)?;
-        let mut current: Option<String> = None;
+        let mut current: Option<(String, bool)> = None;
         while let Some(item) = r.next_item().map_err(err)? {
             match &item.event {
-                Event::Start(e) if xml::local_name(e) == "f" => current = Some(String::new()),
-                Event::Empty(e) if xml::local_name(e) == "f" => flags.push((false, String::new())),
+                Event::Start(e) if xml::local_name(e) == "f" => {
+                    current = Some((String::new(), false));
+                }
+                Event::Empty(e) if xml::local_name(e) == "f" => {
+                    flags.push((false, false, String::new()));
+                }
                 Event::End(e) if e.local_name().as_ref() == "f" => {
-                    if let Some(f) = current.take() {
-                        flags.push((!formulas::assess(&f).is_empty(), f));
+                    if let Some((f, truncated)) = current.take() {
+                        let dangerous = truncated || !formulas::assess(&f).is_empty();
+                        flags.push((dangerous, truncated, f));
                     }
                 }
                 Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) => {
-                    if let Some(f) = current.as_mut()
-                        && f.len() < 8192
+                    if let Some((f, truncated)) = current.as_mut()
+                        && push_event_capped(f, &item.event, MAX_FORMULA_BYTES)
                     {
-                        xml::push_text(&item.event, f);
+                        *truncated = true;
                     }
                 }
                 _ => {}
             }
         }
     }
-    for (d, f) in &flags {
+    for (d, truncated, f) in &flags {
         if *d {
-            act(ActionKind::RemovedFormula, &format!("={f}"));
+            if *truncated {
+                act(
+                    ActionKind::RemovedFormula,
+                    &format!("oversized formula (>{MAX_FORMULA_BYTES} bytes): ={f}"),
+                );
+            } else {
+                act(ActionKind::RemovedFormula, &format!("={f}"));
+            }
         }
     }
     let mut idx = 0usize;
@@ -981,7 +1157,7 @@ fn worksheet(
         let Some((e, _)) = start_of(item) else { return Ok(Action::Keep) };
         match xml::local_name(e) {
             "f" => {
-                let d = flags.get(idx).is_some_and(|(d, _)| *d);
+                let d = flags.get(idx).is_some_and(|(d, _, _)| *d);
                 idx += 1;
                 if d {
                     return Ok(Action::Drop);
@@ -1203,7 +1379,12 @@ fn vml(
     opts: &SanitizeOptions,
     limits: XmlLimits,
 ) -> Result<String, SanitizeError> {
+    let mut ns_stack: Vec<Vec<(String, String)>> = Vec::new();
     rewrite(src, limits, |item, _| {
+        if matches!(item.event, Event::End(_)) {
+            ns_stack.pop();
+            return Ok(Action::Keep);
+        }
         let Some((e, empty)) = start_of(item) else { return Ok(Action::Keep) };
         if xml::local_name(e) == "OLEObject" {
             return Ok(Action::Drop);
@@ -1211,17 +1392,509 @@ fn vml(
         if refers(e, ids) && DROP_IF_REFS.contains(&xml::local_name(e)) {
             return Ok(Action::Drop);
         }
+        let elem_bindings = xmlns_bindings(e);
         let strip = opts.strip_metadata;
-        Ok(
-            match strip_attrs(e, empty, |p, l, v| {
-                (strip && l == "href" && p == Some("o"))
-                    || (l == "src" && url::scheme(v).is_some())
-                    || (ids.contains(v) && is_rel_attr(p, l))
-            }) {
-                Some(t) => Action::Replace(t),
-                None => Action::Keep,
-            },
-        )
+        let replaced = strip_attrs(e, empty, |p, l, v| {
+            let office_href = l == "href" && is_office_prefix(&ns_stack, &elem_bindings, p);
+            let external_href = l == "href" && url::leaves_package(v);
+            (strip && office_href)
+                || external_href
+                || (l == "src" && url::leaves_package(v))
+                || (ids.contains(v) && is_rel_attr(p, l))
+        });
+        if !empty {
+            ns_stack.push(elem_bindings);
+        }
+        Ok(match replaced {
+            Some(t) => Action::Replace(t),
+            None => Action::Keep,
+        })
     })
     .map_err(err)
+}
+
+/// `true` for standard OOXML media directories.
+fn is_media_path(lname: &str) -> bool {
+    lname.starts_with("word/media/")
+        || lname.starts_with("xl/media/")
+        || lname.starts_with("ppt/media/")
+        || lname.starts_with("visio/media/")
+}
+
+/// Strips metadata from an embedded raster image (`PNG`, `JPEG`, `GIF`, `BMP`) in place
+/// without changing its format or extension. Returns `Some(cleaned)` only when bytes
+/// were actually removed or normalized; `None` if already clean or not safely parseable.
+pub(super) fn strip_image_metadata(data: &[u8]) -> Option<Vec<u8>> {
+    use arca_image::ImageFormat;
+    let cleaned = match arca_image::sniff(data)? {
+        ImageFormat::Jpeg => strip_jpeg_metadata(data)?,
+        ImageFormat::Png => strip_png_metadata(data)?,
+        ImageFormat::Gif => strip_gif_metadata(data)?,
+        ImageFormat::Bmp => strip_bmp_metadata(data)?,
+        ImageFormat::Raw => return None,
+    };
+    (cleaned != data).then_some(cleaned)
+}
+
+/// Segment-level JPEG metadata stripper: drops APP1..APP15 (except the 12-byte Adobe
+/// APP14 colour flag), APP0 thumbnail/extension data (preserving minimal 14-byte `JFIF\0`),
+/// COM comments, and trailing bytes after EOI (`0xFFD9`).
+fn strip_jpeg_metadata(data: &[u8]) -> Option<Vec<u8>> {
+    if data.len() < 4 || data.get(..2) != Some(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len());
+    out.extend_from_slice(&[0xFF, 0xD8]);
+    let mut at = 2usize;
+    while at < data.len() {
+        if *data.get(at)? != 0xFF {
+            return None;
+        }
+        while data.get(at) == Some(&0xFF) {
+            at += 1;
+        }
+        let marker = *data.get(at)?;
+        at += 1;
+        match marker {
+            0x00 | 0xD8 => return None,
+            0xD9 => {
+                out.extend_from_slice(&[0xFF, 0xD9]);
+                return Some(out);
+            }
+            0x01 | 0xD0..=0xD7 => {
+                out.extend_from_slice(&[0xFF, marker]);
+            }
+            _ => {
+                let len_bytes = data.get(at..at.checked_add(2)?)?;
+                let seg_len =
+                    usize::from(u16::from_be_bytes([*len_bytes.first()?, *len_bytes.get(1)?]));
+                if seg_len < 2 {
+                    return None;
+                }
+                let seg_end = at.checked_add(seg_len)?;
+                let seg_body = data.get(at.checked_add(2)?..seg_end)?;
+                let seg_all = data.get(at..seg_end)?;
+                at = seg_end;
+                match marker {
+                    0xE0 => {
+                        if seg_body.starts_with(b"JFIF\0") && seg_body.len() >= 14 {
+                            // Keep only the 14-byte JFIF header with zeroed thumbnail dimensions.
+                            out.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x10]);
+                            out.extend_from_slice(seg_body.get(..12)?);
+                            out.extend_from_slice(&[0x00, 0x00]);
+                        }
+                    }
+                    0xEE => {
+                        if seg_body.starts_with(b"Adobe") && seg_body.len() >= 12 {
+                            out.extend_from_slice(&[0xFF, 0xEE, 0x00, 0x0E]);
+                            out.extend_from_slice(seg_body.get(..12)?);
+                        }
+                    }
+                    0xE1..=0xEF | 0xFE => {
+                        // Drop EXIF, XMP, ICC, MPF, IPTC/Photoshop, Ducky, COM and private APPn.
+                    }
+                    0xDA => {
+                        out.extend_from_slice(&[0xFF, 0xDA]);
+                        out.extend_from_slice(seg_all);
+                        // Copy entropy-coded scan data until the next non-RST marker.
+                        let mut scan_start = at;
+                        while at < data.len() {
+                            if *data.get(at)? != 0xFF {
+                                at += 1;
+                                continue;
+                            }
+                            out.extend_from_slice(data.get(scan_start..at)?);
+                            let ff_start = at;
+                            while data.get(at) == Some(&0xFF) {
+                                at += 1;
+                            }
+                            match data.get(at).copied() {
+                                Some(0x00 | 0xD0..=0xD7) => {
+                                    out.extend_from_slice(data.get(ff_start..=at)?);
+                                    at += 1;
+                                    scan_start = at;
+                                }
+                                Some(_) => {
+                                    at -= 1;
+                                    break;
+                                }
+                                None => {
+                                    out.extend_from_slice(data.get(ff_start..)?);
+                                    return Some(out);
+                                }
+                            }
+                        }
+                        if at == data.len() && scan_start < at {
+                            out.extend_from_slice(data.get(scan_start..at)?);
+                        }
+                    }
+                    _ => {
+                        out.extend_from_slice(&[0xFF, marker]);
+                        out.extend_from_slice(seg_all);
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Chunk-level PNG metadata stripper: keeps only `IHDR`, `PLTE`, `tRNS`, `IDAT`, and `IEND`,
+/// dropping `eXIf`, `tEXt`/`zTXt`/`iTXt` (XMP), `iCCP`, `tIME`, animation chunks, private
+/// chunks, and any trailing bytes after `IEND`.
+fn strip_png_metadata(data: &[u8]) -> Option<Vec<u8>> {
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    const MAX_PNG_CHUNKS: usize = 200_000;
+    if data.get(..8) != Some(&PNG_SIG) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(data.len());
+    out.extend_from_slice(&PNG_SIG);
+    let mut at = 8usize;
+    let mut seen_ihdr = false;
+    for _ in 0..MAX_PNG_CHUNKS {
+        let header = data.get(at..at.checked_add(8)?)?;
+        let len = u32::from_be_bytes([
+            *header.first()?,
+            *header.get(1)?,
+            *header.get(2)?,
+            *header.get(3)?,
+        ]);
+        let kind = header.get(4..8)?;
+        let total = 12usize.checked_add(usize::try_from(len).ok()?)?;
+        let end = at.checked_add(total)?;
+        let chunk = data.get(at..end)?;
+        at = end;
+        if !seen_ihdr {
+            if kind != b"IHDR" || len != 13 {
+                return None;
+            }
+            seen_ihdr = true;
+            out.extend_from_slice(chunk);
+            continue;
+        }
+        if kind == b"IEND" {
+            if len != 0 {
+                return None;
+            }
+            out.extend_from_slice(chunk);
+            return Some(out);
+        }
+        if matches!(kind, b"PLTE" | b"tRNS" | b"IDAT") {
+            out.extend_from_slice(chunk);
+        }
+    }
+    None
+}
+
+/// Block-level GIF metadata stripper: keeps Graphic Control Extensions (`0xF9`), looping
+/// application extensions (`NETSCAPE2.0` / `ANIMEXTS1.0`), image blocks, and the trailer
+/// (`0x3B`), dropping comments (`0xFE`), XMP/unknown application extensions (`0xFF`),
+/// plain-text extensions (`0x01`), unknown extensions, and trailing bytes after `0x3B`.
+fn strip_gif_metadata(data: &[u8]) -> Option<Vec<u8>> {
+    const MAX_GIF_BLOCKS: usize = 1_000_000;
+    if data.len() < 13 || !(data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a")) {
+        return None;
+    }
+    let packed = *data.get(10)?;
+    let gct_len = if packed & 0x80 != 0 { 3usize << (usize::from(packed & 7) + 1) } else { 0 };
+    let header_end = 13usize.checked_add(gct_len)?;
+    let mut out = Vec::with_capacity(data.len());
+    out.extend_from_slice(data.get(..header_end)?);
+    let mut at = header_end;
+    for _ in 0..MAX_GIF_BLOCKS {
+        let block = *data.get(at)?;
+        at += 1;
+        match block {
+            0x3B => {
+                out.push(0x3B);
+                return Some(out);
+            }
+            0x21 => {
+                let label = *data.get(at)?;
+                at += 1;
+                let ext_start = at;
+                loop {
+                    let sub_len = usize::from(*data.get(at)?);
+                    at += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    at = at.checked_add(sub_len)?;
+                    if at > data.len() {
+                        return None;
+                    }
+                }
+                let keep = match label {
+                    0xF9 => true,
+                    0xFF => {
+                        data.get(ext_start).copied() == Some(11)
+                            && matches!(
+                                data.get(ext_start.checked_add(1)?..ext_start.checked_add(12)?),
+                                Some(b"NETSCAPE2.0" | b"ANIMEXTS1.0")
+                            )
+                    }
+                    _ => false,
+                };
+                if keep {
+                    out.push(0x21);
+                    out.push(label);
+                    out.extend_from_slice(data.get(ext_start..at)?);
+                }
+            }
+            0x2C => {
+                let desc_end = at.checked_add(9)?;
+                let desc = data.get(at..desc_end)?;
+                let lct_packed = *desc.get(8)?;
+                let lct_len = if lct_packed & 0x80 != 0 {
+                    3usize << (usize::from(lct_packed & 7) + 1)
+                } else {
+                    0
+                };
+                let data_start = desc_end.checked_add(lct_len)?.checked_add(1)?;
+                out.push(0x2C);
+                out.extend_from_slice(data.get(at..data_start)?);
+                at = data_start;
+                loop {
+                    let sub_len_byte = *data.get(at)?;
+                    at += 1;
+                    out.push(sub_len_byte);
+                    if sub_len_byte == 0 {
+                        break;
+                    }
+                    let sub_end = at.checked_add(usize::from(sub_len_byte))?;
+                    out.extend_from_slice(data.get(at..sub_end)?);
+                    at = sub_end;
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// BMP trailing-byte and reserved-field stripper: truncates bytes past `bfSize` (or past the
+/// computed uncompressed pixel array end if smaller) and zeroes non-zero reserved header bytes.
+fn strip_bmp_metadata(data: &[u8]) -> Option<Vec<u8>> {
+    let le16 = |off: usize| -> Option<u16> {
+        let s = data.get(off..off.checked_add(2)?)?;
+        Some(u16::from_le_bytes([*s.first()?, *s.get(1)?]))
+    };
+    let le32 = |off: usize| -> Option<u32> {
+        let s = data.get(off..off.checked_add(4)?)?;
+        Some(u32::from_le_bytes([*s.first()?, *s.get(1)?, *s.get(2)?, *s.get(3)?]))
+    };
+    if data.len() < 26 || !data.starts_with(b"BM") {
+        return None;
+    }
+    let bf_size = le32(2)?;
+    let reserved = data.get(6..10)?;
+    let bf_off = le32(10)?;
+    let dib_size = le32(14)?;
+    if !matches!(dib_size, 12 | 40 | 52 | 56 | 64 | 108 | 124) {
+        return None;
+    }
+    let min_off = 14usize.checked_add(usize::try_from(dib_size).ok()?)?;
+    let bf_off_usize = usize::try_from(bf_off).ok()?;
+    if bf_off_usize < min_off {
+        return None;
+    }
+    let mut end = data.len();
+    let bf_size_usize = usize::try_from(bf_size).ok()?;
+    if bf_size_usize >= bf_off_usize && bf_size_usize < end {
+        end = bf_size_usize;
+    }
+    let pixel_end = if dib_size == 12 {
+        let (w, h, bpp) = (u64::from(le16(18)?), u64::from(le16(20)?), u64::from(le16(24)?));
+        if w > 0 && h > 0 && bpp > 0 {
+            let stride = w.checked_mul(bpp)?.checked_add(31)?.checked_div(32)?.checked_mul(4)?;
+            u64::from(bf_off).checked_add(stride.checked_mul(h)?)
+        } else {
+            None
+        }
+    } else if data.len() >= 34 && le32(30)? == 0 {
+        let w = i32::from_le_bytes(le32(18)?.to_le_bytes());
+        let h = i32::from_le_bytes(le32(22)?.to_le_bytes());
+        let bpp = u64::from(le16(28)?);
+        if w > 0 && h != 0 && bpp > 0 {
+            let stride = u64::from(w.unsigned_abs())
+                .checked_mul(bpp)?
+                .checked_add(31)?
+                .checked_div(32)?
+                .checked_mul(4)?;
+            u64::from(bf_off).checked_add(stride.checked_mul(u64::from(h.unsigned_abs()))?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(pe) = pixel_end
+        && let Ok(pe_usize) = usize::try_from(pe)
+        && pe_usize >= bf_off_usize
+        && pe_usize < end
+    {
+        end = pe_usize;
+    }
+    let has_reserved = reserved.iter().any(|&b| b != 0);
+    if end == data.len() && !has_reserved {
+        return None;
+    }
+    let mut out = data.get(..end)?.to_vec();
+    if let Some(slot) = out.get_mut(2..6)
+        && let Ok(new_size) = u32::try_from(end)
+        && bf_size > new_size
+    {
+        slot.copy_from_slice(&new_size.to_le_bytes());
+    }
+    if let Some(slot) = out.get_mut(6..10) {
+        slot.fill(0);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|w| w == needle)
+    }
+
+    fn png_chunk(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(body.len() + 12);
+        out.extend_from_slice(&u32::try_from(body.len()).unwrap_or(0).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        let mut crc = arca_digest::crc32::Crc32::new();
+        crc.update(kind);
+        crc.update(body);
+        out.extend_from_slice(&crc.finalize().to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn jpeg_strips_app_com_thumbnail_and_tail_idempotently() {
+        let mut jpg = vec![0xFF, 0xD8];
+        // JFIF APP0 with fake 1x1 thumbnail (14 + 3 bytes).
+        jpg.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x13]);
+        jpg.extend_from_slice(b"JFIF\0\x01\x01\x00\x00\x01\x00\x01\x01\x01\xAA\xBB\xCC");
+        // EXIF APP1.
+        jpg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x0A]);
+        jpg.extend_from_slice(b"Exif\0\0XX");
+        // XMP APP1.
+        jpg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x20]);
+        jpg.extend_from_slice(b"http://ns.adobe.com/xap/1.0/\0Z");
+        // ICC APP2.
+        jpg.extend_from_slice(&[0xFF, 0xE2, 0x00, 0x0F]);
+        jpg.extend_from_slice(b"ICC_PROFILE\0X");
+        // Photoshop APP13.
+        jpg.extend_from_slice(&[0xFF, 0xED, 0x00, 0x11]);
+        jpg.extend_from_slice(b"Photoshop 3.0\0X");
+        // Adobe APP14 with trailing garbage.
+        jpg.extend_from_slice(&[0xFF, 0xEE, 0x00, 0x10]);
+        jpg.extend_from_slice(b"Adobe\x00\x64\x00\x00\x00\x00\x00\xDE\xAD");
+        // COM comment.
+        jpg.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x07]);
+        jpg.extend_from_slice(b"notes");
+        // SOF0 + SOS + stuffed 0xFF00 + EOI + trailing payload.
+        jpg.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF,
+            0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xFF, 0x00, 0x12, 0xFF, 0xD9,
+            b'T', b'A', b'I', b'L',
+        ]);
+        let cleaned = strip_image_metadata(&jpg);
+        assert!(cleaned.is_some());
+        let cleaned = cleaned.unwrap_or_default();
+        for gone in
+            [b"Exif\0\0".as_slice(), b"xap/1.0", b"ICC_PROFILE", b"Photoshop", b"notes", b"TAIL"]
+        {
+            assert!(!contains_bytes(&cleaned, gone), "metadata survived");
+        }
+        assert!(contains_bytes(&cleaned, b"Adobe"));
+        assert!(!contains_bytes(&cleaned, &[0xDE, 0xAD]));
+        assert!(!contains_bytes(&cleaned, &[0xAA, 0xBB, 0xCC]));
+        assert!(cleaned.ends_with(&[0xFF, 0xD9]));
+        assert!(strip_image_metadata(&cleaned).is_none(), "must be idempotent");
+    }
+
+    #[test]
+    fn png_strips_metadata_and_tail_idempotently() {
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&png_chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]));
+        png.extend_from_slice(&png_chunk(b"eXIf", b"II*\0"));
+        png.extend_from_slice(&png_chunk(b"tEXt", b"Author\0Alice"));
+        png.extend_from_slice(&png_chunk(b"iCCP", b"prof\0\0"));
+        png.extend_from_slice(&png_chunk(b"IDAT", &[0x78, 0x9C, 0x63, 0, 0, 0, 1, 0, 1]));
+        png.extend_from_slice(&png_chunk(b"IEND", &[]));
+        png.extend_from_slice(b"TRAILING");
+        let cleaned = strip_image_metadata(&png);
+        assert!(cleaned.is_some());
+        let cleaned = cleaned.unwrap_or_default();
+        for gone in [b"eXIf".as_slice(), b"Alice", b"iCCP", b"TRAILING"] {
+            assert!(!contains_bytes(&cleaned, gone));
+        }
+        assert!(contains_bytes(&cleaned, b"IHDR"));
+        assert!(contains_bytes(&cleaned, b"IDAT"));
+        assert!(contains_bytes(&cleaned, b"IEND"));
+        assert!(strip_image_metadata(&cleaned).is_none(), "must be idempotent");
+    }
+
+    #[test]
+    fn gif_strips_comments_and_xmp_keeps_loop_and_gce() {
+        let mut gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00".to_vec();
+        gif.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+        // Comment extension.
+        gif.extend_from_slice(&[0x21, 0xFE, 0x06]);
+        gif.extend_from_slice(b"secret");
+        gif.push(0);
+        // XMP application extension.
+        gif.extend_from_slice(&[0x21, 0xFF, 0x0B]);
+        gif.extend_from_slice(b"XMP DataXMP");
+        gif.extend_from_slice(&[0x03, b'x', b'm', b'p', 0x00]);
+        // NETSCAPE2.0 looping extension (kept).
+        gif.extend_from_slice(&[0x21, 0xFF, 0x0B]);
+        gif.extend_from_slice(b"NETSCAPE2.0");
+        gif.extend_from_slice(&[0x03, 0x01, 0x00, 0x00, 0x00]);
+        // GCE (kept).
+        gif.extend_from_slice(&[0x21, 0xF9, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        // Minimal 1x1 image + trailer + tail.
+        gif.extend_from_slice(&[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0x02, 0x02, 0x44, 0x01, 0x00]);
+        gif.extend_from_slice(&[0x3B, b'T', b'A', b'I', b'L']);
+        let cleaned = strip_image_metadata(&gif);
+        assert!(cleaned.is_some());
+        let cleaned = cleaned.unwrap_or_default();
+        assert!(!contains_bytes(&cleaned, b"secret"));
+        assert!(!contains_bytes(&cleaned, b"XMP DataXMP"));
+        assert!(!contains_bytes(&cleaned, b"TAIL"));
+        assert!(contains_bytes(&cleaned, b"NETSCAPE2.0"));
+        assert!(contains_bytes(&cleaned, &[0x21, 0xF9]));
+        assert!(cleaned.ends_with(&[0x3B]));
+        assert!(strip_image_metadata(&cleaned).is_none(), "must be idempotent");
+    }
+
+    #[test]
+    fn bmp_truncates_tail_and_zeroes_reserved() {
+        let mut bmp = Vec::new();
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&66u32.to_le_bytes()); // inflated bfSize
+        bmp.extend_from_slice(&[1, 2, 3, 4]); // non-zero reserved
+        bmp.extend_from_slice(&54u32.to_le_bytes()); // bfOffBits
+        bmp.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER
+        bmp.extend_from_slice(&1i32.to_le_bytes()); // width
+        bmp.extend_from_slice(&1i32.to_le_bytes()); // height
+        bmp.extend_from_slice(&1u16.to_le_bytes()); // planes
+        bmp.extend_from_slice(&24u16.to_le_bytes()); // bpp
+        bmp.extend_from_slice(&[0u8; 24]); // rest of DIB header
+        bmp.extend_from_slice(&[0, 0, 255, 0]); // 1 pixel padded to 4 bytes
+        bmp.extend_from_slice(b"HIDDEN_TAIL!");
+        let cleaned = strip_image_metadata(&bmp);
+        assert!(cleaned.is_some());
+        let cleaned = cleaned.unwrap_or_default();
+        assert_eq!(cleaned.len(), 58);
+        assert_eq!(cleaned.get(2..6), Some(58u32.to_le_bytes().as_slice()));
+        assert_eq!(cleaned.get(6..10), Some([0u8; 4].as_slice()));
+        assert!(!contains_bytes(&cleaned, b"HIDDEN_TAIL"));
+        assert!(strip_image_metadata(&cleaned).is_none(), "must be idempotent");
+    }
 }

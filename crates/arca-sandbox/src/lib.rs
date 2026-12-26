@@ -994,9 +994,11 @@ fn protocol(
     let (kind, payload_len) = envelope::open(&out)
         .map(|(kind, payload)| (kind, payload.len()))
         .map_err(|_| SandboxError::OutputInvalid("malformed result envelope"))?;
-    // The payload is the tail of the envelope: drop the header in place instead of copying the
-    // payload into a second buffer (the vacated bytes are wiped with the buffer).
-    out.drain(..olen.saturating_sub(payload_len));
+    // The payload is the tail of the envelope: shift it to the front and wipe
+    // the vacated trailing bytes before truncating, because `Zeroize` on `Vec`
+    // only clears `0..len` and would leave spare capacity unwiped.
+    let new_len = strip_header_in_place(&mut out, payload_len);
+    out.truncate(new_len);
     let payload = out;
     if !arca_abi::status::is_success(status) && kind != PayloadKind::Error {
         return Err(SandboxError::GuestStatus(status));
@@ -1010,6 +1012,27 @@ fn protocol(
         wall_time: meter.started.elapsed(),
     };
     Ok(GuestOutput { status, kind, payload, stats })
+}
+
+/// Shifts the trailing `payload_len` bytes to the front of `buf`, wipes the
+/// vacated trailing bytes with `zeroize`, and returns the new length.
+///
+/// Callers shrinking a `Zeroizing<Vec<u8>>` must wipe the vacated tail before
+/// calling `truncate`, since `Zeroize` on `Vec` only wipes `0..len`.
+fn strip_header_in_place(buf: &mut [u8], payload_len: usize) -> usize {
+    let old_len = buf.len();
+    let header_len = old_len.saturating_sub(payload_len);
+    if header_len == 0 {
+        return old_len;
+    }
+    let new_len = old_len.saturating_sub(header_len);
+    if new_len != 0 {
+        buf.copy_within(header_len..old_len, 0);
+    }
+    if let Some(tail) = buf.get_mut(new_len..old_len) {
+        tail.zeroize();
+    }
+    new_len
 }
 
 #[cfg(test)]
@@ -1063,5 +1086,35 @@ mod tests {
         let shown = format!("{out:?}");
         assert!(shown.contains("payload_len: 15"), "{shown}");
         assert!(!shown.contains("TOP-SECRET") && !shown.contains("84, 79, 80"), "{shown}");
+    }
+
+    #[test]
+    fn strip_header_in_place_wipes_vacated_tail_bytes() {
+        // Header shorter than payload (overlapping shift).
+        let mut buf = b"HDR!SECRET-DATA!".to_vec();
+        let new_len = strip_header_in_place(&mut buf, 12);
+        assert_eq!(new_len, 12);
+        assert_eq!(buf.get(..new_len), Some(b"SECRET-DATA!".as_slice()));
+        assert!(buf.get(new_len..).is_some_and(|tail| tail.iter().all(|&b| b == 0)));
+
+        // Header longer than payload.
+        let mut buf = b"LONG-HEADER-KEY!".to_vec();
+        let new_len = strip_header_in_place(&mut buf, 4);
+        assert_eq!(new_len, 4);
+        assert_eq!(buf.get(..new_len), Some(b"KEY!".as_slice()));
+        assert!(buf.get(new_len..).is_some_and(|tail| tail.iter().all(|&b| b == 0)));
+
+        // Empty payload: entire buffer is wiped.
+        let mut buf = b"HEADER-ONLY!".to_vec();
+        let new_len = strip_header_in_place(&mut buf, 0);
+        assert_eq!(new_len, 0);
+        assert!(buf.iter().all(|&b| b == 0));
+
+        // No header or payload_len larger than buffer: untouched.
+        let mut buf = b"PAYLOAD".to_vec();
+        assert_eq!(strip_header_in_place(&mut buf, 7), 7);
+        assert_eq!(buf.as_slice(), b"PAYLOAD");
+        assert_eq!(strip_header_in_place(&mut buf, 99), 7);
+        assert_eq!(buf.as_slice(), b"PAYLOAD");
     }
 }

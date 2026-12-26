@@ -129,6 +129,23 @@ const T_SAVE: u8 = 3;
 const T_RESTORE: u8 = 4;
 const T_CLIP: u8 = 5;
 
+/// Sentinel `WireError::InvalidTag` code returned when a decoded `f32` is not finite.
+const INVALID_FLOAT_TAG: u16 = u16::MAX;
+
+fn finite_f32(r: &mut Reader<'_>) -> Result<f32, WireError> {
+    let v: f32 = r.get()?;
+    if v.is_finite() { Ok(v) } else { Err(WireError::InvalidTag(INVALID_FLOAT_TAG)) }
+}
+
+fn finite_f32_vec(r: &mut Reader<'_>) -> Result<Vec<f32>, WireError> {
+    let ops: Vec<f32> = r.get()?;
+    if ops.iter().all(|v| v.is_finite()) {
+        Ok(ops)
+    } else {
+        Err(WireError::InvalidTag(INVALID_FLOAT_TAG))
+    }
+}
+
 impl Wire for Prim {
     fn encode(&self, w: &mut Writer) {
         match self {
@@ -171,18 +188,18 @@ impl Wire for Prim {
     fn decode(r: &mut Reader<'_>) -> Result<Self, WireError> {
         Ok(match r.u8()? {
             T_PATH => Self::Path {
-                ops: r.get()?,
+                ops: finite_f32_vec(r)?,
                 fill: r.u32()?,
                 stroke: r.u32()?,
-                width: r.get()?,
+                width: finite_f32(r)?,
                 even_odd: r.bool()?,
             },
             T_TEXT => Self::Text {
-                x: r.get()?,
-                y: r.get()?,
-                size: r.get()?,
-                angle: r.get()?,
-                width: r.get()?,
+                x: finite_f32(r)?,
+                y: finite_f32(r)?,
+                size: finite_f32(r)?,
+                angle: finite_f32(r)?,
+                width: finite_f32(r)?,
                 style: r.u8()?,
                 color: r.u32()?,
                 text: r.str()?,
@@ -190,13 +207,18 @@ impl Wire for Prim {
             T_IMAGE => {
                 let mut m = [0f32; 6];
                 for v in &mut m {
-                    *v = r.get()?;
+                    *v = finite_f32(r)?;
                 }
                 Self::Image { m, label: r.str()?, id: r.u32()? }
             }
             T_SAVE => Self::Save,
             T_RESTORE => Self::Restore,
-            T_CLIP => Self::Clip { x: r.get()?, y: r.get()?, w: r.get()?, h: r.get()? },
+            T_CLIP => Self::Clip {
+                x: finite_f32(r)?,
+                y: finite_f32(r)?,
+                w: finite_f32(r)?,
+                h: finite_f32(r)?,
+            },
             other => return Err(WireError::InvalidTag(u16::from(other))),
         })
     }
@@ -216,8 +238,8 @@ impl Wire for PageModel {
     fn decode(r: &mut Reader<'_>) -> Result<Self, WireError> {
         r.enter()?;
         let v = Self {
-            width: r.get()?,
-            height: r.get()?,
+            width: finite_f32(r)?,
+            height: finite_f32(r)?,
             index: r.u32()?,
             pages: r.u32()?,
             prims: r.get()?,

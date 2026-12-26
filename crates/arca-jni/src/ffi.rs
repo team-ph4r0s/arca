@@ -34,7 +34,7 @@ use std::fs::File;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::null_mut;
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::api;
 
@@ -121,6 +121,10 @@ impl JniEnv {
         let f = jni_fn!(self, GET_ARRAY_LENGTH, GetArrayLengthFn);
         // SAFETY: `array` is a non-null `byte[]` reference passed in by the JVM.
         let n = unsafe { f(self.0, array) };
+        if self.exception_pending() {
+            self.clear_exception();
+            return None;
+        }
         usize::try_from(n).ok()
     }
 
@@ -291,12 +295,12 @@ pub extern "system" fn Java_org_arca_viewer_Native_docAppend(
         let (Ok(off), Ok(len)) = (usize::try_from(off), usize::try_from(len)) else {
             return BAD_ARGUMENT;
         };
-        let Some(mut data) = JniEnv::new(env).and_then(|e| e.read_array(buf, off, len)) else {
+        let Some(data) =
+            JniEnv::new(env).and_then(|e| e.read_array(buf, off, len)).map(Zeroizing::new)
+        else {
             return BAD_ARGUMENT;
         };
-        let status = api::doc_append(doc, &data);
-        data.zeroize();
-        status
+        api::doc_append(doc, &data)
     })
 }
 
@@ -313,12 +317,12 @@ pub extern "system" fn Java_org_arca_viewer_Native_docSetPassword(
         let (Ok(off), Ok(len)) = (usize::try_from(off), usize::try_from(len)) else {
             return BAD_ARGUMENT;
         };
-        let Some(mut data) = JniEnv::new(env).and_then(|e| e.read_array(buf, off, len)) else {
+        let Some(data) =
+            JniEnv::new(env).and_then(|e| e.read_array(buf, off, len)).map(Zeroizing::new)
+        else {
             return BAD_ARGUMENT;
         };
-        let status = api::doc_set_password(doc, &data);
-        data.zeroize();
-        status
+        api::doc_set_password(doc, &data)
     })
 }
 

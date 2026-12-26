@@ -11,6 +11,31 @@ use crate::report::{MacroLanguage, MacroModule, MetaKey, RefKind, Severity, Thre
 use crate::xmlwalk::{self, Ancestors, Visitor};
 use crate::{Abort, Ctx, url};
 
+/// Maximum text length captured for a formula or defined name before flagging truncation.
+const MAX_FORMULA_BYTES: usize = 8_192;
+
+/// Appends `text` to `buf` up to `limit` bytes on a UTF-8 boundary, returning
+/// `true` if any bytes were dropped.
+fn push_capped(buf: &mut String, text: &str, limit: usize) -> bool {
+    if buf.len() >= limit {
+        return !text.is_empty();
+    }
+    let remaining = limit - buf.len();
+    if text.len() <= remaining {
+        buf.push_str(text);
+        false
+    } else {
+        let mut end = remaining;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if let Some(prefix) = text.get(..end) {
+            buf.push_str(prefix);
+        }
+        true
+    }
+}
+
 fn is_auto_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     let n = n.strip_prefix("_xlnm.").unwrap_or(&n);
@@ -23,6 +48,7 @@ struct WorkbookVisitor<'a> {
     loc: String,
     defined_name: Option<String>,
     defined_text: String,
+    defined_truncated: bool,
 }
 
 impl Visitor for WorkbookVisitor<'_> {
@@ -59,8 +85,9 @@ impl Visitor for WorkbookVisitor<'_> {
                 }
             }
             "definedName" => {
-                self.defined_name = xml::attr(e, "name");
+                self.defined_name = Some(xml::attr(e, "name").unwrap_or_default());
                 self.defined_text.clear();
+                self.defined_truncated = false;
             }
             "fileSharing" => {
                 if let Some(user) = xml::attr(e, "userName") {
@@ -105,21 +132,35 @@ impl Visitor for WorkbookVisitor<'_> {
     }
 
     fn text(&mut self, _ctx: &mut Ctx<'_>, text: &str, anc: &Ancestors) {
-        if anc.last().is_some_and(|a| a == "definedName") && self.defined_text.len() < 1024 {
-            self.defined_text.push_str(text);
+        if anc.last().is_some_and(|a| a == "definedName")
+            && push_capped(&mut self.defined_text, text, MAX_FORMULA_BYTES)
+        {
+            self.defined_truncated = true;
         }
     }
 
     fn end(&mut self, ctx: &mut Ctx<'_>, local: &str, _anc: &Ancestors) {
         if local == "definedName"
             && let Some(name) = self.defined_name.take()
-            && is_auto_name(&name)
         {
-            ctx.report.add(
-                ThreatKind::XlmAutoOpenName,
-                &self.loc,
-                format!("{name} → {}", self.defined_text),
-            );
+            if self.defined_truncated {
+                self.defined_truncated = false;
+                ctx.report.add(
+                    ThreatKind::ScanLimitReached,
+                    &self.loc,
+                    format!(
+                        "defined name {name:?} formula exceeded {MAX_FORMULA_BYTES} bytes and was truncated"
+                    ),
+                );
+            }
+            if is_auto_name(&name) {
+                ctx.report.add(
+                    ThreatKind::XlmAutoOpenName,
+                    &self.loc,
+                    format!("{name} → {}", self.defined_text),
+                );
+            }
+            formulas::report(ctx, &self.defined_text, &self.loc);
         }
     }
 }
@@ -138,6 +179,7 @@ pub(crate) fn scan_workbook(
         loc: loc.to_owned(),
         defined_name: None,
         defined_text: String::new(),
+        defined_truncated: false,
     };
     xmlwalk::walk(ctx, bytes, loc, &mut v)?;
     Ok(())
@@ -150,6 +192,7 @@ struct SheetVisitor {
     hidden_cols: u64,
     /// Text of the formula being read; the buffer is reused for every cell.
     formula: String,
+    formula_truncated: bool,
     in_formula: bool,
 }
 
@@ -168,6 +211,7 @@ impl Visitor for SheetVisitor {
             }
             "f" => {
                 self.formula.clear();
+                self.formula_truncated = false;
                 self.in_formula = true;
             }
             "oleObject" => {
@@ -196,14 +240,25 @@ impl Visitor for SheetVisitor {
     }
 
     fn text(&mut self, _ctx: &mut Ctx<'_>, text: &str, anc: &Ancestors) {
-        if self.in_formula && anc.last().is_some_and(|a| a == "f") && self.formula.len() < 8192 {
-            self.formula.push_str(text);
+        if self.in_formula
+            && anc.last().is_some_and(|a| a == "f")
+            && push_capped(&mut self.formula, text, MAX_FORMULA_BYTES)
+        {
+            self.formula_truncated = true;
         }
     }
 
     fn end(&mut self, ctx: &mut Ctx<'_>, local: &str, _anc: &Ancestors) {
         if local == "f" && self.in_formula {
             self.in_formula = false;
+            if self.formula_truncated {
+                self.formula_truncated = false;
+                ctx.report.add(
+                    ThreatKind::ScanLimitReached,
+                    &self.loc,
+                    format!("cell formula exceeded {MAX_FORMULA_BYTES} bytes and was truncated"),
+                );
+            }
             formulas::report(ctx, &self.formula, &self.loc);
         }
     }
@@ -244,9 +299,9 @@ impl Visitor for MacroSheetVisitor {
     fn text(&mut self, _ctx: &mut Ctx<'_>, text: &str, anc: &Ancestors) {
         if anc.last().is_some_and(|a| a == "f")
             && let Some(f) = self.formula.as_mut()
-            && f.len() < 8192
+            && push_capped(f, text, MAX_FORMULA_BYTES)
         {
-            f.push_str(text);
+            self.truncated = true;
         }
     }
     fn end(&mut self, _ctx: &mut Ctx<'_>, local: &str, _anc: &Ancestors) {
