@@ -9,9 +9,9 @@
 use std::collections::HashMap;
 
 use super::model::{
-    Borders, Edge, Font, HAlign, Layout, MAX_COL_PT, MAX_COLS, MAX_MERGES, MAX_ROW_PT, MAX_ROWS,
-    MAX_RUNS, MAX_STYLED, Merge, PageSetup, RawRun, Styles, VAlign, Wide, Xf, f32_of, number,
-    opaque, sane_font_size, sane_size, u32_of,
+    BorderKind, Borders, Edge, Font, HAlign, Layout, MAX_COL_PT, MAX_COLS, MAX_MERGES, MAX_ROW_PT,
+    MAX_ROWS, MAX_RUNS, MAX_STYLED, Merge, PageSetup, RawRun, Styles, VAlign, Wide, Xf,
+    border_style, f32_of, number, opaque, sane_font_size, sane_size, u32_of,
 };
 use super::{Meta, Picked, Read};
 use crate::PreviewError;
@@ -74,28 +74,29 @@ fn hex_color(s: &str) -> Option<u32> {
     u32::from_str_radix(h, 16).ok()
 }
 
-/// A border property: `Some(None)` for "no border", `Some(Some((width, colour, approx)))`.
-type EdgeSpec = Option<Option<(f32, u32, bool)>>;
+/// A border property: `Some(None)` for "no border", `Some(Some((width, colour, kind, approx)))`.
+type EdgeSpec = Option<Option<(f32, u32, BorderKind, bool)>>;
 
 fn border_spec(s: &str) -> EdgeSpec {
     let mut width = None;
     let mut color = 0x000000u32;
-    let mut kind = "solid";
+    let mut style = "solid";
     for tok in s.split_whitespace() {
         if let Some(c) = hex_color(tok) {
             color = c;
         } else if let Some(w) = length(tok) {
             width = Some(w);
         } else {
-            kind = tok;
+            style = tok;
         }
     }
-    if matches!(kind, "none" | "hidden") {
+    if matches!(style, "none" | "hidden") {
         return Some(None);
     }
     let w = f32_of(width.unwrap_or(0.75).clamp(0.25, 4.0));
-    let approx = matches!(kind, "dashed" | "dotted" | "double" | "dot-dash" | "dot-dot-dash");
-    Some(Some((w, opaque(color), approx)))
+    let kind = border_style(style).map_or(BorderKind::Solid, |(_, k)| k);
+    let approx = kind != BorderKind::Solid;
+    Some(Some((w, opaque(color), kind, approx)))
 }
 
 /// What a style says; every property may be left to the parent.
@@ -110,6 +111,7 @@ struct RawStyle {
     h: Option<HAlign>,
     margin: Option<f64>,
     rot: Option<bool>,
+    rot_deg: Option<i16>,
     size: Option<f64>,
     bold: Option<bool>,
     italic: Option<bool>,
@@ -129,8 +131,8 @@ impl RawStyle {
             ($($f:ident),*) => { $( if self.$f.is_none() { self.$f.clone_from(&p.$f); } )* };
         }
         take!(
-            fill, wrap, v, h, margin, rot, size, bold, italic, underline, strike, color, family,
-            col_w, row_h, display
+            fill, wrap, v, h, margin, rot, rot_deg, size, bold, italic, underline, strike, color,
+            family, col_w, row_h, display
         );
         for (mine, theirs) in self.edges.iter_mut().zip(p.edges.iter()) {
             if mine.is_none() {
@@ -277,8 +279,8 @@ impl OdsH {
         font.set_family(s.family.as_deref().unwrap_or(""));
         let mut edges: Borders = [Edge::default(); 4];
         for (slot, spec) in edges.iter_mut().zip(s.edges.iter()) {
-            if let Some(Some((width, color, approx))) = spec {
-                *slot = Edge { width: *width, color: *color, approx: *approx };
+            if let Some(Some((width, color, kind, approx))) = spec {
+                *slot = Edge { width: *width, color: *color, kind: *kind, approx: *approx };
             }
         }
         let has_edges = edges.iter().any(|e| e.width > 0.0);
@@ -296,6 +298,7 @@ impl OdsH {
             self.out.over = true;
             0
         } else {
+            let rot_deg = s.rot_deg.unwrap_or(0);
             self.out.push_xf(Xf {
                 font: font_id,
                 fill: fill_id,
@@ -304,7 +307,8 @@ impl OdsH {
                 v: s.v.unwrap_or_default(),
                 wrap: s.wrap.unwrap_or(false),
                 indent,
-                rot: s.rot.unwrap_or(false),
+                rot: s.rot.unwrap_or(rot_deg != 0),
+                rot_deg,
             })
         };
         self.xf_cache.insert(name.to_owned(), xf);
@@ -385,7 +389,19 @@ fn apply_props(tag: &Tag<'_>, s: &mut RawStyle) {
                 s.wrap = Some(&*w == "wrap");
             }
             if let Some(r) = tag.attr("rotation-angle") {
-                s.rot = Some(r.trim().parse::<f64>().is_ok_and(|a| a != 0.0 && a.is_finite()));
+                if let Ok(a) = r.trim().parse::<f64>()
+                    && a.is_finite()
+                {
+                    let norm = a.rem_euclid(360.0);
+                    let signed = if norm > 180.0 { norm - 360.0 } else { norm };
+                    #[allow(clippy::cast_possible_truncation)]
+                    let deg = signed.round().clamp(-90.0, 90.0) as i16;
+                    s.rot = Some(deg != 0);
+                    s.rot_deg = Some(deg);
+                } else {
+                    s.rot = Some(false);
+                    s.rot_deg = Some(0);
+                }
             }
         }
         "paragraph-properties" => {
@@ -895,8 +911,22 @@ mod tests {
     #[test]
     fn borders_and_colours() {
         assert_eq!(border_spec("none"), Some(None));
-        assert_eq!(border_spec("0.74pt solid #ff0000"), Some(Some((0.74, 0xFFFF_0000, false))));
-        assert_eq!(border_spec("1pt dashed #000000"), Some(Some((1.0, 0xFF00_0000, true))));
+        assert_eq!(
+            border_spec("0.74pt solid #ff0000"),
+            Some(Some((0.74, 0xFFFF_0000, BorderKind::Solid, false)))
+        );
+        assert_eq!(
+            border_spec("1pt dashed #000000"),
+            Some(Some((1.0, 0xFF00_0000, BorderKind::Dashed, true)))
+        );
+        assert_eq!(
+            border_spec("1pt dotted #000000"),
+            Some(Some((1.0, 0xFF00_0000, BorderKind::Dotted, true)))
+        );
+        assert_eq!(
+            border_spec("1.5pt double #000000"),
+            Some(Some((1.5, 0xFF00_0000, BorderKind::Double, true)))
+        );
         assert_eq!(border_spec("999pt solid #000000").map(|b| b.map(|e| e.0)), Some(Some(4.0)));
         assert_eq!(hex_color("#00ff7f"), Some(0x00FF7F));
         assert_eq!(hex_color("transparent"), None);

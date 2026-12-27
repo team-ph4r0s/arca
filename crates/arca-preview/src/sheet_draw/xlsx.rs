@@ -5,9 +5,9 @@
 //! and the one worksheet that is drawn.
 
 use super::model::{
-    Borders, Edge, Font, HAlign, Layout, MAX_COL_PT, MAX_COLS, MAX_MERGES, MAX_ROW_PT, MAX_ROWS,
-    MAX_RUNS, MAX_STYLE_ITEMS, MAX_STYLED, Merge, RawRun, Styles, VAlign, Wide, Xf, border_look,
-    f32_of, number, opaque, paper_size, sane_font_size, sane_size, u32_of,
+    BorderKind, Borders, Edge, Font, HAlign, Layout, MAX_COL_PT, MAX_COLS, MAX_MERGES, MAX_ROW_PT,
+    MAX_ROWS, MAX_RUNS, MAX_STYLE_ITEMS, MAX_STYLED, Merge, RawRun, Styles, VAlign, Wide, Xf,
+    border_style, f32_of, number, opaque, paper_size, sane_font_size, sane_size, u32_of,
 };
 use super::{Meta, Picked, Read};
 use crate::PreviewError;
@@ -296,6 +296,17 @@ struct XfRaw {
     wrap: bool,
     indent: u8,
     rot: bool,
+    rot_deg: i16,
+}
+
+/// Converts OOXML `alignment/@textRotation` into signed degrees (`-90..=90`) or `255` (vertical).
+fn text_rotation_deg(raw: u32) -> i16 {
+    match raw {
+        0..=90 => i16::try_from(raw).unwrap_or(0),
+        91..=180 => -i16::try_from(raw - 90).unwrap_or(0),
+        255 => 255,
+        _ => 0,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -464,10 +475,12 @@ impl Handler for StyleH {
                         .attr("indent")
                         .and_then(|v| v.trim().parse::<u8>().ok())
                         .map_or(0, |v| v.min(15));
-                    x.rot = tag
+                    let rot_raw = tag
                         .attr("textRotation")
                         .and_then(|v| v.trim().parse::<u32>().ok())
-                        .is_some_and(|v| v != 0 && v != 255);
+                        .unwrap_or(0);
+                    x.rot_deg = text_rotation_deg(rot_raw);
+                    x.rot = x.rot_deg != 0 && x.rot_deg != 255;
                 }
             }
             _ => {}
@@ -571,11 +584,12 @@ fn build_styles(h: StyleH, pal: &Palette) -> Styles {
     for b in h.borders {
         let mut edges: Borders = [Edge::default(); 4];
         for (slot, (style, col)) in edges.iter_mut().zip(b.sides.iter()) {
-            if let Some((width, approx)) = border_look(style) {
+            if let Some((width, kind)) = border_style(style) {
                 *slot = Edge {
                     width,
                     color: pal.resolve(*col, 0x000000).unwrap_or(0xFF00_0000),
-                    approx,
+                    kind,
+                    approx: kind != BorderKind::Solid,
                 };
             }
         }
@@ -598,6 +612,7 @@ fn build_styles(h: StyleH, pal: &Palette) -> Styles {
             wrap: x.wrap,
             indent: x.indent,
             rot: x.rot,
+            rot_deg: x.rot_deg,
         });
     }
     st
@@ -670,6 +685,8 @@ struct SheetH {
     fit_to_page: bool,
     fit: (u32, u32),
     saw_view: bool,
+    in_first_view: bool,
+    saw_drawing: bool,
     default_col_width: Option<f64>,
     base_col_width: f64,
     cols_seen: usize,
@@ -689,6 +706,8 @@ impl SheetH {
             fit_to_page: false,
             fit: (1, 1),
             saw_view: false,
+            in_first_view: false,
+            saw_drawing: false,
             default_col_width: None,
             base_col_width: 8.0,
             cols_seen: 0,
@@ -717,7 +736,7 @@ impl SheetH {
 }
 
 impl Handler for SheetH {
-    fn start(&mut self, tag: &Tag<'_>, _empty: bool) -> Flow {
+    fn start(&mut self, tag: &Tag<'_>, empty: bool) -> Flow {
         match tag.local() {
             "pageSetUpPr" => self.fit_to_page = on(tag, "fitToPage"),
             "sheetFormatPr" => {
@@ -734,13 +753,32 @@ impl Handler for SheetH {
             }
             "sheetView" if !self.saw_view => {
                 self.saw_view = true;
+                self.in_first_view = !empty;
                 if tag.attr("showGridLines").is_some_and(|v| matches!(&*v, "0" | "false")) {
                     self.lay.gridlines = false;
                 }
             }
-            "pane" => {
+            "pane" if self.in_first_view => {
                 if matches!(tag.attr("state").as_deref(), Some("frozen" | "frozenSplit")) {
-                    self.lay.notes.add("frozen panes (ignored)");
+                    let cols = tag
+                        .attr("xSplit")
+                        .as_deref()
+                        .and_then(number)
+                        .map_or(0, |v| u32_of(v.round()))
+                        .min(MAX_COLS);
+                    let rows = tag
+                        .attr("ySplit")
+                        .as_deref()
+                        .and_then(number)
+                        .map_or(0, |v| u32_of(v.round()))
+                        .min(MAX_ROWS);
+                    if self.lay.frozen_cols == 0 && self.lay.frozen_rows == 0 {
+                        self.lay.frozen_cols = cols;
+                        self.lay.frozen_rows = rows;
+                    }
+                    if cols == 0 && rows == 0 {
+                        self.lay.notes.add("frozen panes (ignored)");
+                    }
                 }
             }
             "col" if self.cols_seen < MAX_COL_ELEMENTS => {
@@ -828,7 +866,8 @@ impl Handler for SheetH {
             }
             "dataBar" => self.lay.notes.add("data bars (not drawn)"),
             "sparklineGroup" | "sparklineGroups" => self.lay.notes.add("sparklines (not drawn)"),
-            "drawing" | "legacyDrawing" | "picture" | "oleObject" | "control" => {
+            "drawing" => self.saw_drawing = true,
+            "legacyDrawing" | "picture" | "oleObject" | "control" => {
                 self.lay.notes.add("drawings, charts and pictures (not drawn)");
             }
             "pageMargins" => {
@@ -884,6 +923,7 @@ impl Handler for SheetH {
 
     fn end(&mut self, local: &str) {
         match local {
+            "sheetView" => self.in_first_view = false,
             "rowBreaks" => self.in_row_breaks = false,
             "colBreaks" => self.in_col_breaks = false,
             _ => {}
@@ -995,8 +1035,14 @@ fn read_sheet_part(
     if let Some(text) = read_xml(pkg, part)? {
         ok = xml::drive(&text, pkg.limits(), &mut h).is_ok();
     }
+    let saw_drawing = h.saw_drawing;
     let mut layout = h.finish();
     layout.truncated |= !ok;
+    let charts = super::charts::read_sheet_charts(pkg, part);
+    if saw_drawing && charts.is_empty() {
+        layout.notes.add("drawings, charts and pictures (not drawn)");
+    }
+    layout.charts = charts;
     if notes_over {
         layout.notes.add("more cell formats than are kept");
     }
@@ -1114,5 +1160,17 @@ mod tests {
         assert_eq!(pal.resolve(Col::Indexed(999, 0.0), 0), None);
         assert_eq!(pal.resolve(Col::Auto, 0x00FF00), Some(0xFF00_FF00));
         assert_eq!(pal.resolve(Col::None, 0), None);
+    }
+
+    #[test]
+    fn text_rotation_maps_ooxml_angles() {
+        assert_eq!(text_rotation_deg(0), 0);
+        assert_eq!(text_rotation_deg(45), 45);
+        assert_eq!(text_rotation_deg(90), 90);
+        assert_eq!(text_rotation_deg(91), -1);
+        assert_eq!(text_rotation_deg(135), -45);
+        assert_eq!(text_rotation_deg(180), -90);
+        assert_eq!(text_rotation_deg(255), 255);
+        assert_eq!(text_rotation_deg(300), 0);
     }
 }

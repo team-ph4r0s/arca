@@ -6,10 +6,12 @@
 
 use std::collections::BTreeMap;
 
-use super::model::{HAlign, LINE, MAX_PAGES, PAD_X, PAD_Y, Pages, Sheet, Styles, VAlign, f32_of};
+use super::model::{
+    BorderKind, HAlign, LINE, MAX_PAGES, PAD_X, PAD_Y, Pages, Sheet, Styles, VAlign, f32_of,
+};
 use super::text;
 use crate::model::CellKind;
-use crate::page::{MAX_PATH_NUMBERS, MAX_PRIMS, Prim, op, style};
+use crate::page::{MAX_PATH_NUMBERS, MAX_PRIMS, Prim, cap, join, op, style};
 use crate::sink::{CleanCounts, clean_text};
 
 /// Most cell records examined for one page.
@@ -19,9 +21,19 @@ const MAX_ITEMS: usize = 200_000;
 /// Longest text drawn for a cell that does not wrap, in characters: more cannot be seen on a
 /// page.
 const MAX_LINE_CHARS: usize = 2_000;
+/// Most characters drawn vertically in a stacked rotated cell.
+const MAX_STACKED_CHARS: usize = 128;
 /// Gridline colour and width.
 const GRID: u32 = 0xFFD0_D0D0;
 const GRID_WIDTH: f32 = 0.5;
+/// Symmetrical offset in points for each parallel stroke of a double border.
+const DOUBLE_OFFSET: f64 = 0.9;
+/// Dash patterns for dashed and dotted borders, in points.
+const DASH_PATTERN: [f32; 2] = [3.0, 2.0];
+const DOT_PATTERN: [f32; 2] = [1.0, 2.0];
+/// Frozen pane divider colour (Arca accent teal) and stroke width in points.
+const FROZEN_COLOR: u32 = 0xFF0B_6B63;
+const FROZEN_WIDTH: f32 = 1.25;
 /// How far a fill reaches over the gridline at its edge, in points.
 const BLEED: f64 = 0.3;
 
@@ -73,6 +85,37 @@ impl Out {
     fn flush_lines(&mut self, ops: Vec<f32>, stroke: u32, width: f32) {
         if !ops.is_empty() {
             self.push(Prim::Path { ops, fill: 0, stroke, width, even_odd: false });
+        }
+    }
+
+    /// Straight segments `[x0, y0, x1, y1]` stroked with a dash pattern via [`Prim::PathEx`].
+    fn lines_dashed(&mut self, segs: &[[f64; 4]], stroke: u32, width: f32, dash: &[f32]) {
+        let mut ops: Vec<f32> = Vec::new();
+        for s in segs {
+            if ops.len() + 6 > MAX_PATH_NUMBERS / 2 {
+                self.flush_lines_dashed(std::mem::take(&mut ops), stroke, width, dash);
+            }
+            let [x0, y0, x1, y1] = *s;
+            ops.extend([op::MOVE, f32_of(x0), f32_of(y0), op::LINE, f32_of(x1), f32_of(y1)]);
+        }
+        self.flush_lines_dashed(ops, stroke, width, dash);
+    }
+
+    fn flush_lines_dashed(&mut self, ops: Vec<f32>, stroke: u32, width: f32, dash: &[f32]) {
+        if !ops.is_empty() {
+            self.push(Prim::PathEx {
+                ops,
+                fill: 0,
+                stroke,
+                width,
+                even_odd: false,
+                dash: dash.to_vec(),
+                dash_offset: 0.0,
+                cap: cap::BUTT,
+                join: join::MITER,
+                miter_limit: 4.0,
+                gradient: None,
+            });
         }
     }
 }
@@ -290,14 +333,14 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
     }
     flush(&mut out, &mut pend);
 
-    // Borders: segments of one width and colour are joined into long lines.
-    let mut by_look: BTreeMap<(u32, u32), Segs> = BTreeMap::new();
+    // Borders: segments of one width, colour and style are joined into long lines.
+    let mut by_look: BTreeMap<(u32, u32, BorderKind), Segs> = BTreeMap::new();
     for it in &items {
         let Some(rec) = it.rec.and_then(|i| sheet.recs.get(i)) else {
             continue;
         };
         let edges = styles.edges(styles.xf(rec.xf).border);
-        if edges.iter().all(|e| e.width <= 0.0) {
+        if edges.iter().all(|e| !e.width.is_finite() || e.width <= 0.0) {
             continue;
         }
         let Some((a, b, c, d)) = rect_of(it) else {
@@ -307,10 +350,10 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
         let sides = [(it.c1 >= c1, 0usize), (it.r1 >= r1, 1), (it.c2 <= c2, 2), (it.r2 <= r2, 3)];
         for (inside, k) in sides {
             let Some(e) = edges.get(k) else { continue };
-            if !inside || e.width <= 0.0 {
+            if !inside || !e.width.is_finite() || e.width <= 0.0 {
                 continue;
             }
-            let segs = by_look.entry((e.width.to_bits(), e.color)).or_default();
+            let segs = by_look.entry((e.width.to_bits(), e.color, e.kind)).or_default();
             match k {
                 0 => segs.v.push((q(a), q(b), q(d))),
                 1 => segs.h.push((q(b), q(a), q(c))),
@@ -319,17 +362,72 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
             }
         }
     }
-    for ((w_bits, color), segs) in by_look {
+    for ((w_bits, color, kind), segs) in by_look {
         let width = f32::from_bits(w_bits);
         let half = f64::from(width) / 2.0;
-        let mut lines: Vec<[f64; 4]> = Vec::new();
-        for (y, a, b) in joined(segs.h) {
-            lines.push([unq(a) - half, unq(y), unq(b) + half, unq(y)]);
+        let hs = joined(segs.h);
+        let vs = joined(segs.v);
+        match kind {
+            BorderKind::Solid => {
+                let mut lines: Vec<[f64; 4]> = Vec::with_capacity(hs.len() + vs.len());
+                for (y, a, b) in hs {
+                    lines.push([unq(a) - half, unq(y), unq(b) + half, unq(y)]);
+                }
+                for (x, a, b) in vs {
+                    lines.push([unq(x), unq(a) - half, unq(x), unq(b) + half]);
+                }
+                out.lines(&lines, color, width);
+            }
+            BorderKind::Dashed | BorderKind::Dotted => {
+                let mut lines: Vec<[f64; 4]> = Vec::with_capacity(hs.len() + vs.len());
+                for (y, a, b) in hs {
+                    lines.push([unq(a) - half, unq(y), unq(b) + half, unq(y)]);
+                }
+                for (x, a, b) in vs {
+                    lines.push([unq(x), unq(a) - half, unq(x), unq(b) + half]);
+                }
+                let pattern: &[f32] =
+                    if kind == BorderKind::Dashed { &DASH_PATTERN } else { &DOT_PATTERN };
+                out.lines_dashed(&lines, color, width, pattern);
+            }
+            BorderKind::Double => {
+                let thin_w = (width / 3.0).clamp(0.4, 1.0);
+                let mut lines: Vec<[f64; 4]> = Vec::with_capacity((hs.len() + vs.len()) * 2);
+                for (y, a, b) in hs {
+                    let yy = unq(y);
+                    let xa = unq(a) - half;
+                    let xb = unq(b) + half;
+                    lines.push([xa, yy - DOUBLE_OFFSET, xb, yy - DOUBLE_OFFSET]);
+                    lines.push([xa, yy + DOUBLE_OFFSET, xb, yy + DOUBLE_OFFSET]);
+                }
+                for (x, a, b) in vs {
+                    let xx = unq(x);
+                    let ya = unq(a) - half;
+                    let yb = unq(b) + half;
+                    lines.push([xx - DOUBLE_OFFSET, ya, xx - DOUBLE_OFFSET, yb]);
+                    lines.push([xx + DOUBLE_OFFSET, ya, xx + DOUBLE_OFFSET, yb]);
+                }
+                out.lines(&lines, color, thin_w);
+            }
         }
-        for (x, a, b) in joined(segs.v) {
-            lines.push([unq(x), unq(a) - half, unq(x), unq(b) + half]);
+    }
+
+    // Frozen pane indicator lines when the boundary falls inside the printed page.
+    let mut frozen_segs: Vec<[f64; 4]> = Vec::new();
+    if sheet.frozen_rows > 0 {
+        let fy = sheet.rows.start(sheet.frozen_rows);
+        if fy.is_finite() && fy > y0 && fy <= y_end {
+            frozen_segs.push([px(x0), py(fy), px(x_end), py(fy)]);
         }
-        out.lines(&lines, color, width);
+    }
+    if sheet.frozen_cols > 0 {
+        let fx = sheet.cols.start(sheet.frozen_cols);
+        if fx.is_finite() && fx > x0 && fx <= x_end {
+            frozen_segs.push([px(fx), py(y0), px(fx), py(y_end)]);
+        }
+    }
+    if !frozen_segs.is_empty() {
+        out.lines(&frozen_segs, FROZEN_COLOR, FROZEN_WIDTH);
     }
 
     // Text.
@@ -354,6 +452,106 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
         let xf = styles.xf(rec.xf);
         let font = styles.font(xf.font);
         let size = f64::from(font.size);
+        let mut bits = 0u8;
+        if font.bold {
+            bits |= style::BOLD;
+        }
+        if font.italic {
+            bits |= style::ITALIC;
+        }
+        if font.mono {
+            bits |= style::MONO;
+        }
+        if font.serif {
+            bits |= style::SERIF;
+        }
+        // Rotated / stacked vertical text.
+        if xf.rot_deg != 0 && size.is_finite() && size > 0.0 {
+            let ax0 = ux0.max(x0);
+            let ax1 = ux1.min(x_end);
+            let cy0 = uy0.max(y0);
+            let cy1 = uy1.min(y_end);
+            if ax1 > ax0 && cy1 > cy0 {
+                let cleaned = clean_text(&rec.text, &mut counts);
+                let flat: String = cleaned
+                    .chars()
+                    .take(MAX_LINE_CHARS)
+                    .map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c })
+                    .collect();
+                if !flat.is_empty() {
+                    let is_stacked = xf.rot_deg == 255;
+                    out.push(Prim::Save);
+                    out.push(Prim::Clip {
+                        x: f32_of(px(ax0)),
+                        y: f32_of(py(cy0)),
+                        w: f32_of((ax1 - ax0) * scale),
+                        h: f32_of((cy1 - cy0) * scale),
+                    });
+                    if is_stacked {
+                        let chars: Vec<char> = flat.chars().take(MAX_STACKED_CHARS).collect();
+                        let step = size * 1.05;
+                        #[allow(clippy::cast_precision_loss)]
+                        let total_h = chars.len() as f64 * step;
+                        let start_y = match xf.v {
+                            VAlign::Top => uy0 + f64::from(PAD_Y),
+                            VAlign::Center => ((uy0 + uy1) / 2.0 - total_h / 2.0).max(uy0),
+                            VAlign::Bottom => (uy1 - f64::from(PAD_Y) - total_h).max(uy0),
+                        };
+                        let mid_x = (ux0 + ux1) / 2.0;
+                        let mut buf = [0u8; 4];
+                        for (n, ch) in chars.into_iter().enumerate() {
+                            if out.full {
+                                break;
+                            }
+                            if ch == ' ' {
+                                continue;
+                            }
+                            let s = ch.encode_utf8(&mut buf);
+                            let cw = f64::from(text::width(s, &font));
+                            #[allow(clippy::cast_precision_loss)]
+                            let base = start_y + n as f64 * step + size * 0.9;
+                            if base < cy0 - size || base - size > cy1 + size {
+                                continue;
+                            }
+                            out.push(Prim::Text {
+                                x: f32_of(px(mid_x - cw / 2.0)),
+                                y: f32_of(py(base)),
+                                size: f32_of(size * scale),
+                                angle: 0.0,
+                                width: f32_of(cw * scale),
+                                style: bits,
+                                color: font.color,
+                                text: s.to_owned(),
+                            });
+                        }
+                    } else {
+                        let w = f64::from(text::width(&flat, &font));
+                        let rad = -(f64::from(xf.rot_deg.clamp(-90, 90))).to_radians();
+                        let cos = rad.cos();
+                        let sin = rad.sin();
+                        let mx = (ux0 + ux1) / 2.0;
+                        let my = (uy0 + uy1) / 2.0;
+                        let half_w = w.min((ux1 - ux0).max(size)) / 2.0;
+                        let tx = mx - half_w * cos;
+                        let base = my - half_w * sin + size * 0.35;
+                        if tx.is_finite() && base.is_finite() && rad.is_finite() {
+                            out.push(Prim::Text {
+                                x: f32_of(px(tx)),
+                                y: f32_of(py(base)),
+                                size: f32_of(size * scale),
+                                angle: f32_of(rad),
+                                width: f32_of(w * scale),
+                                style: bits,
+                                color: font.color,
+                                text: flat,
+                            });
+                        }
+                    }
+                    out.push(Prim::Restore);
+                }
+            }
+            continue;
+        }
         let indent = f64::from(xf.indent) * size * 0.9;
         let inner = f32_of((ux1 - ux0).min(1e6) - f64::from(2.0 * PAD_X) - indent);
         let lines: Vec<text::Line> = if xf.wrap {
@@ -455,19 +653,6 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
         }) {
             continue;
         }
-        let mut bits = 0u8;
-        if font.bold {
-            bits |= style::BOLD;
-        }
-        if font.italic {
-            bits |= style::ITALIC;
-        }
-        if font.mono {
-            bits |= style::MONO;
-        }
-        if font.serif {
-            bits |= style::SERIF;
-        }
         if needs_clip {
             out.push(Prim::Save);
             out.push(Prim::Clip {
@@ -512,6 +697,40 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
     if work > MAX_WORK {
         truncated = true;
     }
+
+    // Embedded vector charts intersecting this printed page.
+    for chart in &sheet.charts {
+        if out.prims.len() >= MAX_PRIMS {
+            out.full = true;
+            break;
+        }
+        let (cc0, cc1) = (chart.col0.min(chart.col1), chart.col0.max(chart.col1));
+        let (rr0, rr1) = (chart.row0.min(chart.row1), chart.row0.max(chart.row1));
+        if rr1 < r1 || rr0 > r2 || cc1 < c1 || cc0 > c2 {
+            continue;
+        }
+        let ux0 = sheet.cols.start(cc0).max(x0);
+        let ux1 = sheet.cols.start(cc1.saturating_add(1)).min(x_end);
+        let uy0 = sheet.rows.start(rr0).max(y0);
+        let uy1 = sheet.rows.start(rr1.saturating_add(1)).min(y_end);
+        let cx = px(ux0);
+        let cy = py(uy0);
+        let cw = (px(ux1) - cx).max(0.0);
+        let ch = (py(uy1) - cy).max(0.0);
+        if !(cx.is_finite() && cy.is_finite() && cw.is_finite() && ch.is_finite())
+            || cw < 4.0
+            || ch < 4.0
+        {
+            continue;
+        }
+        let mut chart_truncated = false;
+        super::charts::paint_chart(chart, cx, cy, cw, ch, &mut out.prims, &mut chart_truncated);
+        if chart_truncated || out.prims.len() >= MAX_PRIMS {
+            out.full = true;
+            break;
+        }
+    }
+
     let _ = MAX_PAGES;
     Painted {
         prims: out.prims,

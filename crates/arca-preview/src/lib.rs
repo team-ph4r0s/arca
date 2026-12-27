@@ -76,6 +76,8 @@ mod tests_hardening;
 mod tests_notice_details;
 #[cfg(test)]
 mod tests_wave8;
+#[cfg(test)]
+mod tests_wave9;
 
 use arca_container::cfb::CfbLimits;
 use arca_container::xml::XmlLimits;

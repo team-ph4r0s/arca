@@ -114,8 +114,10 @@ pub(super) struct Xf {
     pub(super) v: VAlign,
     pub(super) wrap: bool,
     pub(super) indent: u8,
-    /// The text is rotated (it is drawn horizontally).
+    /// The text is rotated.
     pub(super) rot: bool,
+    /// Text rotation angle in degrees (`-90..=90`), or `255` for stacked vertical text.
+    pub(super) rot_deg: i16,
 }
 
 /// A font.
@@ -164,12 +166,23 @@ impl Font {
     }
 }
 
-/// One side of a cell's border: its width in points (0 for none) and colour.
+/// Visual style of a cell border edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub(super) enum BorderKind {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+}
+
+/// One side of a cell's border: its width in points (0 for none), colour and style.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(super) struct Edge {
     pub(super) width: f32,
     pub(super) color: u32,
-    /// Dashed, dotted or double in the document, drawn solid.
+    pub(super) kind: BorderKind,
+    /// Dashed, dotted or double in the document.
     pub(super) approx: bool,
 }
 
@@ -241,17 +254,19 @@ fn push_capped<T>(v: &mut Vec<T>, item: T, over: &mut bool) -> u32 {
     u32::try_from(v.len() - 1).unwrap_or(0)
 }
 
-/// A border style name or width reduced to what is drawn: a width in points, and whether the
-/// line is dashed, dotted or double in the document (and so only approximated).
-pub(super) fn border_look(name: &str) -> Option<(f32, bool)> {
+/// A border style name reduced to a width in points and its [`BorderKind`].
+pub(super) fn border_style(name: &str) -> Option<(f32, BorderKind)> {
     Some(match name {
-        "hair" => (0.25, false),
-        "thin" | "single" | "solid" => (0.75, false),
-        "medium" => (1.5, false),
-        "thick" => (2.25, false),
-        "dashed" | "dotted" | "dashDot" | "dashDotDot" | "slantDashDot" => (0.75, true),
-        "mediumDashed" | "mediumDashDot" | "mediumDashDotDot" => (1.5, true),
-        "double" => (2.25, true),
+        "hair" => (0.25, BorderKind::Solid),
+        "thin" | "single" | "solid" => (0.75, BorderKind::Solid),
+        "medium" => (1.5, BorderKind::Solid),
+        "thick" => (2.25, BorderKind::Solid),
+        "dotted" => (0.75, BorderKind::Dotted),
+        "dashed" | "dashDot" | "dashDotDot" | "slantDashDot" | "dot-dash" | "dot-dot-dash" => {
+            (0.75, BorderKind::Dashed)
+        }
+        "mediumDashed" | "mediumDashDot" | "mediumDashDotDot" => (1.5, BorderKind::Dashed),
+        "double" => (2.25, BorderKind::Double),
         _ => return None,
     })
 }
@@ -493,6 +508,9 @@ pub(super) struct Layout {
     pub(super) merges: Vec<Merge>,
     pub(super) setup: PageSetup,
     pub(super) gridlines: bool,
+    pub(super) frozen_rows: u32,
+    pub(super) frozen_cols: u32,
+    pub(super) charts: Vec<super::charts::SheetChart>,
     pub(super) notes: Notes,
     pub(super) truncated: bool,
     /// Something was only approximated.
@@ -532,6 +550,9 @@ pub(super) struct Sheet {
     pub(super) last_col: u32,
     pub(super) setup: PageSetup,
     pub(super) gridlines: bool,
+    pub(super) frozen_rows: u32,
+    pub(super) frozen_cols: u32,
+    pub(super) charts: Vec<super::charts::SheetChart>,
     pub(super) notes: Notes,
     pub(super) truncated: bool,
     pub(super) approximate: bool,
@@ -560,6 +581,9 @@ pub(super) fn assemble(layout: Layout, styles: &Styles, grid: Option<Grid>, reve
         merges,
         setup,
         gridlines,
+        frozen_rows,
+        frozen_cols,
+        charts,
         mut notes,
         mut truncated,
         approximate,
@@ -646,6 +670,10 @@ pub(super) fn assemble(layout: Layout, styles: &Styles, grid: Option<Grid>, reve
         last_row = last_row.max(m.r2);
         last_col = last_col.max(m.c2);
     }
+    for ch in &charts {
+        last_row = last_row.max(ch.row0.max(ch.row1));
+        last_col = last_col.max(ch.col0.max(ch.col1));
+    }
     last_row = last_row.min(MAX_ROWS - 1);
     last_col = last_col.min(MAX_COLS - 1);
 
@@ -688,10 +716,14 @@ pub(super) fn assemble(layout: Layout, styles: &Styles, grid: Option<Grid>, reve
     // What the cells use that is only approximated.
     for r in &recs {
         let x = styles.xf(r.xf);
-        if x.rot && !r.text.is_empty() {
+        if (x.rot || x.rot_deg != 0) && !r.text.is_empty() {
             notes.add("rotated text (drawn horizontally)");
         }
-        if styles.edges(x.border).iter().any(|e| e.approx && e.width > 0.0) {
+        if styles
+            .edges(x.border)
+            .iter()
+            .any(|e| (e.approx || e.kind != BorderKind::Solid) && e.width > 0.0)
+        {
             notes.add("dashed, dotted and double borders (drawn solid)");
         }
         if styles.approx_fills.binary_search(&x.fill).is_ok() {
@@ -791,6 +823,9 @@ pub(super) fn assemble(layout: Layout, styles: &Styles, grid: Option<Grid>, reve
         last_col,
         setup,
         gridlines,
+        frozen_rows,
+        frozen_cols,
+        charts,
         notes,
         truncated,
         approximate,

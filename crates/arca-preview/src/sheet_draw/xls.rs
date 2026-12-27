@@ -9,9 +9,9 @@ use arca_container::bytes::{slice, u16_le, u32_le};
 use arca_container::cfb::CompoundFile;
 
 use super::model::{
-    Borders, Edge, Font, HAlign, Layout, MAX_COL_PT, MAX_COLS, MAX_MERGES, MAX_ROW_PT, MAX_ROWS,
-    MAX_RUNS, MAX_STYLE_ITEMS, MAX_STYLED, Merge, RawRun, Styles, VAlign, Wide, Xf, opaque,
-    paper_size, sane_font_size, sane_size,
+    BorderKind, Borders, Edge, Font, HAlign, Layout, MAX_COL_PT, MAX_COLS, MAX_MERGES, MAX_ROW_PT,
+    MAX_ROWS, MAX_RUNS, MAX_STYLE_ITEMS, MAX_STYLED, Merge, RawRun, Styles, VAlign, Wide, Xf,
+    opaque, paper_size, sane_font_size, sane_size,
 };
 use super::xlsx::{INDEXED, col_points};
 use super::{Meta, Picked, Read};
@@ -36,6 +36,7 @@ const ROW: u16 = 0x0208;
 const MERGEDCELLS: u16 = 0x00E5;
 const PAGESETUP: u16 = 0x00A1;
 const WSBOOL: u16 = 0x0081;
+const PANE: u16 = 0x0041;
 const WINDOW2: u16 = 0x023E;
 const PRINTGRIDLINES: u16 = 0x002B;
 const HPAGEBREAKS: u16 = 0x001B;
@@ -209,16 +210,17 @@ fn font_of(d: &[u8]) -> (Font, u16) {
     (font, u16_le(d, 4).unwrap_or(0x7FFF))
 }
 
-/// Border style codes of BIFF to a width and whether the line is only approximated.
-fn border_of(code: u16) -> Option<(f32, bool)> {
+/// Border style codes of BIFF to width, [`BorderKind`], and approximation flag.
+fn border_of(code: u16) -> Option<(f32, BorderKind, bool)> {
     Some(match code {
-        1 => (0.75, false),
-        2 => (1.5, false),
-        3 | 4 | 9 | 11 | 13 => (0.75, true),
-        5 => (2.25, false),
-        6 => (2.25, true),
-        7 => (0.25, false),
-        8 | 10 | 12 => (1.5, true),
+        1 => (0.75, BorderKind::Solid, false),
+        2 => (1.5, BorderKind::Solid, false),
+        3 | 9 | 11 | 13 => (0.75, BorderKind::Dashed, true),
+        4 => (0.75, BorderKind::Dotted, true),
+        5 => (2.25, BorderKind::Solid, false),
+        6 => (2.25, BorderKind::Double, true),
+        7 => (0.25, BorderKind::Solid, false),
+        8 | 10 | 12 => (1.5, BorderKind::Dashed, true),
         _ => return None,
     })
 }
@@ -272,8 +274,8 @@ fn build_styles(g: &Globals) -> Styles {
         for (slot, (code_ix, icv_ix)) in edges.iter_mut().zip(order) {
             let code = codes.get(code_ix).copied().unwrap_or(0);
             let icv = icvs.get(icv_ix).copied().unwrap_or(0);
-            if let Some((width, approx)) = border_of(code) {
-                *slot = Edge { width, color: opaque(colour(&g.palette, icv)), approx };
+            if let Some((width, kind, approx)) = border_of(code) {
+                *slot = Edge { width, color: opaque(colour(&g.palette, icv)), kind, approx };
             }
         }
         let has_edges = edges.iter().any(|e| e.width > 0.0);
@@ -294,6 +296,12 @@ fn build_styles(g: &Globals) -> Styles {
         };
         let fill_id = if fill == 0 { 0 } else { st.push_fill(fill) };
         let border_id = if has_edges { st.push_border(edges) } else { 0 };
+        let rot_deg: i16 = match trot {
+            1..=90 => i16::try_from(trot).unwrap_or(0),
+            91..=180 => -i16::try_from(trot - 90).unwrap_or(0),
+            255 => 255,
+            _ => 0,
+        };
         st.push_xf(Xf {
             font,
             fill: fill_id,
@@ -303,6 +311,7 @@ fn build_styles(g: &Globals) -> Styles {
             wrap: al & 0x08 != 0,
             indent,
             rot: trot != 0 && trot != 255,
+            rot_deg,
         });
     }
     st
@@ -320,6 +329,8 @@ fn read_sheet(data: &[u8], offset: usize, biff8: bool) -> Layout {
     let mut fit_to_page = false;
     let mut fit = (1u32, 1u32);
     let mut frozen = false;
+    let mut pane_cols = 0u32;
+    let mut pane_rows = 0u32;
     let mut defcol: Option<u16> = None;
     let mut ended = false;
     for (id, d) in &mut rd {
@@ -421,6 +432,10 @@ fn read_sheet(data: &[u8], offset: usize, biff8: bool) -> Layout {
                 lay.setup.over_then_down = grbit & 0x0001 != 0;
             }
             WSBOOL => fit_to_page = u16_le(d, 0).unwrap_or(0) & 0x0100 != 0,
+            PANE => {
+                pane_cols = u32::from(u16_le(d, 0).unwrap_or(0)).min(MAX_COLS - 1);
+                pane_rows = u32::from(u16_le(d, 2).unwrap_or(0)).min(MAX_ROWS - 1);
+            }
             WINDOW2 => {
                 let g = u16_le(d, 0).unwrap_or(0);
                 lay.gridlines = g & 0x0002 != 0;
@@ -505,6 +520,8 @@ fn read_sheet(data: &[u8], offset: usize, biff8: bool) -> Layout {
         lay.setup.fit = Some(fit);
     }
     if frozen {
+        lay.frozen_cols = pane_cols;
+        lay.frozen_rows = pane_rows;
         lay.notes.add("frozen panes (ignored)");
     }
     lay.setup.row_breaks.sort_unstable();

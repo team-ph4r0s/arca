@@ -575,13 +575,15 @@ fn what_is_not_drawn_is_named() {
         <conditionalFormatting sqref="A1"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/></dataBar></cfRule></conditionalFormatting>
         <drawing r:id="rId9"/>"#;
     let page = render(&xlsx1(sheet, &colour_styles()), 0, 0);
-    for what in ["frozen panes", "conditional formatting", "data bars", "drawings, charts"] {
+    for what in ["conditional formatting", "data bars", "drawings, charts"] {
         assert!(
             has_notice(&page.notices, NoticeKind::Unsupported, what),
             "{what}: {:?}",
             page.notices
         );
     }
+    // Frozen pane split is now rendered as crisp divider lines.
+    assert!(page.page.prims.iter().any(|p| matches!(p, Prim::Path { stroke: 0xFF0B_6B63, .. })));
     // The author turned the gridlines off: none are drawn.
     assert!(!page.page.prims.iter().any(|p| matches!(p, Prim::Path { stroke: 0xFFD0_D0D0, .. })));
     let with = render(

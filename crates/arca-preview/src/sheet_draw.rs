@@ -18,6 +18,7 @@
 //! that are not numbers or are absurd fall back to the defaults, and the work done for one page
 //! is capped. Whatever was cut is said in the notices and in [`PageModel::truncated`].
 
+mod charts;
 mod model;
 mod ods;
 mod paint;
