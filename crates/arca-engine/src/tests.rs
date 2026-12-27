@@ -469,18 +469,40 @@ fn configuration_cannot_be_set_to_defeat_the_sandbox() {
 // ----------------------------------------------------------------------------------------
 
 #[test]
+fn info_json_reports_abi_10_and_sandbox_version() {
+    let h = Host::new(Engine::new(vec![0u8; 8], EngineConfig::default()));
+    let info = json(&h.info_json());
+    assert_eq!(info.get("abi").and_then(Value::num), Some(10.0));
+    assert_eq!(
+        info.get("sandboxVersion").and_then(Value::str),
+        Some(arca_sandbox::SANDBOX_VERSION)
+    );
+}
+
+#[test]
 fn the_self_test_passes_through_the_real_sandbox() {
     let Some(h) = host() else { return };
     let v = json(&crate::selftest::run(&h));
     assert_eq!(v.get("ok"), Some(&Value::Bool(true)), "{v:?}");
+    let expected_names = [
+        "guest_integrity",
+        "ooxml_tracker_scan",
+        "pdf_active_neutralize",
+        "disguised_exec_reject",
+        "mms_media_inspect",
+        "preview_extract",
+        "sanitize_verify",
+        "isolation_cleanup",
+    ];
     let steps = v.get("steps").unwrap();
-    assert_eq!(steps.len(), 4);
-    for i in 0..steps.len() {
-        assert_eq!(
-            steps.at(i).and_then(|s| s.get("ok")),
-            Some(&Value::Bool(true)),
-            "{:?}",
-            steps.at(i)
+    assert_eq!(steps.len(), expected_names.len());
+    for (i, expected) in expected_names.iter().enumerate() {
+        let step = steps.at(i).unwrap();
+        assert_eq!(step.get("name").and_then(Value::str), Some(*expected), "{step:?}");
+        assert_eq!(step.get("ok"), Some(&Value::Bool(true)), "{step:?}");
+        assert!(
+            step.get("detail").and_then(Value::str).is_some_and(|d| !d.is_empty()),
+            "missing detail for {step:?}"
         );
     }
     assert_eq!(h.live_objects(), (0, 0, 0), "the self-test cleans up after itself");

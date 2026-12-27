@@ -461,7 +461,7 @@ fn scan_attachment(
                 format!("embedded {fmt:?} attachment (scanned recursively)"),
             );
         }
-        Magic::Image(_) | Magic::Text => {
+        Magic::Image(_) | Magic::Media | Magic::Text => {
             let _ = ctx.scan_nested(decoded, loc)?;
         }
         Magic::Unknown => {

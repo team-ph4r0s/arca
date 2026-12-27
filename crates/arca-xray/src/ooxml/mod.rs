@@ -536,7 +536,7 @@ pub(crate) fn scan_binary_part(
                 format!("embedded {nested:?} document (scanned recursively)"),
             );
         }
-        Magic::Image(_) | Magic::Text => {
+        Magic::Image(_) | Magic::Media | Magic::Text => {
             ctx.scan_nested(bytes, loc)?;
         }
         Magic::Unknown => {

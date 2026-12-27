@@ -13,7 +13,8 @@ import org.arca.viewer.core.StatsView;
 import java.util.TimeZone;
 
 /**
- * The optional local counter ("Passport") of this device, OFF by default. What is counted is
+ * The local counter ("Passport") of this device, ON by default (can be turned off or reset in
+ * Settings). What is counted is
  * decided by the Rust core ({@code arca_engine::stats}); this class keeps its opaque blob of flat
  * totals in private storage through {@link Prefs}. No date, time or history is recorded, nothing
  * about a document is recorded and nothing is sent anywhere.

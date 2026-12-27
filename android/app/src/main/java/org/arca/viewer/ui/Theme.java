@@ -6,9 +6,11 @@ package org.arca.viewer.ui;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 
 import org.arca.viewer.Prefs;
 import org.arca.viewer.core.Appearance;
+import org.arca.viewer.core.Colors;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -98,11 +100,69 @@ public final class Theme {
         return idx >= 0 && idx < DARK.length && DARK[idx];
     }
 
+    /** Whether the OS supports Material You dynamic accent colours (Android 12+ / API 31+). */
+    public static boolean supportsDynamicAccent() {
+        return Build.VERSION.SDK_INT >= 31;
+    }
+
+    private static int sysColor(Context c, String name, int fallback) {
+        if (!supportsDynamicAccent()) {
+            return fallback;
+        }
+        try {
+            int id = c.getResources().getIdentifier(name, "color", "android");
+            return id != 0 ? c.getColor(id) : fallback;
+        } catch (RuntimeException e) {
+            return fallback;
+        }
+    }
+
+    private static int dynamicColor(Context c, int idx, int col, int fallback) {
+        boolean dark = isDark(idx);
+        int surface = PALETTES[idx][1];
+        switch (col) {
+            case 6: // arca_primary
+            case 12: { // arca_link
+                String first = dark ? "system_accent1_200" : "system_accent1_700";
+                String second = dark ? "system_accent1_100" : "system_accent1_800";
+                int candidate = sysColor(c, first, fallback);
+                if (Colors.contrast(candidate, surface) >= 4.5) {
+                    return candidate;
+                }
+                int stronger = sysColor(c, second, fallback);
+                return Colors.contrast(stronger, surface) >= 4.5 ? stronger : fallback;
+            }
+            case 7: { // arca_on_primary
+                int primary = dynamicColor(c, idx, 6, PALETTES[idx][6]);
+                if (dark) {
+                    int candidate = sysColor(c, "system_accent1_900", fallback);
+                    return Colors.contrast(candidate, primary) >= 4.5 ? candidate : 0xFF062220;
+                }
+                return Colors.contrast(0xFFFFFFFF, primary) >= 4.5 ? 0xFFFFFFFF : 0xFF11181C;
+            }
+            case 8: // arca_primary_container
+                return sysColor(c, dark ? "system_accent1_800" : "system_accent1_100", fallback);
+            case 9: { // arca_on_primary_container
+                int container = dynamicColor(c, idx, 8, PALETTES[idx][8]);
+                int candidate = sysColor(c, dark ? "system_accent1_100" : "system_accent1_900", fallback);
+                return Colors.contrast(candidate, container) >= 4.5 ? candidate : fallback;
+            }
+            default:
+                return fallback;
+        }
+    }
+
     /** The colour for resource {@code res} under the theme in force. */
     public static int color(Context c, int res) {
         int col = column(c, res);
         if (col >= 0) {
-            return PALETTES[active(c)][col];
+            int idx = active(c);
+            int base = PALETTES[idx][col];
+            if ((col == 6 || col == 7 || col == 8 || col == 9 || col == 12)
+                && supportsDynamicAccent() && Prefs.dynamicAccent(c)) {
+                return dynamicColor(c, idx, col, base);
+            }
+            return base;
         }
         return c.getColor(res);
     }

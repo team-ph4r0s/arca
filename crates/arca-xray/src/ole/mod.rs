@@ -103,54 +103,13 @@ pub(crate) fn clsid_info(clsid: &str) -> Option<(&'static str, ThreatKind, Sever
 pub(crate) fn is_dangerous_extension(ext: &str) -> bool {
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "exe"
-            | "dll"
-            | "scr"
-            | "pif"
-            | "com"
-            | "cpl"
-            | "msi"
-            | "msp"
-            | "bat"
-            | "cmd"
-            | "ps1"
-            | "psm1"
-            | "vbs"
-            | "vbe"
-            | "js"
-            | "jse"
-            | "wsf"
-            | "wsh"
-            | "hta"
-            | "jar"
-            | "lnk"
-            | "inf"
-            | "reg"
-            | "sct"
-            | "chm"
-            | "iso"
-            | "img"
-            | "vhd"
-            | "vhdx"
-            | "appx"
-            | "msix"
-            | "application"
-            | "gadget"
-            | "url"
-            | "settingcontent-ms"
-            | "library-ms"
-            | "xll"
-            | "wll"
-            | "scf"
-            | "cab"
-            | "msc"
-            | "py"
-            | "sh"
-            | "app"
-            | "command"
-            | "desktop"
-            | "apk"
-            | "ipa"
+        "exe" | "dll" | "scr" | "pif" | "com" | "cpl" | "msi" | "msp" | "bat" | "cmd"
+            | "ps1" | "psm1" | "vbs" | "vbe" | "js" | "jse" | "wsf" | "wsh" | "hta" | "jar"
+            | "lnk" | "inf" | "reg" | "sct" | "chm" | "iso" | "img" | "vhd" | "vhdx"
+            | "appx" | "msix" | "application" | "gadget" | "url" | "settingcontent-ms"
+            | "library-ms" | "xll" | "wll" | "scf" | "cab" | "msc" | "py" | "sh" | "app"
+            | "command" | "desktop" | "apk" | "ipa" | "aab" | "dex" | "so" | "bash"
+            | "elf" | "dmg" | "pkg" | "appimage"
     )
 }
 
@@ -562,7 +521,7 @@ pub(crate) fn scan_payload(
             );
             push_embedded(ctx, loc, EmbeddedKind::Other, file_name, data);
         }
-        Magic::Image(_) | Magic::Text => {
+        Magic::Image(_) | Magic::Text | Magic::Media => {
             ctx.scan_nested(data, loc)?;
             push_embedded(ctx, loc, EmbeddedKind::Other, file_name, data);
         }

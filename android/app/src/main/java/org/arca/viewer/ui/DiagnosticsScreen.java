@@ -102,19 +102,22 @@ public final class DiagnosticsScreen extends Screen {
 
     private View engineSection() {
         LinearLayout group = sectionGroup();
+        addRow(group, true, kvRow(ui.str(R.string.diag_app), appLine(), true, null));
         Engine.State state = Engine.state();
         if (state == Engine.State.READY) {
             Model.EngineInfo i = Engine.info();
             Model.ReleaseInfo r = Engine.release();
-            addRow(group, true, kvRow(ui.str(R.string.diag_engine_version), i.engine + " (ABI " + i.abi + ")", true, null));
+            addRow(group, false, kvRow(ui.str(R.string.diag_engine_version), engineVersionLine(i), true, null));
             addRow(group, false, kvRow(ui.str(R.string.diag_guest_hash), Fmt.grouped(i.guestSha256), true,
                 copyHashButton(i.guestSha256)));
+            addRow(group, false, kvRow(ui.str(R.string.diag_isolation), isolationLine(), false, null));
+            addRow(group, false, kvRow(ui.str(R.string.diag_permissions), ui.str(R.string.diag_permissions_value), false, null));
             addRow(group, false, kvRow(ui.str(R.string.diag_limits),
                 ui.str(R.string.diag_limits_value, Fmt.size(i.maxInputBytes), Fmt.size(i.maxMemoryBytes)), false, null));
-            addRow(group, false, kvRow(ui.str(R.string.diag_isolation), isolationLine(), false, null));
             addRow(group, false, kvRow(ui.str(R.string.diag_build_kind),
                 ui.str(r.ready ? R.string.diag_build_release : R.string.diag_build_dev), false, null));
         } else if (state == Engine.State.FAILED) {
+            addRow(group, false, kvRow(ui.str(R.string.diag_permissions), ui.str(R.string.diag_permissions_value), false, null));
             LinearLayout box = ui.vbox();
             box.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
             TextView t = ui.text(R.string.home_engine_failed, Ui.BODY);
@@ -128,20 +131,20 @@ public final class DiagnosticsScreen extends Screen {
                 detail.setLineSpacing(0f, 1.25f);
                 box.addView(detail);
             }
-            group.addView(box, ui.fillWidth());
+            addRow(group, false, box);
         } else {
+            addRow(group, false, kvRow(ui.str(R.string.diag_permissions), ui.str(R.string.diag_permissions_value), false, null));
             TextView t = ui.text(R.string.home_engine_starting, Ui.BODY);
             t.setTextColor(ui.color(R.color.arca_on_surface_variant));
             t.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
-            group.addView(t, ui.fillWidth());
+            addRow(group, false, t);
         }
         return group;
     }
 
     private View deviceSection() {
         LinearLayout group = sectionGroup();
-        addRow(group, true, kvRow(ui.str(R.string.diag_app), appLine(), true, null));
-        addRow(group, false, kvRow(ui.str(R.string.diag_android), androidLine(), false, null));
+        addRow(group, true, kvRow(ui.str(R.string.diag_android), androidLine(), false, null));
         addRow(group, false, kvRow(ui.str(R.string.diag_abis), abiLine(), true, null));
         addRow(group, false, kvRow(ui.str(R.string.diag_screen), screenLine(), false, null));
         addRow(group, false, kvRow(ui.str(R.string.diag_window), windowLine(), false, null));
@@ -183,16 +186,34 @@ public final class DiagnosticsScreen extends Screen {
         }
 
         if (lastTest != null) {
+            int passed = 0;
+            long totalMs = 0;
+            for (Model.SelfTestStep s : lastTest.steps) {
+                if (s.ok) {
+                    passed++;
+                }
+                if (s.ms > 0) {
+                    totalMs += s.ms;
+                }
+            }
             LinearLayout verdictRow = ui.hbox();
+            verdictRow.setGravity(Gravity.CENTER_VERTICAL);
             verdictRow.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
             verdictRow.addView(ui.icon(lastTest.ok ? R.drawable.ic_verdict_clean : R.drawable.ic_verdict_danger,
                 lastTest.ok ? R.color.arca_safe : R.color.arca_danger, 20));
             verdictRow.addView(ui.hspace(10));
+            LinearLayout verdictCol = ui.vbox();
             TextView verdict = ui.heading(ui.str(lastTest.ok ? R.string.diag_selftest_ok : R.string.diag_selftest_failed),
                 Ui.LABEL);
             verdict.setTextColor(ui.color(lastTest.ok ? R.color.arca_safe : R.color.arca_danger));
             verdict.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-            verdictRow.addView(verdict, ui.weight(1f));
+            verdictCol.addView(verdict, ui.fillWidth());
+            TextView summary = ui.text(ui.str(R.string.diag_selftest_summary, passed, lastTest.steps.size(), totalMs),
+                Ui.CAPTION);
+            summary.setTextColor(ui.color(R.color.arca_on_surface_variant));
+            verdictCol.addView(ui.space(2));
+            verdictCol.addView(summary, ui.fillWidth());
+            verdictRow.addView(verdictCol, ui.weight(1f));
             addRow(group, false, verdictRow);
 
             for (Model.SelfTestStep s : lastTest.steps) {
@@ -203,10 +224,11 @@ public final class DiagnosticsScreen extends Screen {
     }
 
     private View selfTestStepRow(Model.SelfTestStep s) {
+        String title = stepTitle(s.name);
         LinearLayout row = ui.hbox();
         row.setGravity(Gravity.TOP);
         row.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
-        row.setContentDescription(Fmt.clip(Fmt.safe(s.name), 48) + ", "
+        row.setContentDescription(title + ", "
             + ui.str(s.ok ? R.string.diag_step_ok : R.string.diag_step_failed) + ", " + s.ms + " ms");
 
         ImageView icon = ui.icon(s.ok ? R.drawable.ic_verdict_clean : R.drawable.ic_verdict_danger,
@@ -216,12 +238,13 @@ public final class DiagnosticsScreen extends Screen {
         row.addView(icon, iconLp);
 
         LinearLayout mid = ui.vbox();
-        TextView name = ui.text(Fmt.clip(Fmt.safe(s.name), 48), Ui.SMALL);
+        TextView name = ui.text(title, Ui.SMALL);
         name.setTextColor(ui.color(s.ok ? R.color.arca_on_surface : R.color.arca_danger));
         mid.addView(name, ui.fillWidth());
-        if (!s.ok && !s.detail.isEmpty()) {
+        if (!s.detail.isEmpty()) {
             mid.addView(ui.space(2));
             TextView detail = ui.text(Fmt.clip(Fmt.safe(s.detail), 200), Ui.CAPTION);
+            detail.setTextColor(ui.color(s.ok ? R.color.arca_on_surface_variant : R.color.arca_danger));
             detail.setTextIsSelectable(true);
             mid.addView(detail, ui.fillWidth());
         }
@@ -236,6 +259,30 @@ public final class DiagnosticsScreen extends Screen {
         ms.setSingleLine(true);
         row.addView(ms, ui.wrapLp());
         return row;
+    }
+
+    private String stepTitle(String id) {
+        String safe = Fmt.safe(id);
+        switch (safe) {
+            case "guest_integrity":
+                return ui.str(R.string.diag_step_guest_integrity);
+            case "ooxml_tracker_scan":
+                return ui.str(R.string.diag_step_ooxml_tracker_scan);
+            case "pdf_active_neutralize":
+                return ui.str(R.string.diag_step_pdf_active_neutralize);
+            case "disguised_exec_reject":
+                return ui.str(R.string.diag_step_disguised_exec_reject);
+            case "mms_media_inspect":
+                return ui.str(R.string.diag_step_mms_media_inspect);
+            case "preview_extract":
+                return ui.str(R.string.diag_step_preview_extract);
+            case "sanitize_verify":
+                return ui.str(R.string.diag_step_sanitize_verify);
+            case "isolation_cleanup":
+                return ui.str(R.string.diag_step_isolation_cleanup);
+            default:
+                return Fmt.clip(safe, 48);
+        }
     }
 
     // ---- layout primitives ------------------------------------------------------------------
@@ -479,6 +526,14 @@ public final class DiagnosticsScreen extends Screen {
         }
     }
 
+    private String engineVersionLine(Model.EngineInfo i) {
+        String sandboxVer = Fmt.safe(i.sandboxVersion).trim();
+        if (sandboxVer.isEmpty()) {
+            return i.engine + " (ABI " + i.abi + ")";
+        }
+        return i.engine + " · sandbox " + sandboxVer + " (ABI " + i.abi + ")";
+    }
+
     private String report() {
         StringBuilder sb = new StringBuilder();
         sb.append(appLine()).append('\n');
@@ -486,20 +541,35 @@ public final class DiagnosticsScreen extends Screen {
         sb.append("ABI: ").append(abiLine()).append('\n');
         sb.append("Screen: ").append(screenLine()).append('\n');
         sb.append("Window: ").append(windowLine()).append('\n');
+        sb.append("Permissions: ").append(ui.str(R.string.diag_permissions_value)).append('\n');
         if (Engine.state() == Engine.State.READY) {
             Model.EngineInfo i = Engine.info();
-            sb.append("Engine: ").append(i.engine).append(" ABI ").append(i.abi).append('\n');
+            sb.append("Engine: ").append(engineVersionLine(i)).append('\n');
             sb.append("Guest SHA-256: ").append(i.guestSha256).append('\n');
             sb.append("Isolation: ").append(isolationLine()).append('\n');
+            sb.append("Limits: ").append(Fmt.size(i.maxInputBytes)).append(" input, ")
+                .append(Fmt.size(i.maxMemoryBytes)).append(" sandbox memory\n");
             sb.append("Release build: ").append(Engine.release().ready ? "yes" : "no").append('\n');
         } else {
             sb.append("Engine: ").append(Engine.state()).append(' ').append(Fmt.safe(Engine.failure())).append('\n');
         }
         if (lastTest != null) {
-            sb.append("Self-test: ").append(lastTest.ok ? "ok" : "FAILED").append('\n');
+            int passed = 0;
+            long totalMs = 0;
+            for (Model.SelfTestStep s : lastTest.steps) {
+                if (s.ok) {
+                    passed++;
+                }
+                if (s.ms > 0) {
+                    totalMs += s.ms;
+                }
+            }
+            sb.append("Self-test: ").append(lastTest.ok ? "ok" : "FAILED")
+                .append(" (").append(passed).append('/').append(lastTest.steps.size())
+                .append(", ").append(totalMs).append(" ms)\n");
             for (Model.SelfTestStep s : lastTest.steps) {
                 sb.append("  ").append(s.ok ? "ok   " : "FAIL ").append(s.name).append(' ').append(s.ms).append(" ms");
-                if (!s.ok && !s.detail.isEmpty()) {
+                if (!s.detail.isEmpty()) {
                     sb.append(" — ").append(Fmt.clip(Fmt.safe(s.detail), 200));
                 }
                 sb.append('\n');

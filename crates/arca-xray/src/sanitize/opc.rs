@@ -171,7 +171,7 @@ fn unsafe_binary(bytes: &[u8], content_type: &str) -> bool {
         | Magic::Rtf
         | Magic::Jet(_) => true,
         Magic::Unknown => !crate::ooxml::is_inert_media(content_type),
-        Magic::Empty | Magic::Image(_) | Magic::Text => false,
+        Magic::Empty | Magic::Image(_) | Magic::Media | Magic::Text => false,
     }
 }
 

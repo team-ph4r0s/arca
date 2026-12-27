@@ -319,11 +319,13 @@
     <string name="theme_dark">Тёмная</string>
     <string name="settings_palette_light">Светлые палитры</string>
     <string name="settings_palette_dark">Тёмные палитры</string>
-    <string name="settings_palette_system_note">В режиме «Как в системе» днём работает светлая палитра, ночью тёмная, как переключается система.</string>
+    <string name="settings_palette_system_note">Подстраивается под тему устройства автоматически.</string>
     <string name="palette_light">Светлая</string>
     <string name="palette_paper">Бумага</string>
     <string name="palette_dark">Тёмная</string>
     <string name="palette_oled">OLED-чёрная</string>
+    <string name="settings_dynamic_accent">Системный акцент</string>
+    <string name="settings_dynamic_accent_desc">Использовать цвета обоев устройства (Android 12+).</string>
     <string name="settings_language">Язык</string>
     <string name="lang_system">Как в системе</string>
     <string name="settings_text_size">Размер текста в просмотре</string>
@@ -349,6 +351,8 @@
     <string name="diag_isolation_separate">Отдельный процесс (система его не изолировала) + песочница</string>
     <string name="diag_isolation_in_process">Песочница внутри процесса</string>
     <string name="diag_isolation_unknown">Определяется при открытии первого документа</string>
+    <string name="diag_permissions">Разрешения</string>
+    <string name="diag_permissions_value">0 — без доступа в сеть</string>
     <string name="diag_build_kind">Сборка</string>
     <string name="diag_build_release">Выпуск</string>
     <string name="diag_build_dev">Тестовая сборка</string>
@@ -365,8 +369,17 @@
     <string name="diag_selftest_running">Выполняется…</string>
     <string name="diag_selftest_ok">Все проверки пройдены</string>
     <string name="diag_selftest_failed">Некоторые проверки не пройдены</string>
+    <string name="diag_selftest_summary">Пройдено: %1$d из %2$d · %3$d мс</string>
     <string name="diag_step_ok">Пройдено</string>
     <string name="diag_step_failed">Ошибка</string>
+    <string name="diag_step_guest_integrity">Целостность модуля песочницы</string>
+    <string name="diag_step_ooxml_tracker_scan">Поиск скрытых трекеров (OOXML)</string>
+    <string name="diag_step_pdf_active_neutralize">Блокировка активного содержимого (PDF)</string>
+    <string name="diag_step_disguised_exec_reject">Отклонение замаскированного исполняемого файла</string>
+    <string name="diag_step_mms_media_inspect">Проверка MMS и метаданных медиа</string>
+    <string name="diag_step_preview_extract">Безопасное извлечение текста</string>
+    <string name="diag_step_sanitize_verify">Сборка и повторная проверка стерильной копии</string>
+    <string name="diag_step_isolation_cleanup">Изоляция и очистка песочницы</string>
     <string name="diag_copy_report">Копировать диагностический отчёт</string>
     <string name="diag_privacy">В отчёте нет документов и личных данных. Он копируется только по нажатию кнопки.</string>
 
@@ -432,7 +445,7 @@
     <string name="stats_item_description">%1$s: %2$s</string>
     <string name="settings_stats_title">Счётчик Паспорта</string>
     <string name="settings_stats">Локальный счётчик Паспорта</string>
-    <string name="settings_stats_desc">По умолчанию выключен. Хранит только общие итоги на устройстве без дат и имён файлов; выключение сразу стирает их.</string>
+    <string name="settings_stats_desc">Включён по умолчанию. Хранит только общие итоги на устройстве без дат и имён файлов; выключение сразу стирает их.</string>
     <string name="settings_stats_reset">Обнулить счётчик сейчас</string>
     <string name="settings_stats_reset_title">Обнулить счётчик?</string>
     <string name="settings_stats_reset_message">Итоги, которые хранятся на этом устройстве, стираются сразу и не восстанавливаются. Ваши документы не затрагиваются.</string>

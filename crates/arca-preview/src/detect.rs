@@ -62,6 +62,7 @@ pub(crate) fn open<'a>(data: &'a [u8], policy: &PreviewPolicy) -> Result<Doc<'a>
         Magic::Ole2 => open_cfb(data, policy),
         Magic::Pdf => Ok(Doc::Pdf(data)),
         Magic::Image(format) => Ok(Doc::Picture { data, format }),
+        Magic::Media => Err(PreviewError::Unsupported(FileFormat::MediaContainer)),
         Magic::Rtf => Ok(Doc::Rtf(data)),
         Magic::Text => {
             let plain::Decoded { text, legacy } = plain::decode(data).ok_or_else(|| {
@@ -71,9 +72,14 @@ pub(crate) fn open<'a>(data: &'a [u8], policy: &PreviewPolicy) -> Result<Doc<'a>
             })?;
             let format = classify_text(&text);
             match format {
-                FileFormat::Html | FileFormat::FlatXml => Err(PreviewError::Unsupported(format)),
+                FileFormat::Html | FileFormat::FlatXml | FileFormat::MediaContainer => {
+                    Err(PreviewError::Unsupported(format))
+                }
                 FileFormat::Svg => Ok(Doc::Svg(data)),
                 FileFormat::Eml => Ok(Doc::Eml(data)),
+                FileFormat::Smil | FileFormat::Vcard | FileFormat::Icalendar => {
+                    Ok(Doc::Text { text, format, legacy })
+                }
                 _ => Ok(Doc::Text { text, format, legacy }),
             }
         }

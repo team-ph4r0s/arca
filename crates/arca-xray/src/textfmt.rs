@@ -37,6 +37,21 @@ pub(crate) fn scan(ctx: &mut Ctx<'_>, data: &[u8], loc: &str) -> Result<FileForm
     if let Some(what) = executable_text(&text) {
         return executable(ctx, what, loc);
     }
+    if crate::mms_text::looks_like_vcard(data) {
+        ctx.identified(FileFormat::PlainText);
+        crate::mms_text::scan_vcard(ctx, data, loc)?;
+        return Ok(FileFormat::PlainText);
+    }
+    if crate::mms_text::looks_like_icalendar(data) {
+        ctx.identified(FileFormat::PlainText);
+        crate::mms_text::scan_icalendar(ctx, data, loc)?;
+        return Ok(FileFormat::PlainText);
+    }
+    if crate::mms_text::looks_like_smil(&text) {
+        ctx.identified(FileFormat::FlatXml);
+        crate::mms_text::scan_smil(ctx, data, loc)?;
+        return Ok(FileFormat::FlatXml);
+    }
     let mut format = classify_text(&text);
     if text.starts_with("ID;") {
         format = FileFormat::Csv;
@@ -662,6 +677,7 @@ fn flat_xml(ctx: &mut Ctx<'_>, text: &str, loc: &str) -> Result<(), Abort> {
     let bytes = text.as_bytes();
     match (prefix, local) {
         (_, "svg") => crate::svg::scan(ctx, bytes, loc)?,
+        (_, l) if l.eq_ignore_ascii_case("smil") => crate::mms_text::scan_smil(ctx, bytes, loc)?,
         // RDF metadata (ODF `manifest.rdf`): statements about the document, nothing that runs.
         (_, "RDF") => {}
         (Some("pkg"), "package") => scan_flat_opc(ctx, bytes, loc)?,
@@ -843,69 +859,5 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_roundtrip() {
-        assert_eq!(base64_decode("SGVsbG8=").as_deref(), Some(&b"Hello"[..]));
-        assert_eq!(base64_decode("SGVs\nbG8").as_deref(), Some(&b"Hello"[..]));
-        assert_eq!(base64_decode("!!"), None);
-    }
-
-    #[test]
-    fn fields_follow_rfc_4180() {
-        let mut got = Vec::new();
-        for_each_field("a,\"b,c\",\"d\"\"e\"\n=x;y\n", Sep::Commas, |l, f| {
-            got.push((l, f.to_owned()))
-        });
-        assert_eq!(got[1].1, "b,c");
-        assert_eq!(got[2].1, "d\"e");
-        assert_eq!(got[3], (2, "=x".to_owned()));
-    }
-
-    #[test]
-    fn first_element_skips_the_prolog() {
-        assert_eq!(
-            first_element("<?xml version=\"1.0\"?><!-- c --><!DOCTYPE x><a:b x='1'/>"),
-            Some("a:b")
-        );
-        assert_eq!(first_element("no markup"), None);
-    }
-
-    #[test]
-    fn ordinary_on_words_are_clean() {
-        let r = crate::scan_default(b"only=1 online=true ongoing=yes once=2 ones=3\n");
-        assert_eq!(r.verdict, crate::report::Verdict::Clean, "{:#?}", r.findings);
-        assert!(!r.has(ThreatKind::HtmlActiveContent));
-    }
-
-    #[test]
-    fn markdown_fenced_script_is_clean() {
-        let backticks = "# Guide\n\n```html\n<script>alert(1)</script>\n```\n\nDone.\n";
-        let r = crate::scan_default(backticks.as_bytes());
-        assert_eq!(r.verdict, crate::report::Verdict::Clean, "{:#?}", r.findings);
-        assert!(!r.has(ThreatKind::HtmlActiveContent));
-
-        let tildes = "# Guide\n\n~~~html\n<script>alert(1)</script>\n~~~\n\nDone.\n";
-        let r2 = crate::scan_default(tildes.as_bytes());
-        assert_eq!(r2.verdict, crate::report::Verdict::Clean, "{:#?}", r2.findings);
-        assert!(!r2.has(ThreatKind::HtmlActiveContent));
-    }
-
-    #[test]
-    fn markdown_inline_script_outside_fence_is_flagged() {
-        let md = "# Guide\n\n```html\n<p>ok</p>\n```\n\n<img src=x onerror=alert(1)>\n";
-        let r = crate::scan_default(md.as_bytes());
-        assert!(r.has(ThreatKind::HtmlActiveContent), "{:#?}", r.findings);
-    }
-
-    #[test]
-    fn real_html_event_handler_is_flagged() {
-        let r = crate::scan_default(b"<img src=x onerror=alert(1)>");
-        assert!(r.has(ThreatKind::HtmlActiveContent), "{:#?}", r.findings);
-
-        let r2 = crate::scan_default(b"plain text onclick=alert(1)");
-        assert!(!r2.has(ThreatKind::HtmlActiveContent), "{:#?}", r2.findings);
-    }
-}
+#[path = "textfmt_tests.rs"]
+mod tests;

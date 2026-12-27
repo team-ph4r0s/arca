@@ -27,12 +27,10 @@
 //! the native instruction stream entirely.
 
 #![forbid(unsafe_code)]
-
 use core::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-
 use arca_abi::envelope::{self, PayloadKind};
 use arca_abi::{ABI_VERSION, exports};
 use arca_digest::Digest;
@@ -43,6 +41,8 @@ use wasmi::{
 use wasmi_core::{LimiterError, ResourceLimiter};
 use zeroize::{Zeroize, Zeroizing};
 
+/// Version of the `arca-sandbox` runtime crate reported in engine diagnostics.
+pub const SANDBOX_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// CPU budget for one run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FuelPolicy {

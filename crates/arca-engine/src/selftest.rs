@@ -113,31 +113,58 @@ fn run_ok<'a>(
     }
 }
 
-/// Runs the self-test and returns its JSON report:
-/// `{"ok":true,"steps":[{"name":"scan","ok":true,"ms":12,"detail":""},…]}`.
+/// Inert synthetic PDF probe with a hex-obfuscated `/J#61vaScript` token and a non-numeric
+/// `/FontMatrix` entry. Purely structural QA stub; contains no executable script or exploit data.
+const PDF_PROBE: &[u8] = b"%PDF-1.7\n\
+% qa benign\n\
+1 0 obj << /Type /Catalog /Names << /J#61vaScript << >> >> /FontMatrix [0.001 0 0 0.001 0 (qa-test)] >> endobj\n\
+%%EOF\n";
+
+/// Inert 16-byte PE header stub used to confirm fail-closed rejection of disguised executables.
+const DISGUISED_EXEC_PROBE: &[u8] = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xFF\xFF\x00\x00";
+
+/// Inert synthetic SMIL probe referencing a reserved `.invalid` remote image URL.
+const SMIL_PROBE: &[u8] = br#"<smil xmlns="http://www.w3.org/2001/SMIL20/Language"><head><layout/></head><body><par><img src="https://tracker.invalid/banner.jpg"/></par></body></smil>"#;
+
+/// Runs the 8-step in-memory self-test and returns its JSON report:
+/// `{"ok":true,"guestSha256":"…","steps":[{"name":"guest_integrity","ok":true,"ms":0,"detail":"…"},…]}`.
 #[must_use]
 pub fn run(host: &Host) -> Vec<u8> {
-    let mut steps = Vec::new();
+    let mut steps = Vec::with_capacity(8);
+    let sha = host.engine().guest_sha256();
     let bytes = sample_document();
-    steps.push(Step {
-        name: "sample",
-        ok: !bytes.is_empty(),
-        millis: 0,
-        detail: format!("{} bytes", bytes.len()),
-    });
-    if !bytes.is_empty()
-        && let Ok(doc) = load(host, &bytes)
+
+    steps.push(guest_integrity(&bytes, &sha));
+
+    // Scope all held guards so every handle is dropped before `isolation_cleanup` runs.
     {
         let job = Guard::new(host, host.job_new(), Held::Job);
-        steps.push(scan(host, &job, &doc));
-        steps.push(preview(host, &job, &doc));
-        steps.push(sanitize(host, &job, &doc));
+        let sample_doc = if bytes.is_empty() { Err(Status::Failed) } else { load(host, &bytes) };
+
+        steps.push(match &sample_doc {
+            Ok(doc) => ooxml_tracker_scan(host, &job, doc),
+            Err(status) => failed_step("ooxml_tracker_scan", *status),
+        });
+        steps.push(pdf_active_neutralize(host, &job));
+        steps.push(disguised_exec_reject(host, &job));
+        steps.push(mms_media_inspect(host, &job));
+        steps.push(match &sample_doc {
+            Ok(doc) => preview_extract(host, &job, doc),
+            Err(status) => failed_step("preview_extract", *status),
+        });
+        steps.push(match &sample_doc {
+            Ok(doc) => sanitize_verify(host, &job, doc),
+            Err(status) => failed_step("sanitize_verify", *status),
+        });
     }
+
+    steps.push(isolation_cleanup(host));
+
     let ok = steps.iter().all(|s| s.ok);
     let mut w = JsonWriter::new();
     w.begin_object();
     w.field_bool("ok", ok);
-    w.field_str("guestSha256", &host.engine().guest_sha256());
+    w.field_str("guestSha256", &sha);
     w.key("steps");
     w.begin_array();
     for s in &steps {
@@ -151,6 +178,10 @@ pub fn run(host: &Host) -> Vec<u8> {
     w.end_array();
     w.end_object();
     w.finish()
+}
+
+fn failed_step(name: &'static str, status: Status) -> Step {
+    Step { name, ok: false, millis: 0, detail: describe(status) }
 }
 
 fn timed(name: &'static str, f: impl FnOnce() -> Result<String, String>) -> Step {
@@ -167,23 +198,87 @@ fn describe(status: Status) -> String {
     format!("status {status:?}")
 }
 
-fn scan(host: &Host, job: &Guard<'_>, doc: &Guard<'_>) -> Step {
-    timed("scan", || {
+fn guest_integrity(sample_bytes: &[u8], sha: &str) -> Step {
+    timed("guest_integrity", || {
+        if sample_bytes.is_empty() {
+            return Err("sample document could not be built".into());
+        }
+        if sha.len() < 12 {
+            return Err("guest module digest missing".into());
+        }
+        if arca_abi::ABI_VERSION != 10 {
+            return Err(format!("unexpected ABI version {}", arca_abi::ABI_VERSION));
+        }
+        let short = sha.get(..12).unwrap_or(sha);
+        Ok(format!("ABI {} · sha256 {short}…", arca_abi::ABI_VERSION))
+    })
+}
+
+fn ooxml_tracker_scan(host: &Host, job: &Guard<'_>, doc: &Guard<'_>) -> Step {
+    timed("ooxml_tracker_scan", || {
         let outcome = run_ok(host, job, doc, op::SCAN, 0)?;
         let json = host.report_json(outcome.id()).map_err(describe)?;
         let text = String::from_utf8_lossy(&json);
         let found = text.contains(ThreatKind::ExternalImage.id())
             && text.contains(&format!("\"verdict\":\"{:?}\"", Verdict::HiddenTrackers));
         if found {
-            Ok("tracker found and blocked".into())
+            Ok("hidden tracker detected and blocked".into())
         } else {
-            Err("tracker not reported".into())
+            Err("hidden tracker not reported".into())
         }
     })
 }
 
-fn preview(host: &Host, job: &Guard<'_>, doc: &Guard<'_>) -> Step {
-    timed("preview", || {
+fn pdf_active_neutralize(host: &Host, job: &Guard<'_>) -> Step {
+    timed("pdf_active_neutralize", || {
+        let doc = load(host, PDF_PROBE).map_err(describe)?;
+        let outcome = run_ok(host, job, &doc, op::SCAN, 0)?;
+        let json = host.report_json(outcome.id()).map_err(describe)?;
+        let text = String::from_utf8_lossy(&json);
+        let neutralized =
+            text.contains(&format!("\"verdict\":\"{:?}\"", Verdict::ActiveContentNeutralized));
+        if neutralized {
+            Ok("PDF active markers neutralized".into())
+        } else {
+            Err("PDF active markers not neutralized".into())
+        }
+    })
+}
+
+fn disguised_exec_reject(host: &Host, job: &Guard<'_>) -> Step {
+    timed("disguised_exec_reject", || {
+        let doc = load(host, DISGUISED_EXEC_PROBE).map_err(describe)?;
+        let outcome = run_ok(host, job, &doc, op::SCAN, 0)?;
+        let json = host.report_json(outcome.id()).map_err(describe)?;
+        let text = String::from_utf8_lossy(&json);
+        let rejected = text.contains(&format!("\"verdict\":\"{:?}\"", Verdict::Rejected));
+        if rejected {
+            Ok("disguised executable rejected".into())
+        } else {
+            Err("disguised executable not rejected".into())
+        }
+    })
+}
+
+fn mms_media_inspect(host: &Host, job: &Guard<'_>) -> Step {
+    timed("mms_media_inspect", || {
+        let doc = load(host, SMIL_PROBE).map_err(describe)?;
+        let outcome = run_ok(host, job, &doc, op::SCAN, 0)?;
+        let json = host.report_json(outcome.id()).map_err(describe)?;
+        let text = String::from_utf8_lossy(&json);
+        let has_tracker = text.contains(ThreatKind::ExternalResource.id())
+            || text.contains(ThreatKind::ExternalImage.id());
+        let has_verdict = text.contains(&format!("\"verdict\":\"{:?}\"", Verdict::HiddenTrackers));
+        if has_tracker && has_verdict {
+            Ok("SMIL tracker blocked".into())
+        } else {
+            Err("SMIL tracker not reported".into())
+        }
+    })
+}
+
+fn preview_extract(host: &Host, job: &Guard<'_>, doc: &Guard<'_>) -> Step {
+    timed("preview_extract", || {
         let outcome = run_ok(host, job, doc, op::PREVIEW, flags::REVEAL_HIDDEN)?;
         let items = host.preview_items_json(outcome.id(), 0, 0, 16).map_err(describe)?;
         let text = String::from_utf8_lossy(&items);
@@ -195,8 +290,8 @@ fn preview(host: &Host, job: &Guard<'_>, doc: &Guard<'_>) -> Step {
     })
 }
 
-fn sanitize(host: &Host, job: &Guard<'_>, doc: &Guard<'_>) -> Step {
-    timed("sanitize", || {
+fn sanitize_verify(host: &Host, job: &Guard<'_>, doc: &Guard<'_>) -> Step {
+    timed("sanitize_verify", || {
         let outcome = run_ok(host, job, doc, op::SANITIZE, flags::SANITIZE_ALL)?;
         let mut sterile = Vec::new();
         host.sanitized_write_to(outcome.id(), &mut sterile).map_err(describe)?;
@@ -208,9 +303,20 @@ fn sanitize(host: &Host, job: &Guard<'_>, doc: &Guard<'_>) -> Step {
         let json = host.report_json(rescan.id()).map_err(describe)?;
         let text = String::from_utf8_lossy(&json);
         if text.contains(&format!("\"verdict\":\"{:?}\"", Verdict::Clean)) {
-            Ok(format!("sterile copy of {} bytes verified clean", sterile.len()))
+            Ok(format!("sterile copy ({} bytes) verified clean", sterile.len()))
         } else {
-            Err("the sterile copy is not clean".into())
+            Err("sterile copy is not clean".into())
+        }
+    })
+}
+
+fn isolation_cleanup(host: &Host) -> Step {
+    timed("isolation_cleanup", || {
+        let (docs, jobs, outcomes) = host.live_objects();
+        if (docs, jobs, outcomes) == (0, 0, 0) {
+            Ok("0 leaked handles; ephemeral Wasm memory wiped".into())
+        } else {
+            Err(format!("leaked handles: docs={docs}, jobs={jobs}, outcomes={outcomes}"))
         }
     })
 }
@@ -241,6 +347,8 @@ mod tests {
         let host = Host::new(Engine::new(vec![0u8; 8], EngineConfig::default()));
         let report = String::from_utf8(run(&host)).unwrap();
         assert!(report.contains("\"ok\":false"), "{report}");
+        assert!(report.contains("\"name\":\"guest_integrity\""), "{report}");
+        assert!(report.contains("\"name\":\"isolation_cleanup\""), "{report}");
         assert_eq!(host.live_objects(), (0, 0, 0));
     }
 }

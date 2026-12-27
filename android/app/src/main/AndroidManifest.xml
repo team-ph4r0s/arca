@@ -112,6 +112,27 @@
                 <data android:mimeType="image/svg+xml" />
                 <data android:mimeType="image/webp" />
                 <data android:mimeType="image/tiff" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="image/jpeg" />
+                <data android:mimeType="image/gif" />
+                <data android:mimeType="image/bmp" />
+                <data android:mimeType="image/heic" />
+                <data android:mimeType="image/heif" />
+                <data android:mimeType="image/avif" />
+                <data android:mimeType="audio/amr" />
+                <data android:mimeType="audio/mpeg" />
+                <data android:mimeType="audio/mp4" />
+                <data android:mimeType="audio/ogg" />
+                <data android:mimeType="audio/wav" />
+                <data android:mimeType="video/mp4" />
+                <data android:mimeType="video/3gpp" />
+                <data android:mimeType="video/webm" />
+                <data android:mimeType="text/vcard" />
+                <data android:mimeType="text/x-vcard" />
+                <data android:mimeType="text/calendar" />
+                <data android:mimeType="application/smil" />
+                <data android:mimeType="application/smil+xml" />
+                <data android:mimeType="application/vnd.wap.mms-message" />
                 <data android:mimeType="message/rfc822" />
             </intent-filter>
 
@@ -163,6 +184,24 @@
                 <data android:pathPattern=".*\\.[wW][eE][bB][pP]" />
                 <data android:pathPattern=".*\\.[tT][iI][fF]" />
                 <data android:pathPattern=".*\\.[tT][iI][fF][fF]" />
+                <data android:pathPattern=".*\\.[sS][mM][iI][lL]" />
+                <data android:pathPattern=".*\\.[vV][cC][fF]" />
+                <data android:pathPattern=".*\\.[iI][cC][sS]" />
+                <data android:pathPattern=".*\\.[hH][eE][iI][cC]" />
+                <data android:pathPattern=".*\\.[hH][eE][iI][fF]" />
+                <data android:pathPattern=".*\\.[aA][vV][iI][fF]" />
+                <data android:pathPattern=".*\\.[aA][mM][rR]" />
+                <data android:pathPattern=".*\\.[mM][pP]4" />
+                <data android:pathPattern=".*\\.3[gG][pP]" />
+                <data android:pathPattern=".*\\.[wW][aA][vV]" />
+                <data android:pathPattern=".*\\.[oO][gG][gG]" />
+                <data android:pathPattern=".*\\.[mM][pP]3" />
+                <data android:pathPattern=".*\\.[wW][eE][bB][mM]" />
+                <data android:pathPattern=".*\\.[pP][nN][gG]" />
+                <data android:pathPattern=".*\\.[jJ][pP][gG]" />
+                <data android:pathPattern=".*\\.[jJ][pP][eE][gG]" />
+                <data android:pathPattern=".*\\.[gG][iI][fF]" />
+                <data android:pathPattern=".*\\.[bB][mM][pP]" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -208,6 +247,24 @@
                 <data android:pathPattern=".*\\.[wW][eE][bB][pP]" />
                 <data android:pathPattern=".*\\.[tT][iI][fF]" />
                 <data android:pathPattern=".*\\.[tT][iI][fF][fF]" />
+                <data android:pathPattern=".*\\.[sS][mM][iI][lL]" />
+                <data android:pathPattern=".*\\.[vV][cC][fF]" />
+                <data android:pathPattern=".*\\.[iI][cC][sS]" />
+                <data android:pathPattern=".*\\.[hH][eE][iI][cC]" />
+                <data android:pathPattern=".*\\.[hH][eE][iI][fF]" />
+                <data android:pathPattern=".*\\.[aA][vV][iI][fF]" />
+                <data android:pathPattern=".*\\.[aA][mM][rR]" />
+                <data android:pathPattern=".*\\.[mM][pP]4" />
+                <data android:pathPattern=".*\\.3[gG][pP]" />
+                <data android:pathPattern=".*\\.[wW][aA][vV]" />
+                <data android:pathPattern=".*\\.[oO][gG][gG]" />
+                <data android:pathPattern=".*\\.[mM][pP]3" />
+                <data android:pathPattern=".*\\.[wW][eE][bB][mM]" />
+                <data android:pathPattern=".*\\.[pP][nN][gG]" />
+                <data android:pathPattern=".*\\.[jJ][pP][gG]" />
+                <data android:pathPattern=".*\\.[jJ][pP][eE][gG]" />
+                <data android:pathPattern=".*\\.[gG][iI][fF]" />
+                <data android:pathPattern=".*\\.[bB][mM][pP]" />
             </intent-filter>
 
             <!-- "Share": any file may be sent here to be checked; a file that is not a document

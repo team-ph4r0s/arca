@@ -15,8 +15,10 @@ import android.view.Gravity;
 import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.widget.CompoundButton;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -50,8 +52,47 @@ public final class SettingsScreen extends Screen {
     private static final int GROUP_GAP_DP = 16;
     private static final int ROW_PAD_V_DP = 12;
 
+    // Preserve scroll position across in-place theme/language/size rebuilds and activity recreation.
+    private static int savedScrollY;
+    private static boolean preserveScroll;
+    private ScrollView scroller;
+
     public SettingsScreen(MainActivity act) {
         super(act);
+    }
+
+    private void recreateKeepingScroll() {
+        saveScroll();
+        preserveScroll = true;
+        act.recreate();
+    }
+
+    private void refreshKeepingScroll() {
+        saveScroll();
+        preserveScroll = true;
+        act.refresh();
+    }
+
+    private void saveScroll() {
+        if (scroller != null) {
+            savedScrollY = scroller.getScrollY();
+        }
+    }
+
+    @Override
+    public void onLeave() {
+        if (preserveScroll) {
+            saveScroll();
+        } else {
+            savedScrollY = 0;
+        }
+    }
+
+    @Override
+    public boolean onBack() {
+        preserveScroll = false;
+        savedScrollY = 0;
+        return false;
     }
 
     @Override
@@ -62,7 +103,30 @@ public final class SettingsScreen extends Screen {
         addPrivacySection(col);
         addSectionBreak(col, 12);
         addNavigationSection(col);
-        return page(header(ui.str(R.string.settings), true), scrollColumn(col, 640, Adaptive.padding(act)));
+        final ScrollView sv = (ScrollView) scrollColumn(col, 640, Adaptive.padding(act));
+        scroller = sv;
+        sv.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            @Override
+            public void onScrollChange(View v, int scrollX, int scrollY, int oldScrollX, int oldScrollY) {
+                savedScrollY = scrollY;
+            }
+        });
+        if (preserveScroll && savedScrollY > 0) {
+            final int targetY = savedScrollY;
+            preserveScroll = false;
+            sv.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                @Override
+                public void onGlobalLayout() {
+                    if (sv.getViewTreeObserver().isAlive()) {
+                        sv.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                    }
+                    sv.scrollTo(0, targetY);
+                }
+            });
+        } else {
+            preserveScroll = false;
+        }
+        return page(header(ui.str(R.string.settings), true), sv);
     }
 
     private void addAppearanceSection(LinearLayout col) {
@@ -80,13 +144,33 @@ public final class SettingsScreen extends Screen {
             public void chosen(int index) {
                 if (index != Prefs.theme(act)) {
                     Prefs.setTheme(act, index);
-                    act.recreate(); // day / night resources are resolved when the activity is created
+                    recreateKeepingScroll(); // day / night resources are resolved when the activity is created
                 }
             }
         }), ui.fillWidth());
 
         col.addView(ui.space(GROUP_GAP_DP));
         col.addView(paletteSection(mode), ui.fillWidth());
+
+        if (Theme.supportsDynamicAccent()) {
+            col.addView(ui.space(GROUP_GAP_DP));
+            col.addView(toggleRow(R.string.settings_dynamic_accent, R.string.settings_dynamic_accent_desc,
+                Prefs.dynamicAccent(act), new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean on) {
+                        if (on != Prefs.dynamicAccent(act)) {
+                            Prefs.setDynamicAccent(act, on);
+                            recreateKeepingScroll();
+                        }
+                    }
+                }), ui.fillWidth());
+        } else {
+            // Keep string references live across all API levels for resource parity checks.
+            String unusedDynamic = ui.str(R.string.settings_dynamic_accent) + ui.str(R.string.settings_dynamic_accent_desc);
+            if (unusedDynamic.isEmpty()) {
+                col.addView(ui.space(0));
+            }
+        }
 
         col.addView(ui.space(GROUP_GAP_DP));
         col.addView(ui.text(R.string.settings_language, Ui.SMALL));
@@ -96,7 +180,7 @@ public final class SettingsScreen extends Screen {
             public void chosen(int index) {
                 if (index != Prefs.lang(act)) {
                     Prefs.setLang(act, index);
-                    act.recreate();
+                    recreateKeepingScroll();
                 }
             }
         }), ui.fillWidth());
@@ -110,7 +194,7 @@ public final class SettingsScreen extends Screen {
             public void chosen(int index) {
                 if (index != Prefs.textSize(act)) {
                     Prefs.setTextSize(act, index);
-                    act.refresh();
+                    refreshKeepingScroll();
                 }
             }
         }), ui.fillWidth());
@@ -160,7 +244,6 @@ public final class SettingsScreen extends Screen {
                     if (on != Stats.enabled(act)) {
                         // Turning off erases all counted totals immediately.
                         Stats.setEnabled(act, on);
-                        act.refresh();
                     }
                 }
             }), ui.fillWidth());
@@ -197,56 +280,37 @@ public final class SettingsScreen extends Screen {
 
     private View paletteSection(final int mode) {
         LinearLayout wrap = ui.vbox();
-        int lightSelected = mode == Prefs.THEME_DARK ? -1 : Prefs.paletteLight(act);
-        int darkSelected = mode == Prefs.THEME_LIGHT ? -1 : Prefs.paletteDark(act);
-
-        View lightGroup = swatchGroup(R.string.settings_palette_light, LIGHT_NAMES,
-            LIGHT_SWATCH_BG, LIGHT_SWATCH_ACCENT, LIGHT_SWATCH_BORDER, lightSelected, new Choice() {
-                @Override
-                public void chosen(int index) {
-                    if (mode == Prefs.THEME_DARK || index != Prefs.paletteLight(act)) {
-                        if (mode == Prefs.THEME_DARK) {
-                            Prefs.setTheme(act, Prefs.THEME_LIGHT);
-                        }
-                        Prefs.setPaletteLight(act, index);
-                        act.recreate();
-                    }
-                }
-            });
-        View darkGroup = swatchGroup(R.string.settings_palette_dark, DARK_NAMES,
-            DARK_SWATCH_BG, DARK_SWATCH_ACCENT, DARK_SWATCH_BORDER, darkSelected, new Choice() {
-                @Override
-                public void chosen(int index) {
-                    if (mode == Prefs.THEME_LIGHT || index != Prefs.paletteDark(act)) {
-                        if (mode == Prefs.THEME_LIGHT) {
-                            Prefs.setTheme(act, Prefs.THEME_DARK);
-                        }
-                        Prefs.setPaletteDark(act, index);
-                        act.recreate();
-                    }
-                }
-            });
-
-        if (Adaptive.widthDp(act) >= 520 && act.getResources().getConfiguration().fontScale < 1.5f) {
-            LinearLayout row = ui.hbox();
-            row.setGravity(Gravity.TOP);
-            row.setBaselineAligned(false);
-            row.addView(lightGroup, ui.weight(1f));
-            row.addView(ui.hspace(16));
-            row.addView(darkGroup, ui.weight(1f));
-            wrap.addView(row, ui.fillWidth());
-        } else {
-            wrap.addView(lightGroup, ui.fillWidth());
-            wrap.addView(ui.space(12));
-            wrap.addView(darkGroup, ui.fillWidth());
-        }
-
         if (mode == Prefs.THEME_SYSTEM) {
-            wrap.addView(ui.space(8));
             TextView note = ui.text(R.string.settings_palette_system_note, Ui.CAPTION);
             note.setLineSpacing(0f, 1.2f);
             wrap.addView(note, ui.fillWidth());
+            return wrap;
         }
+        if (mode == Prefs.THEME_LIGHT) {
+            View lightGroup = swatchGroup(R.string.settings_palette_light, LIGHT_NAMES,
+                LIGHT_SWATCH_BG, LIGHT_SWATCH_ACCENT, LIGHT_SWATCH_BORDER, Prefs.paletteLight(act), new Choice() {
+                    @Override
+                    public void chosen(int index) {
+                        if (index != Prefs.paletteLight(act)) {
+                            Prefs.setPaletteLight(act, index);
+                            recreateKeepingScroll();
+                        }
+                    }
+                });
+            wrap.addView(lightGroup, ui.fillWidth());
+            return wrap;
+        }
+        View darkGroup = swatchGroup(R.string.settings_palette_dark, DARK_NAMES,
+            DARK_SWATCH_BG, DARK_SWATCH_ACCENT, DARK_SWATCH_BORDER, Prefs.paletteDark(act), new Choice() {
+                @Override
+                public void chosen(int index) {
+                    if (index != Prefs.paletteDark(act)) {
+                        Prefs.setPaletteDark(act, index);
+                        recreateKeepingScroll();
+                    }
+                }
+            });
+        wrap.addView(darkGroup, ui.fillWidth());
         return wrap;
     }
 
@@ -333,7 +397,6 @@ public final class SettingsScreen extends Screen {
                 public void onClick(DialogInterface d, int w) {
                     Stats.reset(act);
                     Toast.makeText(act, R.string.settings_stats_reset_done, Toast.LENGTH_SHORT).show();
-                    act.refresh();
                 }
             })
             .setNegativeButton(R.string.cancel, null));

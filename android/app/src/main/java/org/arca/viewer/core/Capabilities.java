@@ -41,6 +41,8 @@ public final class Capabilities {
         "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff",
         // Vector images and raw RFC 5322 / MIME emails
         "Svg", "Eml",
+        // MMS / messaging text payloads (MediaContainer is scan-only)
+        "Smil", "Vcard", "Icalendar",
         // Text
         "Rtf", "PlainText", "Csv", "Tsv", "Markdown");
 

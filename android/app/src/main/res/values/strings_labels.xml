@@ -214,6 +214,10 @@
     <string name="format_eml">Email message (EML)</string>
     <string name="format_webp">WebP image</string>
     <string name="format_tiff">TIFF image</string>
+    <string name="format_smil">SMIL presentation (MMS)</string>
+    <string name="format_vcard">vCard contact</string>
+    <string name="format_icalendar">Calendar invite (ICS)</string>
+    <string name="format_media_container">Media container</string>
     <string name="explain_more">More: step-by-step analysis</string>
     <string name="explain_less">Hide the analysis</string>
     <string name="explain_part1">1. What it is and what it can lead to</string>

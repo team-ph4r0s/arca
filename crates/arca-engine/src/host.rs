@@ -1181,15 +1181,13 @@ impl Host {
         let mut w = JsonWriter::new();
         w.begin_object();
         w.field_str("engine", env!("CARGO_PKG_VERSION"));
+        w.field_str("sandboxVersion", arca_sandbox::SANDBOX_VERSION);
         w.field_u64("abi", u64::try_from(arca_abi::ABI_VERSION).unwrap_or(0));
         w.field_str("guestSha256", &self.engine.guest_sha256());
         w.field_str("arch", std::env::consts::ARCH);
         w.field_str("os", std::env::consts::OS);
         w.field_str("appName", &arca_attribution::app_name());
-        w.field_u64(
-            "maxInputBytes",
-            u64::try_from(self.engine.config.max_input_bytes).unwrap_or(0),
-        );
+        w.field_u64("maxInputBytes", u64::try_from(self.engine.config.max_input_bytes).unwrap_or(0));
         w.field_u64(
             "maxMemoryBytes",
             u64::try_from(self.engine.config.max_memory_bytes).unwrap_or(0),

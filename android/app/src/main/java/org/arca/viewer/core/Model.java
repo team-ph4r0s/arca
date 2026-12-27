@@ -930,14 +930,9 @@ public final class Model {
 
     /** Facts about the engine. */
     public static final class EngineInfo {
-        public String engine = "";
+        public String engine = "", sandboxVersion = "", guestSha256 = "", arch = "", os = "", appName = "";
         public int abi;
-        public String guestSha256 = "";
-        public String arch = "";
-        public String os = "";
-        public String appName = "";
-        public long maxInputBytes;
-        public long maxMemoryBytes;
+        public long maxInputBytes, maxMemoryBytes;
     }
 
     /** Parses {@code info}. */
@@ -945,6 +940,7 @@ public final class Model {
         Map<String, Object> root = Json.obj(Json.parse(json));
         EngineInfo e = new EngineInfo();
         e.engine = Json.str(root, "engine");
+        e.sandboxVersion = Json.str(root, "sandboxVersion");
         e.abi = Json.integer(root, "abi");
         e.guestSha256 = Json.str(root, "guestSha256");
         e.arch = Json.str(root, "arch");

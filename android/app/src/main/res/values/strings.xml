@@ -321,11 +321,13 @@
     <string name="theme_dark">Dark</string>
     <string name="settings_palette_light">Light palettes</string>
     <string name="settings_palette_dark">Dark palettes</string>
-    <string name="settings_palette_system_note">With “System” the light palette is used by day and the dark one at night, as the system switches.</string>
+    <string name="settings_palette_system_note">Follows your device appearance automatically.</string>
     <string name="palette_light">Light</string>
     <string name="palette_paper">Paper</string>
     <string name="palette_dark">Dark</string>
     <string name="palette_oled">OLED Black</string>
+    <string name="settings_dynamic_accent">System accent color</string>
+    <string name="settings_dynamic_accent_desc">Use colors from your device wallpaper (Android 12+).</string>
     <string name="settings_language">Language</string>
     <string name="lang_system">System</string>
     <string name="lang_ru" translatable="false">Русский</string>
@@ -353,6 +355,8 @@
     <string name="diag_isolation_separate">Separate process (not isolated by this system) + sandbox</string>
     <string name="diag_isolation_in_process">In-process sandbox</string>
     <string name="diag_isolation_unknown">Decided when the first document is opened</string>
+    <string name="diag_permissions">Permissions</string>
+    <string name="diag_permissions_value">0 — no network access</string>
     <string name="diag_build_kind">Build</string>
     <string name="diag_build_release">Release</string>
     <string name="diag_build_dev">Test build</string>
@@ -369,8 +373,17 @@
     <string name="diag_selftest_running">Running…</string>
     <string name="diag_selftest_ok">All checks passed</string>
     <string name="diag_selftest_failed">Some checks failed</string>
+    <string name="diag_selftest_summary">%1$d / %2$d passed · %3$d ms</string>
     <string name="diag_step_ok">Passed</string>
     <string name="diag_step_failed">Failed</string>
+    <string name="diag_step_guest_integrity">Sandbox module integrity</string>
+    <string name="diag_step_ooxml_tracker_scan">Hidden tracker detection (OOXML)</string>
+    <string name="diag_step_pdf_active_neutralize">Active content blocking (PDF)</string>
+    <string name="diag_step_disguised_exec_reject">Disguised executable rejection</string>
+    <string name="diag_step_mms_media_inspect">MMS and media metadata inspection</string>
+    <string name="diag_step_preview_extract">Safe text extraction</string>
+    <string name="diag_step_sanitize_verify">Sterile copy rebuild and re-check</string>
+    <string name="diag_step_isolation_cleanup">Sandbox isolation and cleanup</string>
     <string name="diag_copy_report">Copy the diagnostic report</string>
     <string name="diag_privacy">The report contains no documents and no personal data. It is copied only when you press the button.</string>
 
@@ -436,7 +449,7 @@
     <string name="stats_item_description">%1$s: %2$s</string>
     <string name="settings_stats_title">Passport counter</string>
     <string name="settings_stats">Local Passport counter</string>
-    <string name="settings_stats_desc">Off by default. When enabled, keeps flat all-time totals locally with no dates or file names; turning it off deletes them immediately.</string>
+    <string name="settings_stats_desc">On by default. Keeps flat all-time totals locally with no dates or file names; turning it off deletes them immediately.</string>
     <string name="settings_stats_reset">Zero the counter now</string>
     <string name="settings_stats_reset_title">Zero the counter?</string>
     <string name="settings_stats_reset_message">The totals stored on this device are erased at once and cannot be restored. Your documents are not affected.</string>

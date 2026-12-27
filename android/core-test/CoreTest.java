@@ -238,6 +238,14 @@ public final class CoreTest {
         eq("application/octet-stream", Fmt.mimeOf("Pdf"), "generic MIME");
         eq("png", Fmt.extensionOf("Jpeg"), "the copy of a picture is a PNG");
         eq("image/png", Fmt.mimeOf("Gif"), "PNG MIME");
+        eq("smil", Fmt.extensionOf("Smil"), "SMIL extension");
+        eq("application/smil+xml", Fmt.mimeOf("Smil"), "SMIL MIME");
+        eq("vcf", Fmt.extensionOf("Vcard"), "vCard extension");
+        eq("text/vcard", Fmt.mimeOf("Vcard"), "vCard MIME");
+        eq("ics", Fmt.extensionOf("Icalendar"), "iCalendar extension");
+        eq("text/calendar", Fmt.mimeOf("Icalendar"), "iCalendar MIME");
+        eq("media", Fmt.extensionOf("MediaContainer"), "MediaContainer extension");
+        eq("application/octet-stream", Fmt.mimeOf("MediaContainer"), "MediaContainer MIME");
         check(Capabilities.isPicture("Bmp") && !Capabilities.isPicture("Pdf") && !Capabilities.isPicture(""), "picture formats");
     }
 
@@ -471,6 +479,12 @@ public final class CoreTest {
             + "\"appName\":\"Arca\",\"maxInputBytes\":10,\"maxMemoryBytes\":20}").getBytes(StandardCharsets.UTF_8));
         eq(2, ei.abi, "abi");
         eq("aarch64", ei.arch, "arch");
+        eq("", ei.sandboxVersion, "missing sandboxVersion defaults to empty");
+
+        Model.EngineInfo eiWithSandbox = Model.parseEngineInfo(("{\"engine\":\"1.0.0\",\"sandboxVersion\":\"1.0.0\",\"abi\":10,\"guestSha256\":\"g\",\"arch\":\"aarch64\",\"os\":\"android\","
+            + "\"appName\":\"Arca\",\"maxInputBytes\":10,\"maxMemoryBytes\":20}").getBytes(StandardCharsets.UTF_8));
+        eq("1.0.0", eiWithSandbox.sandboxVersion, "sandboxVersion parsed");
+        eq(10, eiWithSandbox.abi, "abi 10");
     }
 
     // ---- page cache ---------------------------------------------------------------------------
@@ -655,11 +669,12 @@ public final class CoreTest {
     static void capabilities() {
         String[] previews = {"Docx", "Xlsx", "Pptx", "Odt", "Ods", "Odp", "Doc", "Xls", "Ppt", "Pdf", "Msg",
             "Rtf", "PlainText", "Csv", "Tsv", "Markdown", "Vsdx", "Vsdm", "VisioTemplateOrStencil", "Vsd",
-            "AccessJet3", "AccessJet4", "AccessAce", "Webp", "Tiff", "Svg", "Eml"};
+            "AccessJet3", "AccessJet4", "AccessAce", "Webp", "Tiff", "Svg", "Eml",
+            "Smil", "Vcard", "Icalendar"};
         for (String f : previews) {
             check(Capabilities.canPreview(f), "preview of " + f);
         }
-        String[] noPreview = {"Msi", "OleOther", "Exe", "", "docx", "Unknown"};
+        String[] noPreview = {"Msi", "OleOther", "Exe", "MediaContainer", "", "docx", "Unknown"};
         for (String f : noPreview) {
             check(!Capabilities.canPreview(f), "no preview of " + f);
         }
@@ -668,10 +683,13 @@ public final class CoreTest {
         for (String f : sterile) {
             check(Capabilities.canSanitize(f), "sterile copy of " + f);
         }
-        String[] noSterile = {"Msg", "Eml", "Csv", "Vsd", "Exe"};
+        String[] noSterile = {"Msg", "Eml", "Csv", "Vsd", "Exe", "Smil", "Vcard", "Icalendar", "MediaContainer"};
         for (String f : noSterile) {
             check(!Capabilities.canSanitize(f), "no sterile copy of " + f);
         }
+        check(!Capabilities.canRender("Smil") && !Capabilities.canRender("Vcard")
+            && !Capabilities.canRender("Icalendar") && !Capabilities.canRender("MediaContainer"),
+            "MMS text and media container formats do not render page by page");
         check(Capabilities.isPicture("Webp") && Capabilities.isPicture("Tiff"), "Webp and Tiff are raster pictures");
         check(!Capabilities.isPicture("Svg") && !Capabilities.isPicture("Eml"), "Svg and Eml are not raster pictures");
         check(Capabilities.canRender("Svg") && !Capabilities.canRender("Eml"), "Svg renders page by page, Eml does not");

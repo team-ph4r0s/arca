@@ -212,6 +212,10 @@
     <string name="format_eml">Письмо (EML)</string>
     <string name="format_webp">Изображение WebP</string>
     <string name="format_tiff">Изображение TIFF</string>
+    <string name="format_smil">SMIL-презентация (MMS)</string>
+    <string name="format_vcard">Контакт vCard</string>
+    <string name="format_icalendar">Событие календаря (ICS)</string>
+    <string name="format_media_container">Медиаконтейнер</string>
     <string name="explain_more">Подробнее: пошаговый разбор</string>
     <string name="explain_less">Скрыть разбор</string>
     <string name="explain_part1">1. Что это и к чему может привести</string>

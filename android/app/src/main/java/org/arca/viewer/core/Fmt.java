@@ -381,6 +381,10 @@ public final class Fmt {
             case "Markdown": return "md";
             case "Svg": return "svg";
             case "Eml": return "eml";
+            case "Smil": return "smil";
+            case "Vcard": return "vcf";
+            case "Icalendar": return "ics";
+            case "MediaContainer": return "media";
             case "Webp": return "webp";
             case "Tiff": return "tiff";
             case "Png": case "Jpeg": case "Gif": case "Bmp": return "png";
@@ -401,6 +405,10 @@ public final class Fmt {
             case "Vsdx": case "Vsdm": return "application/vnd.ms-visio.drawing";
             case "Svg": return "image/svg+xml";
             case "Eml": return "message/rfc822";
+            case "Smil": return "application/smil+xml";
+            case "Vcard": return "text/vcard";
+            case "Icalendar": return "text/calendar";
+            case "MediaContainer": return "application/octet-stream";
             case "Webp": return "image/webp";
             case "Tiff": return "image/tiff";
             case "Png": case "Jpeg": case "Gif": case "Bmp": return "image/png";

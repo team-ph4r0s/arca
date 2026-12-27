@@ -37,6 +37,7 @@ public final class Prefs {
     private static final String K_PALETTE = "palette";
     private static final String K_PALETTE_LIGHT = "palette_light";
     private static final String K_PALETTE_DARK = "palette_dark";
+    private static final String K_DYNAMIC_ACCENT = "dynamic_accent";
     private static final String K_LANG = "lang";
     private static final String K_TEXT = "text_scale";
     private static final String K_ZOOM = "zoom_pct";
@@ -106,6 +107,15 @@ public final class Prefs {
 
     public static void setPaletteDark(Context c, int choice) {
         sp(c).edit().putInt(K_PALETTE_DARK, Appearance.choice(choice)).apply();
+    }
+
+    /** Whether Material You system accent colours override the brand accent (Android 12+, default off). */
+    public static boolean dynamicAccent(Context c) {
+        return sp(c).getBoolean(K_DYNAMIC_ACCENT, false);
+    }
+
+    public static void setDynamicAccent(Context c, boolean on) {
+        sp(c).edit().putBoolean(K_DYNAMIC_ACCENT, on).apply();
     }
 
     public static int lang(Context c) {
@@ -268,8 +278,8 @@ public final class Prefs {
     }
 
     /**
-     * The private storage of the optional counter: the blob of the Rust core (base64) and the
-     * on / off switch, which is OFF on a fresh install.
+     * The private storage of the local counter: the blob of the Rust core (base64) and the
+     * on / off switch, which is ON on a fresh install (can be turned off or reset in Settings).
      */
     public static org.arca.viewer.core.StatsStore.Storage statsStorage(final Context c) {
         final Context app = c.getApplicationContext();
@@ -291,7 +301,7 @@ public final class Prefs {
 
             @Override
             public boolean enabled() {
-                return sp(app).getBoolean(K_STATS_ON, false);
+                return sp(app).getBoolean(K_STATS_ON, true);
             }
 
             @Override

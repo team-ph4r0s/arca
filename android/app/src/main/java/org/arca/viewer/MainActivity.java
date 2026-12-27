@@ -4,6 +4,7 @@
 package org.arca.viewer;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -92,6 +93,27 @@ public final class MainActivity extends Activity implements Session.Listener, En
         "image/svg+xml",
         "image/webp",
         "image/tiff",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/bmp",
+        "image/heic",
+        "image/heif",
+        "image/avif",
+        "audio/amr",
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/ogg",
+        "audio/wav",
+        "video/mp4",
+        "video/3gpp",
+        "video/webm",
+        "text/vcard",
+        "text/x-vcard",
+        "text/calendar",
+        "application/smil",
+        "application/smil+xml",
+        "application/vnd.wap.mms-message",
         "message/rfc822",
         "application/zip",
         "application/octet-stream",
@@ -675,6 +697,15 @@ public final class MainActivity extends Activity implements Session.Listener, En
                 // Any app can send this activity an intent: a hostile extra must not crash it. The
                 // Class-typed overload (API 33+) refuses to unparcel anything but a Uri.
                 uri = Compat.parcelableExtra(intent, Intent.EXTRA_STREAM, Uri.class);
+                if (uri == null) {
+                    ClipData clip = intent.getClipData();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        ClipData.Item item = clip.getItemAt(0);
+                        if (item != null) {
+                            uri = item.getUri();
+                        }
+                    }
+                }
                 if (uri == null) {
                     Toast.makeText(this, R.string.share_without_file, Toast.LENGTH_LONG).show();
                 }
