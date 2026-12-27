@@ -17,6 +17,10 @@ Version `1.0.0` · `ABI v10` · Sandbox `1.0.0` · Package `org.arca.viewer` · 
 
 *Screenshots captured on OnePlus 8 Pro running Arca v1.0.0 (English interface).*
 
+<p align="center">
+  <img src="docs/assets/arca-demo-en.gif" alt="Short walkthrough of Arca screens on Android" width="280">
+</p>
+
 ## Overview
 
 Arca treats every incoming file as untrusted input. Before displaying content, it identifies the format by byte signatures rather than file extension, inspects active and external structures, and produces a plain-language report with one of five verdicts (`Clean`, `HiddenTrackers`, `Unverified`, `ActiveContentNeutralized`, `Rejected`).
@@ -133,6 +137,7 @@ bash tools/ios/check-ios.sh
 - [Threat model](docs/SECURITY_THREAT_MODEL.md)
 - [Privacy policy](docs/PRIVACY.md)
 - [Distribution channels](docs/DISTRIBUTION.md)
+- [Store screenshots](docs/store/README.md)
 - [PharosSuite integration](docs/PHAROS_SUITE_INTEGRATION.md)
 - [Android guide](docs/ANDROID.md)
 - [iOS architecture](docs/IOS_ARCHITECTURE.md)

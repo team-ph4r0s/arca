@@ -3,7 +3,7 @@
 # Submission checklist (fill before opening the fdroiddata MR):
 #   1. Replace `commit: v1.0.0` with the exact full 40-char git commit SHA of tag v1.0.0.
 #   2. Confirm versionCode matches the published APK:
-#      - AndroidManifest.xml and app/project.yml currently specify 10000.
+#      - AndroidManifest.xml and app/project.yml specify 1000000.
 #      - .github/workflows/android.yml (package-release) computes
 #        MAJOR*1000000 + MINOR*1000 + PATCH (= 1000000 for v1.0.0) when building from a tag.
 #      Update versionCode / CurrentVersionCode here to match the released APK before submitting.
@@ -40,7 +40,7 @@ Description: |-
   - Threat inspection report before viewing (macros, DDE, external links, trackers, metadata, polyglots)
   - Read-only document preview and sanitized copy export (OOXML, ODF, PDF, PNG)
   - Per-document isolated Android process (isolatedProcess) plus Wasm sandbox
-  - Zero telemetry and no network access; optional local counters are off by default
+  - Zero telemetry and no network access; local aggregate counters are on by default and wiped immediately when disabled or reset
 
   Additional terms under AGPLv3 section 7(b) require keeping upstream author
   attribution and support link visible in the About screen (see
@@ -110,4 +110,4 @@ AutoUpdateMode: Version
 UpdateCheckMode: Tags
 UpdateCheckData: ''
 CurrentVersion: '1.0.0'
-CurrentVersionCode: 10000
+CurrentVersionCode: 1000000

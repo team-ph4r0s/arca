@@ -13,6 +13,10 @@
 | :---: | :---: | :---: | :---: |
 | ![Главная и локальный счётчик](docs/assets/home-ru.png) | ![Рентген угроз, DOCM](docs/assets/xray-ru.png) | ![Предпросмотр слайдов PPTX](docs/assets/preview-ru.png) | ![Самопроверка 8 из 8](docs/assets/diagnostics-ru.png) |
 
+<p align="center">
+  <img src="docs/assets/arca-demo-ru.gif" alt="Краткий обзор экранов Arca на Android" width="280">
+</p>
+
 [Скачать релиз](https://github.com/team-ph4r0s/arca/releases) · [Архитектура](docs/ARCHITECTURE.md) · [Модель угроз](docs/SECURITY_THREAT_MODEL.md) · [Приватность](docs/PRIVACY.md) · [Распространение](docs/DISTRIBUTION.md) · [PharosSuite](docs/PHAROS_SUITE_INTEGRATION.md) · [Сборка](#сборка-и-тестирование)
 
 ---
@@ -57,6 +61,8 @@ Arca распознаёт более 40 форматов исключитель�
 | Тёмная тема главного экрана | Вложения MMS и метаданные EXIF |
 | :---: | :---: |
 | ![Тёмная тема главного экрана](docs/assets/home-dark-ru.png) | ![Вложения MMS и метаданные EXIF](docs/assets/mms-exif-ru.png) |
+
+Оформленные скриншоты для каталогов приложений: [`docs/store/README.md`](docs/store/README.md).
 
 ---
 
