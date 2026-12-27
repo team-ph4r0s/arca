@@ -99,6 +99,8 @@ fn doc_format(doc: &Doc<'_>) -> FileFormat {
         | Doc::Text { format, .. } => *format,
         Doc::Rtf(_) => FileFormat::Rtf,
         Doc::Pdf(_) => FileFormat::Pdf,
+        Doc::Svg(_) => FileFormat::Svg,
+        Doc::Eml(_) => FileFormat::Eml,
     }
 }
 

@@ -117,4 +117,19 @@
     <string name="notice_d_unsupported_pdf_fonts_without_a_text_mapping">PDF fonts without a text mapping (their text cannot be read)</string>
     <string name="notice_d_unsupported_pictures_and_embedded_objects">pictures and embedded objects</string>
     <string name="notice_d_unsupported_shared_formulas_too_long_to_be_shown_for_every_cell">shared formulas too long to be shown in every cell</string>
+    <string name="notice_d_best_effort_multipart_closing_boundary_is_missing">the closing boundary of the multipart message is missing</string>
+    <string name="notice_d_skipped_empty_or_malformed_multipart_body">empty or malformed multipart message body</string>
+    <string name="notice_d_skipped_encoding_n">encoding %1$s</string>
+    <string name="notice_d_skipped_multipart_part_with_invalid_boundary">a multipart part with an invalid boundary</string>
+    <string name="notice_d_skipped_multipart_part_without_boundary">a multipart part without a boundary</string>
+    <string name="notice_d_truncated_mime_nesting_depth">MIME nesting depth</string>
+    <string name="notice_d_truncated_mime_part_headers">MIME part headers</string>
+    <string name="notice_d_truncated_mime_parts">MIME parts</string>
+    <string name="notice_d_truncated_attachments_list">list of attachments</string>
+    <string name="notice_d_truncated_decoded_mime_bytes">decoded MIME bytes</string>
+    <string name="notice_d_truncated_decoded_mime_part_size">size of a decoded MIME part</string>
+    <string name="notice_d_truncated_links_list">list of links</string>
+    <string name="notice_d_truncated_message_headers">message headers</string>
+    <string name="notice_d_truncated_nested_message_rfc822_messages">nested email messages</string>
+    <string name="notice_d_unsupported_html_alternative_exists_plain_text_version_shown">HTML alternative exists; the plain-text version is shown</string>
 </resources>

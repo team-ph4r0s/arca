@@ -201,7 +201,7 @@ fn a_picture_beyond_the_size_of_a_copy_is_reduced_and_says_so() {
 #[test]
 fn what_is_not_a_picture_is_refused() {
     for (data, wanted) in
-        [(&b"just some text"[..], "not a picture"), (&b"RIFF\0\0\0\0WEBPVP8 xxxxxxxx"[..], "WebP")]
+        [(&b"just some text"[..], "not a picture"), (&b"\0\0\0\x18ftypavif\0\0\0\0"[..], "AVIF")]
     {
         match sanitize_picture(data, false) {
             Err(PictureError::Unsupported(m)) => assert!(m.contains(wanted), "{m}"),

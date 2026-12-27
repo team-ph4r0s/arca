@@ -112,6 +112,10 @@ pub enum FileFormat {
     Zip,
     /// Native executable, script or shortcut.
     Executable,
+    /// Scalable Vector Graphics.
+    Svg,
+    /// RFC 5322 email message (`.eml`).
+    Eml,
     // ---- pictures ---------------------------------------------------------
     /// PNG picture.
     Png,
@@ -121,6 +125,10 @@ pub enum FileFormat {
     Gif,
     /// Windows bitmap.
     Bmp,
+    /// WebP picture.
+    Webp,
+    /// TIFF picture.
+    Tiff,
 }
 
 wire_enum!(FileFormat {
@@ -132,7 +140,8 @@ wire_enum!(FileFormat {
     Doc = 50, Xls = 51, Ppt = 52, Vsd = 53, Msg = 54, EncryptedOoxml = 55, Msi = 56, OleOther = 57,
     Rtf = 60, Pdf = 61, AccessJet3 = 62, AccessJet4 = 63, AccessAce = 64, PlainText = 65, Csv = 66,
     Tsv = 67, Markdown = 68, Html = 69, FlatXml = 70, Zip = 71, Executable = 72,
-    Png = 80, Jpeg = 81, Gif = 82, Bmp = 83,
+    Svg = 73, Eml = 74,
+    Png = 80, Jpeg = 81, Gif = 82, Bmp = 83, Webp = 84, Tiff = 85,
 });
 
 /// High-level document family (drives which viewer the UI opens).
@@ -171,7 +180,8 @@ impl FileFormat {
             | F::Rtf
             | F::PlainText
             | F::Markdown
-            | F::FlatXml => Family::Text,
+            | F::FlatXml
+            | F::Eml => Family::Text,
             F::Xlsx
             | F::Xlsm
             | F::Xltx
@@ -188,7 +198,7 @@ impl FileFormat {
             F::Vsdx | F::Vsdm | F::VisioTemplateOrStencil | F::Vsd | F::Odg => Family::Diagram,
             F::AccessJet3 | F::AccessJet4 | F::AccessAce => Family::Database,
             F::Pdf | F::Xps => Family::FixedLayout,
-            F::Png | F::Jpeg | F::Gif | F::Bmp => Family::Image,
+            F::Png | F::Jpeg | F::Gif | F::Bmp | F::Webp | F::Tiff | F::Svg => Family::Image,
             F::Empty
             | F::Unknown
             | F::OpcOther
@@ -318,6 +328,8 @@ pub fn sniff(data: &[u8]) -> Magic {
             arca_image::ImageFormat::Jpeg => FileFormat::Jpeg,
             arca_image::ImageFormat::Gif => FileFormat::Gif,
             arca_image::ImageFormat::Bmp => FileFormat::Bmp,
+            arca_image::ImageFormat::Webp => FileFormat::Webp,
+            arca_image::ImageFormat::Tiff => FileFormat::Tiff,
             // Never the answer of `sniff` (samples have no signature).
             arca_image::ImageFormat::Raw => FileFormat::Unknown,
         });
@@ -404,6 +416,12 @@ pub fn classify_text(text: &str) -> FileFormat {
     let head = arca_container::text::truncate_utf8(text, 64 << 10);
     let trimmed = head.trim_start_matches('\u{feff}').trim_start();
     let lower: String = trimmed.chars().take(512).collect::<String>().to_ascii_lowercase();
+    if crate::eml::looks_like_eml(trimmed.as_bytes()) {
+        return FileFormat::Eml;
+    }
+    if crate::svg::looks_like_svg(trimmed) {
+        return FileFormat::Svg;
+    }
     if lower.starts_with("<!doctype html")
         || lower.starts_with("<html")
         || lower.starts_with("<script")

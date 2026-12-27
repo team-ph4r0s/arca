@@ -116,7 +116,7 @@ fn pictures_of_unsupported_kinds_are_refused_by_name() {
     assert_ne!(code, status::OK);
     let (kind, payload) = envelope::open(&env).unwrap();
     assert!(decode_image(kind, payload).is_err());
-    let (code, _) = ask(Op::Image, 0, b"RIFF\0\0\0\0WEBPVP8 xxxxxxxx");
+    let (code, _) = ask(Op::Image, 0, b"\0\0\0\x18ftypavif\0\0\0\0");
     assert_eq!(code, status::UNSUPPORTED_FORMAT);
 }
 

@@ -508,7 +508,7 @@ fn strip_markdown_fences(text: &str) -> std::borrow::Cow<'_, str> {
 
 /// One pass over `text` for the constructs that make markup active: script-bearing elements,
 /// event-handler attributes, script URLs and meta redirects. External pictures are recorded too.
-fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
+pub(crate) fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
     const TAGS: &[(&[u8], &str)] = &[
         (b"script", "<script> element"),
         (b"iframe", "<iframe> element"),
@@ -657,7 +657,7 @@ fn flat_xml(ctx: &mut Ctx<'_>, text: &str, loc: &str) -> Result<(), Abort> {
     let has_ns = |needle: &str| probe.namespaces.iter().any(|n| n.contains(needle));
     let bytes = text.as_bytes();
     match (prefix, local) {
-        (_, "svg") => ooxml::scan_svg(ctx, bytes, loc)?,
+        (_, "svg") => crate::svg::scan(ctx, bytes, loc)?,
         // RDF metadata (ODF `manifest.rdf`): statements about the document, nothing that runs.
         (_, "RDF") => {}
         (Some("pkg"), "package") => scan_flat_opc(ctx, bytes, loc)?,

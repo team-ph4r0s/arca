@@ -74,6 +74,8 @@ pub(crate) fn extract_file(
         FileFormat::Png => "png",
         FileFormat::Jpeg => "jpeg",
         FileFormat::Gif => "gif",
+        FileFormat::Webp => "webp",
+        FileFormat::Tiff => "tiff",
         _ => "bmp",
     };
     let info = ImageInfo {

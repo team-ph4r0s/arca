@@ -30,6 +30,10 @@ pub(crate) enum Doc<'a> {
     Rtf(&'a [u8]),
     /// PDF bytes.
     Pdf(&'a [u8]),
+    /// SVG vector image bytes.
+    Svg(&'a [u8]),
+    /// Raw RFC 5322 / MIME email bytes.
+    Eml(&'a [u8]),
     /// A picture file.
     Picture { data: &'a [u8], format: FileFormat },
     /// Access database bytes.
@@ -59,6 +63,8 @@ pub(crate) fn open<'a>(data: &'a [u8], policy: &PreviewPolicy) -> Result<Doc<'a>
             let format = classify_text(&text);
             match format {
                 FileFormat::Html | FileFormat::FlatXml => Err(PreviewError::Unsupported(format)),
+                FileFormat::Svg => Ok(Doc::Svg(data)),
+                FileFormat::Eml => Ok(Doc::Eml(data)),
                 _ => Ok(Doc::Text { text, format, legacy }),
             }
         }
@@ -115,6 +121,10 @@ fn open_cfb<'a>(data: &'a [u8], policy: &PreviewPolicy) -> Result<Doc<'a>, Previ
 /// Runs the extractor for an opened document and returns its format.
 pub(crate) fn extract(doc: Doc<'_>, sink: &mut Sink<'_>) -> Result<FileFormat, PreviewError> {
     match doc {
+        Doc::Eml(data) => {
+            crate::eml::extract(data, sink)?;
+            Ok(FileFormat::Eml)
+        }
         Doc::Text { text, format, legacy } => {
             if let Some(cp) = legacy {
                 sink.note_detail(NoticeKind::BestEffort, format!("text-encoding=cp{cp}"));
@@ -166,6 +176,10 @@ pub(crate) fn extract(doc: Doc<'_>, sink: &mut Sink<'_>) -> Result<FileFormat, P
             crate::pdf::extract(data, sink)?;
             Ok(FileFormat::Pdf)
         }
+        Doc::Svg(data) => {
+            crate::svg::extract(data, sink)?;
+            Ok(FileFormat::Svg)
+        }
         Doc::Picture { data, format } => {
             crate::picture::extract_file(data, format, sink)?;
             Ok(format)
@@ -183,6 +197,8 @@ pub(crate) fn format_of(data: &[u8], policy: &PreviewPolicy) -> FileFormat {
         Ok(Doc::Opc { format, .. } | Doc::Odf { format, .. } | Doc::Cfb { format, .. }) => format,
         Ok(Doc::Rtf(_)) => FileFormat::Rtf,
         Ok(Doc::Pdf(_)) => FileFormat::Pdf,
+        Ok(Doc::Svg(_)) => FileFormat::Svg,
+        Ok(Doc::Eml(_)) => FileFormat::Eml,
         Ok(Doc::Access { format, .. } | Doc::Text { format, .. } | Doc::Picture { format, .. }) => {
             format
         }

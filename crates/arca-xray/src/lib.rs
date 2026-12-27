@@ -30,6 +30,7 @@
 
 #![forbid(unsafe_code)]
 
+mod eml;
 pub mod explain;
 mod fields;
 pub mod format;
@@ -43,6 +44,7 @@ mod pdf;
 pub mod report;
 mod rtf;
 pub mod sanitize;
+pub mod svg;
 mod textfmt;
 pub mod url;
 mod xmlwalk;
@@ -398,6 +400,7 @@ pub(crate) fn dispatch(
         }
         Magic::Pdf => pdf::scan(ctx, data, location),
         Magic::Image(format) => {
+            ctx.identified(format);
             // A picture is also checked as a whole, wherever its decoder puts the end of the
             // image: a PDF header near the start, a ZIP archive hidden at the end.
             check_polyglot(ctx, data, location, false);
@@ -412,12 +415,55 @@ pub(crate) fn dispatch(
             ole::scan_access(ctx, data, location)?;
             Ok(fmt)
         }
-        Magic::Text => textfmt::scan(ctx, data, location),
+        Magic::Text => {
+            if eml::looks_like_eml(data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data)) {
+                ctx.identified(FileFormat::Eml);
+                eml::scan(ctx, data, location)?;
+                Ok(FileFormat::Eml)
+            } else if looks_like_svg_bytes(data) {
+                ctx.identified(FileFormat::Svg);
+                svg::scan(ctx, data, location)?;
+                Ok(FileFormat::Svg)
+            } else {
+                textfmt::scan(ctx, data, location)
+            }
+        }
         Magic::Unknown => {
             check_polyglot(ctx, data, location, false);
             Ok(FileFormat::Unknown)
         }
     }
+}
+
+fn looks_like_svg_bytes(data: &[u8]) -> bool {
+    let head = data.get(..data.len().min(64 << 10)).unwrap_or(data);
+    if let Some(rest) = head.strip_prefix(&[0xFF, 0xFE]) {
+        let len = rest.len() & !1;
+        let units = rest.get(..len).unwrap_or(&[]).chunks_exact(2).map(|c| {
+            u16::from_le_bytes([c.first().copied().unwrap_or(0), c.get(1).copied().unwrap_or(0)])
+        });
+        let text: String = char::decode_utf16(units).map(|r| r.unwrap_or('\u{fffd}')).collect();
+        return svg::looks_like_svg(text.trim_start_matches('\u{feff}').trim_start());
+    }
+    if let Some(rest) = head.strip_prefix(&[0xFE, 0xFF]) {
+        let len = rest.len() & !1;
+        let units = rest.get(..len).unwrap_or(&[]).chunks_exact(2).map(|c| {
+            u16::from_be_bytes([c.first().copied().unwrap_or(0), c.get(1).copied().unwrap_or(0)])
+        });
+        let text: String = char::decode_utf16(units).map(|r| r.unwrap_or('\u{fffd}')).collect();
+        return svg::looks_like_svg(text.trim_start_matches('\u{feff}').trim_start());
+    }
+    let text = match core::str::from_utf8(head) {
+        Ok(s) => s,
+        Err(e) if e.error_len().is_none() && head.len() < data.len() => {
+            match head.get(..e.valid_up_to()).and_then(|s| core::str::from_utf8(s).ok()) {
+                Some(s) => s,
+                None => return false,
+            }
+        }
+        Err(_) => return false,
+    };
+    svg::looks_like_svg(text.trim_start_matches('\u{feff}').trim_start())
 }
 
 fn scan_zip(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Result<FileFormat, Abort> {

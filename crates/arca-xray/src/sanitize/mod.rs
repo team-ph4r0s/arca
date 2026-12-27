@@ -184,6 +184,10 @@ pub fn sanitize(
     if before.verdict == Verdict::Rejected {
         return Err(SanitizeError::Rejected(before.rejection));
     }
+    if before.format == FileFormat::Svg {
+        let (bytes, actions) = crate::svg::sanitize(data, policy)?;
+        return verified(bytes, FileFormat::Svg, actions, policy, options.strip_metadata);
+    }
     let is_odf = matches!(
         before.format,
         FileFormat::Odt

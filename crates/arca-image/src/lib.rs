@@ -44,6 +44,8 @@ mod png;
 mod pngenc;
 mod raw;
 mod scale;
+mod tiff;
+mod webp;
 
 pub use exif::ExifFacts;
 pub use pngenc::{EncodeError, EncodeNotes, encode_png, pixels_fingerprint};
@@ -62,8 +64,12 @@ pub enum ImageFormat {
     Bmp,
     /// Plain samples that a document stores without a picture format (see [`RowReducer`]).
     Raw,
+    /// WebP (VP8, VP8L, VP8X).
+    Webp,
+    /// Tagged Image File Format (TIFF).
+    Tiff,
 }
-wire_enum!(ImageFormat { Png = 0, Jpeg = 1, Gif = 2, Bmp = 3, Raw = 4 });
+wire_enum!(ImageFormat { Png = 0, Jpeg = 1, Gif = 2, Bmp = 3, Raw = 4, Webp = 5, Tiff = 6 });
 
 impl ImageFormat {
     /// Short lower-case name (`png`, `jpeg`, …).
@@ -75,6 +81,8 @@ impl ImageFormat {
             Self::Gif => "gif",
             Self::Bmp => "bmp",
             Self::Raw => "raw",
+            Self::Webp => "webp",
+            Self::Tiff => "tiff",
         }
     }
 }
@@ -283,6 +291,12 @@ pub fn sniff(data: &[u8]) -> Option<ImageFormat> {
     if bmp::looks_like_bmp(data) {
         return Some(ImageFormat::Bmp);
     }
+    if webp::looks_like_webp(data) {
+        return Some(ImageFormat::Webp);
+    }
+    if tiff::looks_like_tiff(data) {
+        return Some(ImageFormat::Tiff);
+    }
     None
 }
 
@@ -346,7 +360,7 @@ pub fn sniff_dimensions(data: &[u8]) -> Option<(u32, u32)> {
             }
             found?
         }
-        ImageFormat::Raw => return None,
+        ImageFormat::Raw | ImageFormat::Webp | ImageFormat::Tiff => return None,
     };
     if dims.0 == 0 || dims.1 == 0 { None } else { Some(dims) }
 }
@@ -355,12 +369,6 @@ pub fn sniff_dimensions(data: &[u8]) -> Option<(u32, u32)> {
 #[must_use]
 pub fn sniff_unsupported(data: &[u8]) -> Option<&'static str> {
     let head = data.get(..data.len().min(32)).unwrap_or(&[]);
-    if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
-        return Some("WebP");
-    }
-    if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
-        return Some("TIFF");
-    }
     if head.starts_with(&[0, 0, 1, 0]) {
         return Some("ICO");
     }
@@ -411,6 +419,8 @@ fn run(data: &[u8], limits: &Limits, pixels: bool) -> Result<Raw, DecodeError> {
         ImageFormat::Jpeg => jpeg::decode(data, limits, pixels),
         ImageFormat::Gif => gif::decode(data, limits, pixels),
         ImageFormat::Bmp => bmp::decode(data, limits, pixels),
+        ImageFormat::Webp => webp::decode(data, limits, pixels),
+        ImageFormat::Tiff => tiff::decode(data, limits, pixels),
         ImageFormat::Raw => {
             Err(DecodeError::Unsupported("raw samples are not a file format".into()))
         }

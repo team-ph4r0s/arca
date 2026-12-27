@@ -267,7 +267,12 @@ fn sanitize(document: &[u8], request_flags: u32) -> (i32, Vec<u8>) {
         }
         // A picture is written anew from the pixels it decodes to (a plain PNG, nothing else).
         Err(SanitizeError::Unsupported(
-            FileFormat::Png | FileFormat::Jpeg | FileFormat::Gif | FileFormat::Bmp,
+            FileFormat::Png
+            | FileFormat::Jpeg
+            | FileFormat::Gif
+            | FileFormat::Bmp
+            | FileFormat::Webp
+            | FileFormat::Tiff,
         )) => {
             return sanitize_picture(document, request_flags & flags::FULL_SIZE != 0);
         }

@@ -288,12 +288,16 @@ fn sniffing_never_goes_by_a_name() {
     assert_eq!(sniff(b"GIF87a.."), Some(ImageFormat::Gif));
     assert_eq!(sniff(b"hello"), None);
     assert_eq!(sniff(b""), None);
-    assert_eq!(sniff_unsupported(b"RIFF\0\0\0\0WEBPVP8 "), Some("WebP"));
-    assert_eq!(sniff_unsupported(b"II*\0\x08\0\0\0"), Some("TIFF"));
+    assert_eq!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Some(ImageFormat::Webp));
+    assert_eq!(sniff(b"II*\0\x08\0\0\0"), Some(ImageFormat::Tiff));
     assert_eq!(sniff_unsupported(b"\0\0\0\x18ftypavif"), Some("AVIF"));
     assert!(
-        matches!(decode(b"RIFF\0\0\0\0WEBPVP8 ", &lim()), Err(DecodeError::Unsupported(m)) if m.contains("WebP"))
+        matches!(decode(b"\0\0\0\x18ftypavif", &lim()), Err(DecodeError::Unsupported(m)) if m.contains("AVIF"))
     );
+    assert!(matches!(
+        decode(b"RIFF\0\0\0\0WEBPVP8 ", &lim()),
+        Err(DecodeError::Malformed(_) | DecodeError::Unsupported(_))
+    ));
     assert!(matches!(decode(b"<svg onload=alert(1)/>", &lim()), Err(DecodeError::Unsupported(_))));
 }
 

@@ -12,6 +12,7 @@ BestEffort|code page
 BestEffort|damaged presentation structure
 BestEffort|excel 5/95
 BestEffort|markdown: markup of very long lines is not interpreted
+BestEffort|multipart closing boundary is missing
 BestEffort|pdf
 BestEffort|pdf page tree rebuilt
 BestEffort|pdf structure rebuilt
@@ -35,8 +36,12 @@ Skipped|curves of a degree above 8 are drawn with degree 8
 Skipped|damaged PDF stream
 Skipped|damaged Word text
 Skipped|dash patterns are approximated by regular dashes
+Skipped|empty or malformed multipart body
+Skipped|encoding {}
 Skipped|fill patterns and gradients are drawn as flat colours
 Skipped|macro text
+Skipped|multipart part with invalid boundary
+Skipped|multipart part without boundary
 Skipped|object stream
 Skipped|older revisions of slides: {}
 Skipped|pictures and embedded objects are shown as placeholders
@@ -63,7 +68,16 @@ Truncated|indexes
 Truncated|items
 Truncated|link address (too long, link dropped)
 Truncated|list marker
+Truncated|MIME nesting depth
+Truncated|MIME part headers
+Truncated|MIME parts
+Truncated|attachments list
+Truncated|decoded MIME bytes
+Truncated|decoded MIME part size
+Truncated|links list
+Truncated|message headers
 Truncated|message streams (read budget)
+Truncated|nested message/rfc822 messages
 Truncated|nesting
 Truncated|objects
 Truncated|pages
@@ -88,6 +102,7 @@ Unsupported|access: the database names a {} ({}); it is never opened or run
 Unsupported|attachments are listed, not opened
 Unsupported|charts
 Unsupported|charts, SmartArt and embedded objects
+Unsupported|HTML alternative exists; plain-text version shown
 Unsupported|SmartArt shown as a text list
 Unsupported|drawings and charts
 Unsupported|drawings and shapes

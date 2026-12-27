@@ -1434,7 +1434,7 @@ pub(super) fn strip_image_metadata(data: &[u8]) -> Option<Vec<u8>> {
         ImageFormat::Png => strip_png_metadata(data)?,
         ImageFormat::Gif => strip_gif_metadata(data)?,
         ImageFormat::Bmp => strip_bmp_metadata(data)?,
-        ImageFormat::Raw => return None,
+        ImageFormat::Raw | ImageFormat::Webp | ImageFormat::Tiff => return None,
     };
     (cleaned != data).then_some(cleaned)
 }
