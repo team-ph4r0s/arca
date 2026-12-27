@@ -3,10 +3,11 @@
 
 //! `third-party`: the third-party notices shown in the app (Licences -> Third-party).
 //!
-//! The list is computed, not typed: it is every crate that ends up inside `libarca_jni.so`
-//! (the normal dependencies of `arca-jni` for the given target, found with `cargo metadata`),
-//! each with its declared licence and the licence/notice files that ship in its source. MIT and
-//! Apache-2.0 oblige redistributors to carry those texts; this is how the release does.
+//! The list is computed, not typed: it is every crate that ends up inside the selected root
+//! package (default `arca-jni` for `libarca_jni.so`, or `--package arca-ffi` / any workspace
+//! crate; normal dependencies for the given target, found with `cargo metadata`), each with its
+//! declared licence and the licence/notice files that ship in its source. MIT and Apache-2.0 oblige
+//! redistributors to carry those texts; this is how the release does.
 //!
 //! The command fails when a crate has no declared licence or no licence text at all, so a
 //! dependency that cannot be redistributed correctly stops the release instead of slipping in.
@@ -20,7 +21,7 @@ use std::process::Command;
 use crate::json::{self, Value};
 use crate::util::{list_dir, parse_args, read_text, say};
 
-const ROOT_PACKAGE: &str = "arca-jni";
+const DEFAULT_ROOT_PACKAGE: &str = "arca-jni";
 const NOTICE_PREFIXES: &[&str] =
     &["LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE", "COPYRIGHT"];
 const MAX_FILE: usize = 200_000;
@@ -65,6 +66,18 @@ fn non_empty(v: Option<&str>) -> Option<String> {
 /// # Errors
 /// The metadata lacks the root package or is inconsistent.
 pub fn shipped_packages(meta: &Value) -> Result<Vec<Package>, String> {
+    shipped_packages_for(meta, DEFAULT_ROOT_PACKAGE)
+}
+
+/// The external crates reachable from `root_package` through normal (non-dev, non-build)
+/// dependencies, sorted by name and version.
+///
+/// # Errors
+/// The metadata lacks `root_package` or is inconsistent.
+pub fn shipped_packages_for(meta: &Value, root_package: &str) -> Result<Vec<Package>, String> {
+    if root_package.is_empty() {
+        return Err("root package name must not be empty".into());
+    }
     let packages = meta.get("packages").map_or(&[][..], Value::items);
     let by_id: HashMap<&str, &Value> =
         packages.iter().filter_map(|p| p.str_of("id").map(|id| (id, p))).collect();
@@ -77,11 +90,11 @@ pub fn shipped_packages(meta: &Value) -> Result<Vec<Package>, String> {
         .collect();
     let roots: Vec<&str> = packages
         .iter()
-        .filter(|p| p.str_of("name") == Some(ROOT_PACKAGE))
+        .filter(|p| p.str_of("name") == Some(root_package))
         .filter_map(|p| p.str_of("id"))
         .collect();
     if roots.is_empty() {
-        return Err(format!("package {ROOT_PACKAGE} not found"));
+        return Err(format!("package {root_package} not found"));
     }
     let mut seen: HashSet<&str> = HashSet::new();
     let mut stack = roots;
@@ -242,20 +255,25 @@ fn cargo_metadata(root: &Path, target: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&done.stdout).into_owned())
 }
 
-/// Entry point: `third-party [--target T] [--out FILE] [--root DIR] [--metadata FILE|-]`.
+/// Entry point: `third-party [--package NAME] [--target T] [--out FILE] [--root DIR] [--metadata FILE|-]`.
 ///
-/// Without `--metadata` it runs `cargo metadata --format-version 1 --locked --filter-platform T`
-/// in `--root` (default: the current directory); with `--metadata -` the JSON is read from
-/// standard input.
+/// `--package` defaults to `arca-jni` and may be set to any workspace crate (for example
+/// `arca-ffi`). Without `--metadata` it runs
+/// `cargo metadata --format-version 1 --locked --filter-platform T` in `--root` (default: the
+/// current directory); with `--metadata -` the JSON is read from standard input.
 ///
 /// # Errors
 /// Bad arguments, a failing `cargo`, or crates without a usable licence.
 pub fn run(args: &[String], stdin: &mut dyn Read) -> Result<(), String> {
-    let p = parse_args(args, &["target", "out", "root", "metadata"], &[])?;
+    let p = parse_args(args, &["package", "target", "out", "root", "metadata"], &[])?;
     if !p.pos.is_empty() {
         return Err(
-            "usage: third-party [--target T] [--out FILE] [--root DIR] [--metadata FILE|-]".into(),
+            "usage: third-party [--package NAME] [--target T] [--out FILE] [--root DIR] [--metadata FILE|-]".into(),
         );
+    }
+    let package = p.opt("package").unwrap_or(DEFAULT_ROOT_PACKAGE);
+    if package.is_empty() {
+        return Err("--package must not be empty".into());
     }
     let root = PathBuf::from(p.opt("root").unwrap_or("."));
     let target = p.opt("target").unwrap_or("aarch64-linux-android");
@@ -273,7 +291,7 @@ pub fn run(args: &[String], stdin: &mut dyn Read) -> Result<(), String> {
         None => cargo_metadata(&root, target)?,
     };
     let meta = json::parse(&text)?;
-    let packages = shipped_packages(&meta)?;
+    let packages = shipped_packages_for(&meta, package)?;
     let notices =
         render(&packages, &root.join("tools/third_party_licenses")).map_err(|problems| {
             let mut msg = String::from("cannot produce complete notices:");
@@ -401,5 +419,67 @@ mod tests {
         let mut input = std::io::Cursor::new(metadata(&t.0).into_bytes());
         run(&args, &mut input).unwrap();
         assert!(fs::read_to_string(&out).unwrap().contains("alpha_core 2.0.0"));
+    }
+
+    fn metadata_with_ffi(dir: &Path) -> String {
+        let d = dir.to_string_lossy().replace('\\', "/");
+        format!(
+            r#"{{"packages":[
+ {{"id":"jni 1","name":"arca-jni","version":"0.1.0","source":null,"manifest_path":"{d}/jni/Cargo.toml"}},
+ {{"id":"ffi 1","name":"arca-ffi","version":"0.1.0","source":null,"manifest_path":"{d}/ffi/Cargo.toml"}},
+ {{"id":"own 1","name":"arca-own","version":"0.1.0","source":null,"manifest_path":"{d}/own/Cargo.toml"}},
+ {{"id":"b 1","name":"beta","version":"1.0.0","source":"registry+x","license":"MIT","manifest_path":"{d}/beta/Cargo.toml"}},
+ {{"id":"g 1","name":"gamma","version":"1.0.0","source":"registry+x","license":"MIT","manifest_path":"{d}/gamma/Cargo.toml"}},
+ {{"id":"a 1","name":"alpha_core","version":"2.0.0","source":"registry+x","license":"Apache-2.0","manifest_path":"{d}/alpha/Cargo.toml"}}],
+"resolve":{{"nodes":[
+ {{"id":"jni 1","deps":[{{"pkg":"own 1","dep_kinds":[{{"kind":null}}]}},{{"pkg":"b 1","dep_kinds":[{{"kind":null}}]}}]}},
+ {{"id":"ffi 1","deps":[{{"pkg":"own 1","dep_kinds":[{{"kind":null}}]}},{{"pkg":"g 1","dep_kinds":[{{"kind":null}}]}}]}},
+ {{"id":"own 1","deps":[{{"pkg":"a 1","dep_kinds":[{{"kind":null}}]}}]}},
+ {{"id":"b 1","deps":[]}},{{"id":"g 1","deps":[]}},{{"id":"a 1","deps":[]}}]}}}}"#
+        )
+    }
+
+    #[test]
+    fn package_flag_filters_to_arca_ffi_graph() {
+        let t = fixture();
+        t.write("gamma/LICENSE-MIT", "Gamma MIT text\n");
+        t.write("tools/third_party_licenses/alpha.txt", "fallback");
+        let md = metadata_with_ffi(&t.0);
+        let meta = json::parse(&md).unwrap();
+        let ffi_names: Vec<String> =
+            shipped_packages_for(&meta, "arca-ffi").unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(ffi_names, ["alpha_core", "gamma"]);
+
+        let out = t.0.join("out/FFI_NOTICES.txt");
+        let args = [
+            "--package",
+            "arca-ffi",
+            "--metadata",
+            "-",
+            "--root",
+            &t.0.to_string_lossy(),
+            "--out",
+            &out.to_string_lossy(),
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        let mut input = std::io::Cursor::new(md.into_bytes());
+        run(&args, &mut input).unwrap();
+        let written = fs::read_to_string(&out).unwrap();
+        assert!(written.contains("alpha_core 2.0.0"));
+        assert!(written.contains("gamma 1.0.0"));
+        assert!(!written.contains("beta 1.0.0"));
+    }
+
+    #[test]
+    fn empty_package_name_is_rejected() {
+        let t = fixture();
+        let args = ["--package", "", "--metadata", "-", "--root", &t.0.to_string_lossy()]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let mut input = std::io::Cursor::new(metadata(&t.0).into_bytes());
+        assert!(run(&args, &mut input).is_err());
     }
 }
