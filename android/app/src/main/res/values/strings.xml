@@ -115,8 +115,6 @@
     <string name="preview_blocked_rejected">A rejected file is not displayed.</string>
     <string name="preview_not_available">A preview is not available for this format.</string>
     <string name="action_sanitize">Create a sterile copy</string>
-    <string name="sanitize_blocked_rejected">A rejected file cannot be rebuilt.</string>
-    <string name="sanitize_not_available">A sterile copy is not available for this format.</string>
 
     <!-- Result: tabs and lists -->
     <string name="tab_findings">Findings</string>
@@ -124,7 +122,6 @@
     <string name="tab_links">Links</string>
     <string name="tab_meta">Metadata</string>
     <string name="tab_embedded">Embedded</string>
-    <string name="tab_details">Details</string>
     <string name="nothing_found">Nothing to report here.</string>
     <string name="show_more">Show more (%1$d left)</string>
     <string name="category_other">Other</string>

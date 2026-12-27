@@ -113,8 +113,6 @@
     <string name="preview_blocked_rejected">Отклонённый файл не показывается.</string>
     <string name="preview_not_available">Для этого формата просмотр недоступен.</string>
     <string name="action_sanitize">Создать стерильную копию</string>
-    <string name="sanitize_blocked_rejected">Отклонённый файл нельзя пересобрать.</string>
-    <string name="sanitize_not_available">Для этого формата стерильная копия недоступна.</string>
 
     <!-- Результат: вкладки и списки -->
     <string name="tab_findings">Находки</string>
@@ -122,7 +120,6 @@
     <string name="tab_links">Ссылки</string>
     <string name="tab_meta">Метаданные</string>
     <string name="tab_embedded">Вложения</string>
-    <string name="tab_details">Подробности</string>
     <string name="nothing_found">Здесь сообщать не о чем.</string>
     <string name="show_more">Показать ещё (осталось %1$d)</string>
     <string name="category_other">Прочее</string>

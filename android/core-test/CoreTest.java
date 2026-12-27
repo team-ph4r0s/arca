@@ -675,6 +675,36 @@ public final class CoreTest {
         check(Capabilities.isPicture("Webp") && Capabilities.isPicture("Tiff"), "Webp and Tiff are raster pictures");
         check(!Capabilities.isPicture("Svg") && !Capabilities.isPicture("Eml"), "Svg and Eml are not raster pictures");
         check(Capabilities.canRender("Svg") && !Capabilities.canRender("Eml"), "Svg renders page by page, Eml does not");
+        String[] pictureFormats = {"Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff"};
+        for (String f : pictureFormats) {
+            check(Model.isPictureFormat(f), "Model.isPictureFormat of " + f);
+        }
+        String[] notPictureFormats = {"Svg", "Pdf", "Docx", "Eml"};
+        for (String f : notPictureFormats) {
+            check(!Model.isPictureFormat(f), "Model.isPictureFormat is false for " + f);
+        }
+        String[] preferPagesFormats = {
+            "Pdf",
+            "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm", "Odp", "Ppt",
+            "Vsdx", "Vsdm", "VisioTemplateOrStencil", "Vsd",
+            "Odg",
+            "AccessJet3", "AccessJet4", "AccessAce",
+            "Svg"
+        };
+        for (String f : preferPagesFormats) {
+            check(Capabilities.preferPages(f), "preferPages of " + f);
+        }
+        String[] noPreferPagesFormats = {
+            "Docx", "Docm", "Dotx", "Dotm", "Doc", "Odt", "Rtf",
+            "Xlsx", "Xlsm", "Xltx", "Xltm", "Xlsb", "Xlam", "Ods", "Xls",
+            "PlainText", "Csv", "Tsv", "Markdown", "Html",
+            "Msg", "Eml",
+            "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff",
+            "Unknown", "", null
+        };
+        for (String f : noPreferPagesFormats) {
+            check(!Capabilities.preferPages(f), "no preferPages of " + f);
+        }
         try {
             Capabilities.previewFormats().add("Exe");
             check(false, "the set of previewable formats is mutable");

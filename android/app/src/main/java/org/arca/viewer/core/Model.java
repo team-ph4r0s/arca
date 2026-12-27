@@ -38,7 +38,7 @@ public final class Model {
 
     /** Whether the engine's format name is a picture the app decodes in the sandbox. */
     public static boolean isPictureFormat(String format) {
-        return "Png".equals(format) || "Jpeg".equals(format) || "Gif".equals(format) || "Bmp".equals(format);
+        return "Png".equals(format) || "Jpeg".equals(format) || "Gif".equals(format) || "Bmp".equals(format) || "Webp".equals(format) || "Tiff".equals(format);
     }
 
     // ---- cell kinds -------------------------------------------------------------------------

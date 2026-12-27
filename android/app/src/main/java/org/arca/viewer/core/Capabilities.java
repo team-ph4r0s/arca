@@ -63,6 +63,19 @@ public final class Capabilities {
         "Vsdx", "Vsdm", "VisioTemplateOrStencil", "Vsd",
         "AccessJet3", "AccessJet4", "AccessAce");
 
+    /**
+     * Formats whose primary view is the page or canvas layout rather than the extracted text or
+     * grid view: PDF, presentations, Visio drawings, OpenDocument graphics, Access relationship
+     * diagrams, and SVG.
+     */
+    private static final Set<String> PREFER_PAGES = set(
+        "Pdf",
+        "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm", "Odp", "Ppt",
+        "Vsdx", "Vsdm", "VisioTemplateOrStencil", "Vsd",
+        "Odg",
+        "AccessJet3", "AccessJet4", "AccessAce",
+        "Svg");
+
     private static final Set<String> SANITIZE = set(
         "Docx", "Docm", "Dotx", "Dotm",
         "Xlsx", "Xlsm", "Xltx", "Xltm", "Xlam",
@@ -92,6 +105,15 @@ public final class Capabilities {
     /** Whether the engine can draw {@code format} page by page. */
     public static boolean canRender(String format) {
         return RENDER.contains(format);
+    }
+
+    /**
+     * Whether {@code format} should open in the page/canvas view by default instead of the text
+     * or grid view. Returns {@code false} for text, spreadsheet, message, raster picture, unknown,
+     * and {@code null} formats.
+     */
+    public static boolean preferPages(String format) {
+        return PREFER_PAGES.contains(format);
     }
 
     public static boolean isPresentation(String format) {
