@@ -55,7 +55,7 @@ use arca_attribution::screen::{CardRole, CreatorCard, Lang, PatronageScreen};
 use arca_preview::model::{
     Align, Block, CellKind, Grid, IMAGE_NONE, ImageInfo, Paragraph, Preview, Row, Run, Section,
 };
-use arca_preview::page::{PageModel, Prim};
+use arca_preview::page::{GradientKind, MAX_DASH_LEN, MAX_GRADIENT_STOPS, PageModel, Prim};
 use arca_xray::sanitize::SanitizedDocument;
 use arca_xray::{Category, Severity, XRayReport};
 
@@ -293,7 +293,11 @@ pub fn report_json_within(report: &XRayReport, max_bytes: usize) -> Option<Vec<u
 ///   `2 x1 y1 x2 y2 x y` curve, `3` close;
 /// * `["T", x, y, size, angle, width, style, color, "text"]`;
 /// * `["I", a, b, c, d, e, f, "label", "id"]` — the id is a decimal string;
-/// * `["S"]` save, `["R"]` restore, `["C", x, y, w, h]` clip.
+/// * `["S"]` save, `["R"]` restore, `["C", x, y, w, h]` clip,
+///   `["K", evenOdd, [ops]]` clip path;
+/// * `["X", fill, stroke, width, evenOdd, [ops], [dash], dashOffset, cap, join, miterLimit]`
+///   (optional element 11: gradient `{"t":"l"|"r","c":[x0,y0,x1,y1,r0,r1],"s":[[offset,color],...]}`)
+///   — extended path.
 ///
 /// Bounded by [`MAX_PAGE_JSON_BYTES`]: if the full page would exceed the limit, returns a valid
 /// truncated page envelope with `"truncated":true` and `"p":[]`.
@@ -340,6 +344,17 @@ pub fn page_json_within(page: &PageModel, max_bytes: usize) -> Option<Vec<u8>> {
     w.finish_within()
 }
 
+fn write_f32_array(w: &mut JsonWriter, values: &[f32]) {
+    w.begin_array();
+    for v in values {
+        if w.is_over() {
+            break;
+        }
+        w.f32(*v);
+    }
+    w.end_array();
+}
+
 fn write_page_prim(w: &mut JsonWriter, p: &Prim) {
     w.begin_array();
     match p {
@@ -349,14 +364,64 @@ fn write_page_prim(w: &mut JsonWriter, p: &Prim) {
             w.u64(u64::from(*stroke));
             w.f32(*width);
             w.u64(u64::from(*even_odd));
+            write_f32_array(w, ops);
+        }
+        Prim::PathEx {
+            ops,
+            fill,
+            stroke,
+            width,
+            even_odd,
+            dash,
+            dash_offset,
+            cap,
+            join,
+            miter_limit,
+            gradient,
+        } => {
+            w.string("X");
+            w.u64(u64::from(*fill));
+            w.u64(u64::from(*stroke));
+            w.f32(*width);
+            w.u64(u64::from(*even_odd));
+            write_f32_array(w, ops);
             w.begin_array();
-            for v in ops {
+            for v in dash.iter().take(MAX_DASH_LEN) {
                 if w.is_over() {
                     break;
                 }
                 w.f32(*v);
             }
             w.end_array();
+            w.f32(*dash_offset);
+            w.u64(u64::from(*cap));
+            w.u64(u64::from(*join));
+            w.f32(*miter_limit);
+            if let Some(g) = gradient {
+                w.begin_object();
+                w.field_str(
+                    "t",
+                    match g.kind {
+                        GradientKind::Linear => "l",
+                        GradientKind::Radial => "r",
+                    },
+                );
+                w.key("c");
+                write_f32_array(w, &g.coords);
+                w.key("s");
+                w.begin_array();
+                for stop in g.stops.iter().take(MAX_GRADIENT_STOPS) {
+                    if w.is_over() {
+                        break;
+                    }
+                    w.begin_array();
+                    w.f32(stop.offset);
+                    w.u64(u64::from(stop.color));
+                    w.end_array();
+                }
+                w.end_array();
+                w.end_object();
+            }
         }
         Prim::Text { x, y, size, angle, width, style, color, text } => {
             w.string("T");
@@ -386,6 +451,11 @@ fn write_page_prim(w: &mut JsonWriter, p: &Prim) {
             for v in [x, y, cw, h] {
                 w.f32(*v);
             }
+        }
+        Prim::ClipPath { ops, even_odd } => {
+            w.string("K");
+            w.u64(u64::from(*even_odd));
+            write_f32_array(w, ops);
         }
     }
     w.end_array();
@@ -1096,4 +1166,86 @@ pub fn image_json(img: &arca_image::Image) -> Vec<u8> {
     }
     w.end_object();
     w.finish()
+}
+
+#[cfg(test)]
+mod page_ex_tests {
+    use arca_preview::page::{Gradient, GradientStop, cap, join, op};
+
+    use super::*;
+    use crate::json::check::parse;
+
+    #[test]
+    fn clip_path_and_path_ex_serialize_as_tagged_arrays() {
+        let page = PageModel {
+            width: 100.0,
+            height: 200.0,
+            index: 0,
+            pages: 1,
+            prims: vec![
+                Prim::ClipPath {
+                    ops: vec![op::MOVE, 0.0, 0.0, op::LINE, 10.0, 20.0],
+                    even_odd: true,
+                },
+                Prim::PathEx {
+                    ops: vec![op::MOVE, 1.0, 2.0, op::CLOSE],
+                    fill: 0,
+                    stroke: 0xFF11_2233,
+                    width: 2.5,
+                    even_odd: false,
+                    dash: vec![4.0, 2.0],
+                    dash_offset: 1.0,
+                    cap: cap::ROUND,
+                    join: join::BEVEL,
+                    miter_limit: 4.0,
+                    gradient: None,
+                },
+                Prim::PathEx {
+                    ops: vec![op::MOVE, 0.0, 0.0],
+                    fill: 0,
+                    stroke: 0,
+                    width: f32::NAN,
+                    even_odd: true,
+                    dash: Vec::new(),
+                    dash_offset: f32::INFINITY,
+                    cap: cap::SQUARE,
+                    join: join::MITER,
+                    miter_limit: 10.0,
+                    gradient: Some(Gradient {
+                        kind: GradientKind::Radial,
+                        coords: [1.0, 2.0, 3.0, 4.0, 0.5, 5.0],
+                        stops: vec![
+                            GradientStop { offset: 0.0, color: 0xFFFF_0000 },
+                            GradientStop { offset: 1.0, color: 0xFF00_00FF },
+                        ],
+                    }),
+                },
+            ],
+            truncated: false,
+            approximate: false,
+        };
+        let bytes = page_json(&page);
+        let parsed = parse(&bytes);
+        assert!(parsed.is_ok());
+        let Ok(root) = parsed else { return };
+        let Some(p) = root.get("p") else {
+            return;
+        };
+        assert_eq!(p.len(), 3);
+        assert_eq!(p.at(0).and_then(|v| v.at(0)).and_then(|v| v.str()), Some("K"));
+        assert_eq!(p.at(0).and_then(|v| v.at(1)).and_then(|v| v.num()), Some(1.0));
+        assert_eq!(p.at(1).and_then(|v| v.at(0)).and_then(|v| v.str()), Some("X"));
+        assert_eq!(p.at(1).map(|v| v.len()), Some(11));
+        assert_eq!(p.at(2).and_then(|v| v.at(0)).and_then(|v| v.str()), Some("X"));
+        assert_eq!(p.at(2).map(|v| v.len()), Some(12));
+        let grad = p.at(2).and_then(|v| v.at(11));
+        assert_eq!(grad.and_then(|g| g.get("t")).and_then(|v| v.str()), Some("r"));
+        assert_eq!(grad.and_then(|g| g.get("c")).map(|v| v.len()), Some(6));
+        assert_eq!(grad.and_then(|g| g.get("s")).map(|v| v.len()), Some(2));
+        // Non-finite values are clamped to 0 by JsonWriter::f32.
+        assert_eq!(p.at(2).and_then(|v| v.at(3)).and_then(|v| v.num()), Some(0.0));
+        assert_eq!(p.at(2).and_then(|v| v.at(7)).and_then(|v| v.num()), Some(0.0));
+        // Tiny budget triggers truncation envelope.
+        assert!(page_json_within(&page, 32).is_none());
+    }
 }

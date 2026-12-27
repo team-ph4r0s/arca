@@ -652,11 +652,22 @@ impl<'a> PdfFile<'a> {
                 let p = p.clone();
                 let num =
                     |f: &mut Self, k: &str, default: i64| f.get(&p, k).as_int().unwrap_or(default);
+                let flag = |f: &mut Self, k: &str, default: bool| match f.get(&p, k) {
+                    Obj::Bool(b) => b,
+                    _ => default,
+                };
+                let default_cols = spec.columns;
                 spec.predictor = num(self, "Predictor", 1);
                 spec.colors = num(self, "Colors", 1);
                 spec.bpc = num(self, "BitsPerComponent", 8);
-                spec.columns = num(self, "Columns", 1);
+                spec.columns = num(self, "Columns", default_cols);
                 spec.early_change = num(self, "EarlyChange", 1);
+                spec.k = num(self, "K", 0);
+                spec.end_of_line = flag(self, "EndOfLine", false);
+                spec.encoded_byte_align = flag(self, "EncodedByteAlign", false);
+                spec.rows = num(self, "Rows", 0);
+                spec.end_of_block = flag(self, "EndOfBlock", true);
+                spec.black_is_1 = flag(self, "BlackIs1", false);
             }
             out.push(spec);
         }

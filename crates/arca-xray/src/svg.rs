@@ -937,7 +937,7 @@ mod tests {
   <rect x="10" y="10" width="80" height="80" style="fill: #0B6B63; background: url(https://evil.example/p.png)" onclick="x()"/>
   <image xlink:href="https://evil.example/t.png" width="5" height="5"/>
   <image href="data:image/png;base64,iVBORw0KGgo=" width="5" height="5"/>
-  <image href="data:image/svg+xml,<svg onload=alert(1)/>" width="5" height="5"/>
+  <image href="data:image/svg+xml,&lt;svg onload=alert(1)/&gt;" width="5" height="5"/>
   <use href="#shape"/>
   <animate attributeName="href" to="javascript:alert(9)"/>
 </svg>"##;

@@ -28,6 +28,18 @@ fn all_floats_finite(page: &PageModel) -> bool {
             Prim::Image { m, .. } => m.iter().all(|v| v.is_finite()),
             Prim::Save | Prim::Restore => true,
             Prim::Clip { x, y, w, h } => [x, y, w, h].iter().all(|v| v.is_finite()),
+            Prim::ClipPath { ops, .. } => ops.iter().all(|v| v.is_finite()),
+            Prim::PathEx { ops, width, dash, dash_offset, miter_limit, gradient, .. } => {
+                width.is_finite()
+                    && dash_offset.is_finite()
+                    && miter_limit.is_finite()
+                    && ops.iter().all(|v| v.is_finite())
+                    && dash.iter().all(|v| v.is_finite())
+                    && gradient.as_ref().is_none_or(|g| {
+                        g.coords.iter().all(|v| v.is_finite())
+                            && g.stops.iter().all(|s| s.offset.is_finite())
+                    })
+            }
         };
         if !ok {
             return false;

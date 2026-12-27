@@ -1,6 +1,6 @@
-//! Stream filters (ISO 32000-1 §7.4): Flate, LZW, ASCII85, ASCIIHex, RunLength and the
-//! PNG/TIFF predictors. Image codecs (DCT, JPX, CCITT, JBIG2) are *not* decoded: pixels
-//! are never needed and every image decoder is a proven attack surface.
+//! Stream filters (ISO 32000-1 §7.4): Flate, LZW, ASCII85, ASCIIHex, RunLength, CCITTFax
+//! (Group 3 1D/2D and Group 4), and the PNG/TIFF predictors. Other image codecs (DCT, JPX,
+//! JBIG2) and encryption (`Crypt`) are *not* decoded.
 
 use arca_container::InflateBudget;
 use arca_container::inflate::{Stop, inflate_auto};
@@ -15,6 +15,13 @@ pub(super) struct FilterSpec {
     pub(super) bpc: i64,
     pub(super) columns: i64,
     pub(super) early_change: i64,
+    // CCITTFaxDecode parameters (ISO 32000-1 Table 11).
+    pub(super) k: i64,
+    pub(super) end_of_line: bool,
+    pub(super) encoded_byte_align: bool,
+    pub(super) rows: i64,
+    pub(super) end_of_block: bool,
+    pub(super) black_is_1: bool,
 }
 
 impl FilterSpec {
@@ -34,8 +41,14 @@ impl FilterSpec {
             predictor: 1,
             colors: 1,
             bpc: 8,
-            columns: 1,
+            columns: if canonical == "CCITTFaxDecode" { 1728 } else { 1 },
             early_change: 1,
+            k: 0,
+            end_of_line: false,
+            encoded_byte_align: false,
+            rows: 0,
+            end_of_block: true,
+            black_is_1: false,
         }
     }
 }
@@ -119,6 +132,27 @@ fn decode_one(
         "RunLengthDecode" => {
             let (d, cap) = run_length(input, limit);
             (d, false, cap, input.len())
+        }
+        "CCITTFaxDecode" => {
+            let columns = if spec.columns > 0 {
+                usize::try_from(spec.columns).unwrap_or(usize::MAX)
+            } else {
+                1728
+            };
+            let rows =
+                if spec.rows > 0 { usize::try_from(spec.rows).unwrap_or(usize::MAX) } else { 0 };
+            let params = super::ccitt::CcittParams {
+                k: spec.k,
+                end_of_line: spec.end_of_line,
+                encoded_byte_align: spec.encoded_byte_align,
+                columns,
+                rows,
+                end_of_block: spec.end_of_block,
+                black_is_1: spec.black_is_1,
+                damaged_rows_before_error: 0,
+            };
+            let (d, dmg, cap) = super::ccitt::decode(input, params, limit);
+            (d, dmg, cap, input.len())
         }
         other => return Err(FilterError::Unsupported(other.to_owned())),
     };

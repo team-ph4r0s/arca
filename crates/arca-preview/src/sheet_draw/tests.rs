@@ -195,6 +195,10 @@ fn check_page(p: &PageModel) {
                 assert!([x, y, size, width].iter().all(|v| v.is_finite()));
             }
             Prim::Clip { x, y, w, h } => assert!([x, y, w, h].iter().all(|v| v.is_finite())),
+            Prim::ClipPath { ops, .. } => assert!(ops.iter().all(|v| v.is_finite())),
+            Prim::PathEx { ops, width, .. } => {
+                assert!(ops.iter().all(|v| v.is_finite()) && width.is_finite());
+            }
             Prim::Save => depth += 1,
             Prim::Restore => depth -= 1,
             Prim::Image { .. } => {}

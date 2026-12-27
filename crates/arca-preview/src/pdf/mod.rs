@@ -8,6 +8,7 @@
 //! preview says so.
 
 mod agl;
+mod ccitt;
 mod clean;
 mod cmap;
 mod content;
@@ -162,18 +163,19 @@ pub(crate) fn render(
     let mut shared = Shared::new(ocg_off_set(&mut pdf, &catalog), MAX_OPERATORS);
     let out = run_page(&mut pdf, &mut shared, &input);
     let (view, width, height) = draw::view_of(input.visible, rotate);
-    let mut model = out
-        .drawn
-        .ok_or_else(|| PreviewError::Malformed("the page could not be drawn".into()))?
-        .finish(
-            view,
-            width,
-            height,
-            u32::try_from(index).unwrap_or(u32::MAX),
-            u32::try_from(pages.len()).unwrap_or(u32::MAX),
-        );
-    model.truncated |= out.truncated;
-    model.approximate |= out.damaged || out.unmapped > 0 || out.mismatched > 0;
+    let mut rec =
+        out.drawn.ok_or_else(|| PreviewError::Malformed("the page could not be drawn".into()))?;
+    let (annot_cut, annot_damaged) =
+        content::draw_annots(&mut pdf, &mut shared, page, input.visible, &mut rec);
+    let mut model = rec.finish(
+        view,
+        width,
+        height,
+        u32::try_from(index).unwrap_or(u32::MAX),
+        u32::try_from(pages.len()).unwrap_or(u32::MAX),
+    );
+    model.truncated |= out.truncated || annot_cut;
+    model.approximate |= out.damaged || annot_damaged || out.unmapped > 0 || out.mismatched > 0;
     // The page model bypasses the sink, so the text it carries is cleaned here: the reader draws
     // it with a system font, and a bidi override or a tag character in it would work there as in
     // any other text. What is removed makes the page approximate.
@@ -1042,5 +1044,199 @@ mod tests {
             "Q Q Q 1e400 0 0 1e400 0 0 cm 0 0 1e300 1e300 re f nan inf m l c",
         ));
         let _ = m.prims.len();
+    }
+
+    fn all_prims_finite(m: &PageModel) -> bool {
+        if !m.width.is_finite() || !m.height.is_finite() {
+            return false;
+        }
+        m.prims.iter().all(|p| match p {
+            Prim::Path { ops, width, .. } => width.is_finite() && ops.iter().all(|v| v.is_finite()),
+            Prim::Text { x, y, size, angle, width, .. } => {
+                [x, y, size, angle, width].iter().all(|v| v.is_finite())
+            }
+            Prim::Image { m, .. } => m.iter().all(|v| v.is_finite()),
+            Prim::Save | Prim::Restore => true,
+            Prim::Clip { x, y, w, h } => [x, y, w, h].iter().all(|v| v.is_finite()),
+            Prim::ClipPath { ops, .. } => ops.iter().all(|v| v.is_finite()),
+            Prim::PathEx { ops, width, dash, dash_offset, miter_limit, gradient, .. } => {
+                width.is_finite()
+                    && dash_offset.is_finite()
+                    && miter_limit.is_finite()
+                    && ops.iter().all(|v| v.is_finite())
+                    && dash.iter().all(|v| v.is_finite())
+                    && gradient.as_ref().is_none_or(|g| {
+                        g.coords.iter().all(|v| v.is_finite())
+                            && g.stops.iter().all(|s| s.offset.is_finite())
+                    })
+            }
+        })
+    }
+
+    #[test]
+    fn wave7_multipage_pdf_annots_inline_gs_and_shading() {
+        use crate::page::{GradientKind, cap, join};
+
+        let mut b = PdfBuilder::with_page_kids(&[3, 10, 20]);
+        b.add_dict(
+            5,
+            "/Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding",
+        );
+
+        // Page 1: graphics state (dash, cap, join, miter limit, ExtGState alpha),
+        // non-rectangular polygon clip, and axial shading (ShadingType 2 + FunctionType 2).
+        b.add_dict(
+            3,
+            "/Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /Resources << /ExtGState << /GS1 6 0 R >> /Shading << /Sh1 7 0 R >> >>",
+        );
+        b.add_stream(
+            4,
+            "",
+            b"q 1 J 2 j 6 M [4 2] 1 d /GS1 gs \
+              100 100 m 200 150 l 180 250 l 80 220 l h W n \
+              0 0.5 0 RG 2 w 90 120 m 190 220 l S \
+              /Sh1 sh Q",
+        );
+        b.add_dict(6, "/Type /ExtGState /CA 0.5 /ca 0.75");
+        b.add_dict(
+            7,
+            "/ShadingType 2 /ColorSpace /DeviceRGB /Coords [80 100 200 250] \
+             /Function 8 0 R /Extend [true true]",
+        );
+        b.add_dict(8, "/FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1");
+
+        // Page 2: inline grayscale 4×2 image, stamp /AP /N annotation, and /Highlight annotation.
+        b.add_dict(
+            10,
+            "/Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 11 0 R \
+             /Resources << /Font << /F1 5 0 R >> >> /Annots [12 0 R 13 0 R]",
+        );
+        let mut p2_stream = b"q 40 0 0 20 50 600 cm BI /W 4 /H 2 /CS /G /BPC 8 ID ".to_vec();
+        p2_stream.extend_from_slice(&[0x00, 0x40, 0x80, 0xFF, 0x20, 0x60, 0xA0, 0xE0]);
+        p2_stream.extend_from_slice(b" EI Q");
+        b.add_stream(11, "", &p2_stream);
+        b.add_dict(12, "/Type /Annot /Subtype /Stamp /Rect [100 500 220 540] /AP << /N 14 0 R >>");
+        b.add_dict(
+            13,
+            "/Type /Annot /Subtype /Highlight /Rect [72 680 200 700] /C [1 1 0] \
+             /QuadPoints [72 700 200 700 72 680 200 680]",
+        );
+        b.add_stream(
+            14,
+            "/Type /XObject /Subtype /Form /BBox [0 0 120 40] \
+             /Resources << /Font << /F1 5 0 R >> >>",
+            b"0.9 0.9 0.2 rg 0 0 120 40 re f 0 g BT /F1 10 Tf 8 15 Td (APPROVED) Tj ET",
+        );
+
+        // Page 3: Type3 font with FontMatrix, Widths, Encoding Differences, and ToUnicode
+        // CMap with UTF-16BE surrogate-pair bfrange.
+        b.add_dict(
+            20,
+            "/Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 21 0 R \
+             /Resources << /Font << /F3 22 0 R >> >>",
+        );
+        b.add_stream(21, "", b"BT /F3 18 Tf 72 700 Td <010203> Tj ET");
+        b.add_dict(
+            22,
+            "/Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+             /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 1 /LastChar 3 \
+             /Widths [600 700 700] \
+             /Encoding << /Type /Encoding /Differences [1 /a 2 /boldA 3 /boldB] >> \
+             /CharProcs << /a 23 0 R /boldA 24 0 R /boldB 24 0 R >> \
+             /ToUnicode 25 0 R",
+        );
+        b.add_stream(23, "", b"600 0 d0 0 0 500 700 re f");
+        b.add_stream(24, "", b"700 0 d0 50 50 600 600 re f");
+        b.add_stream(
+            25,
+            "",
+            b"/CIDInit /ProcSet findresource begin\n\
+              12 dict begin\n\
+              begincmap\n\
+              /CMapName /TestType3 def\n\
+              1 begincodespacerange\n<01> <03>\nendcodespacerange\n\
+              1 beginbfchar\n<01> <0041>\nendbfchar\n\
+              1 beginbfrange\n<02> <03> <D835DC00>\nendbfrange\n\
+              endcmap\n\
+              CMapName currentdict /CMap defineresource pop\n\
+              end\nend\n",
+        );
+
+        let pdf = b.build();
+        let policy = PreviewPolicy::default();
+
+        // Page 1 assertions.
+        let p1 = crate::render_page(&pdf, 0, &policy).expect("render page 1");
+        assert_eq!((p1.index, p1.pages), (0, 3));
+        assert!(all_prims_finite(&p1), "page 1 has non-finite prims: {:?}", p1.prims);
+        assert!(
+            p1.prims.iter().any(|p| matches!(p, Prim::ClipPath { ops, .. } if ops.len() >= 10)),
+            "expected non-rectangular ClipPath on page 1: {:?}",
+            p1.prims
+        );
+        let has_styled_stroke = p1.prims.iter().any(|p| match p {
+            Prim::PathEx { stroke, dash, dash_offset, cap: c, join: j, miter_limit, .. } => {
+                *stroke != 0
+                    && (*stroke >> 24) < 0xFF
+                    && dash.as_slice() == [4.0, 2.0]
+                    && (*dash_offset - 1.0).abs() < 1e-4
+                    && *c == cap::ROUND
+                    && *j == join::BEVEL
+                    && (*miter_limit - 6.0).abs() < 1e-4
+            }
+            _ => false,
+        });
+        assert!(has_styled_stroke, "expected styled dashed PathEx on page 1: {:?}", p1.prims);
+        let has_linear_grad = p1.prims.iter().any(|p| {
+            matches!(
+                p,
+                Prim::PathEx { gradient: Some(g), .. }
+                    if g.kind == GradientKind::Linear && g.stops.len() >= 2
+            )
+        });
+        assert!(has_linear_grad, "expected linear gradient PathEx on page 1: {:?}", p1.prims);
+
+        // Page 2 assertions.
+        let p2 = crate::render_page(&pdf, 1, &policy).expect("render page 2");
+        assert_eq!((p2.index, p2.pages), (1, 3));
+        assert!(all_prims_finite(&p2), "page 2 has non-finite prims: {:?}", p2.prims);
+        let has_inline_img = p2.prims.iter().any(|p| match p {
+            Prim::Image { label, .. } => label.contains("4×2") && label.contains("inline"),
+            _ => false,
+        });
+        assert!(has_inline_img, "expected 4×2 inline image on page 2: {:?}", p2.prims);
+        let has_stamp_text = p2.prims.iter().any(|p| match p {
+            Prim::Text { text, .. } => text.contains("APPROVED"),
+            _ => false,
+        });
+        assert!(has_stamp_text, "expected stamp /AP /N text on page 2: {:?}", p2.prims);
+        let has_highlight = p2.prims.iter().any(|p| match p {
+            Prim::Path { fill, .. } | Prim::PathEx { fill, .. } => {
+                (*fill >> 24) > 0 && (*fill & 0x00FF_FFFF) == 0x00FF_FF00
+            }
+            _ => false,
+        });
+        assert!(has_highlight, "expected yellow /Highlight quad on page 2: {:?}", p2.prims);
+
+        // Page 3 assertions.
+        let p3 = crate::render_page(&pdf, 2, &policy).expect("render page 3");
+        assert_eq!((p3.index, p3.pages), (2, 3));
+        assert!(all_prims_finite(&p3), "page 3 has non-finite prims: {:?}", p3.prims);
+        let mut p3_text = String::new();
+        let mut p3_width = 0.0f32;
+        for p in &p3.prims {
+            if let Prim::Text { text, width, .. } = p {
+                p3_text.push_str(text);
+                p3_width += *width;
+            }
+        }
+        assert!(p3_text.contains('A'), "expected 'A' from Type3 bfchar, got {p3_text:?}");
+        assert!(
+            p3_text.contains('\u{1D400}') && p3_text.contains('\u{1D401}'),
+            "expected surrogate-pair bfrange U+1D400..=U+1D401, got {p3_text:?}"
+        );
+        assert!(!p3_text.contains('\u{FFFD}'), "unexpected replacement char in {p3_text:?}");
+        assert!(p3_width > 10.0 && p3_width < 100.0, "unexpected Type3 run width: {p3_width}");
     }
 }
