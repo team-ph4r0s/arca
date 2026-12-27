@@ -290,8 +290,9 @@ impl Visitor for SmilVisitor {
                     );
                 }
             }
-            let is_uri_attr = matches!(lk.as_str(), "src" | "href" | "action" | "formaction" | "longdesc")
-                || (prefix == Some("xml") && lk == "base");
+            let is_uri_attr =
+                matches!(lk.as_str(), "src" | "href" | "action" | "formaction" | "longdesc")
+                    || (prefix == Some("xml") && lk == "base");
             if is_uri_attr {
                 self.inspect_uri(ctx, &lk, &v, kind, auto_load);
             } else if is_anim && matches!(lk.as_str(), "to" | "from" | "values") {

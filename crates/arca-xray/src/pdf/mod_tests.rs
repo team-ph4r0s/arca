@@ -49,12 +49,7 @@ fn zlib_stored(bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn hex_escaped_keys_and_submit_form_urls_are_extracted() {
     assert_eq!(
-        values_after(
-            b"<< /U#52I (https://evil.example/u) /J#53 (app.alert(1)) >>",
-            "URI",
-            10,
-            256
-        ),
+        values_after(b"<< /U#52I (https://evil.example/u) /J#53 (app.alert(1)) >>", "URI", 10, 256),
         vec!["https://evil.example/u".to_owned()]
     );
     assert_eq!(

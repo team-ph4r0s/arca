@@ -101,16 +101,14 @@ pub(crate) fn clsid_info(clsid: &str) -> Option<(&'static str, ThreatKind, Sever
 
 /// Extensions that denote executable or script content.
 pub(crate) fn is_dangerous_extension(ext: &str) -> bool {
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "exe" | "dll" | "scr" | "pif" | "com" | "cpl" | "msi" | "msp" | "bat" | "cmd"
-            | "ps1" | "psm1" | "vbs" | "vbe" | "js" | "jse" | "wsf" | "wsh" | "hta" | "jar"
-            | "lnk" | "inf" | "reg" | "sct" | "chm" | "iso" | "img" | "vhd" | "vhdx"
-            | "appx" | "msix" | "application" | "gadget" | "url" | "settingcontent-ms"
-            | "library-ms" | "xll" | "wll" | "scf" | "cab" | "msc" | "py" | "sh" | "app"
-            | "command" | "desktop" | "apk" | "ipa" | "aab" | "dex" | "so" | "bash"
-            | "elf" | "dmg" | "pkg" | "appimage"
-    )
+    const EXTS: &str = concat!(
+        "exe dll scr pif com cpl msi msp bat cmd ps1 psm1 vbs vbe js jse wsf wsh hta jar ",
+        "lnk inf reg sct chm iso img vhd vhdx appx msix application gadget url ",
+        "settingcontent-ms library-ms xll wll scf cab msc py sh app command desktop ",
+        "apk ipa aab dex so bash elf dmg pkg appimage",
+    );
+    let lower = ext.to_ascii_lowercase();
+    EXTS.split(' ').any(|e| e == lower)
 }
 
 /// Scans a compound file.

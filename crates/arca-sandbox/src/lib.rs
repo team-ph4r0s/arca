@@ -27,13 +27,13 @@
 //! the native instruction stream entirely.
 
 #![forbid(unsafe_code)]
+use arca_abi::envelope::{self, PayloadKind};
+use arca_abi::{ABI_VERSION, exports};
+use arca_digest::Digest;
 use core::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use arca_abi::envelope::{self, PayloadKind};
-use arca_abi::{ABI_VERSION, exports};
-use arca_digest::Digest;
 use wasmi::{
     CompilationMode, Config, EnforcedLimits, Engine, ExternType, Instance, Linker, Memory, Module,
     Store, TrapCode, TypedFunc, TypedResumableCall, ValType, WasmResults,

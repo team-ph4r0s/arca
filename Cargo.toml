@@ -49,8 +49,8 @@ arca-image = { path = "crates/arca-image" }
 arca-ffi = { path = "crates/arca-ffi" }
 
 # Wasm interpreter (no JIT: iOS forbids W^X pages for third-party apps).
-wasmi = { version = "=2.0.0", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
-wasmi_core = { version = "=2.0.0", default-features = false, features = ["std"] }
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
+wasmi_core = { version = "=2.0.6", default-features = false, features = ["std"] }
 # DEFLATE; the crate is `#![forbid(unsafe_code)]`.
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 # Volatile, non-elidable wiping of document buffers.

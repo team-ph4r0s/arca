@@ -3,7 +3,7 @@
 
 //! `lint-copy`: anti-slop checks for UI copy and documentation.
 //!
-//! Rules checked across `android/app/src/main/res/values*/strings*.xml`, `ios/**/*.strings`,
+//! Rules checked across `android/app/src/main/res/values*/strings*.xml`, `app/**/*.strings`,
 //! `README.md`, `README.en.md`, and `docs/**/*.md`:
 //!
 //! * `emoji`: rejects `U+1F300..=U+1FAFF` and `U+2600..=U+27BF` except `✓`, `✔`, `✗`, `✘`;
@@ -434,7 +434,7 @@ pub fn scan_repo(root: &Path) -> Result<(usize, Vec<Finding>), String> {
             }
         }
     }
-    let ios_dir = root.join("ios");
+    let ios_dir = root.join("app");
     if ios_dir.is_dir() {
         for path in walk_files(&ios_dir)? {
             if path.extension().and_then(|e| e.to_str()) == Some("strings") {
@@ -562,7 +562,7 @@ mod tests {
         t.write("android/app/src/main/res/values/strings.xml", xml);
         let ios = "/* c */ \"support_msg_02\" = \"Tip jar\";\n\
                    \"home\" = \"https://example.com\";\n";
-        t.write("ios/App/Localizable.strings", ios);
+        t.write("app/Sources/ArcaKit/Resources/en.lproj/Localizable.strings", ios);
         let (_, findings) = scan_repo(&t.0)?;
         assert_eq!(findings.len(), 2);
         assert!(findings.iter().all(|f| f.rule == "support-msg-key" && f.strict_only));

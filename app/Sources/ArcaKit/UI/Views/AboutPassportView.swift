@@ -320,7 +320,7 @@ public struct AboutPassportView: View {
                 ArcaGlyph(glyph, size: 15, color: fg)
                 Text(title).font(.subheadline.weight(.medium)).foregroundColor(fg)
             }
-            .frame(maxWidth: expand ? .infinity : nil, minWidth: Self.minTouchTarget, minHeight: Self.minTouchTarget)
+            .frame(minWidth: Self.minTouchTarget, maxWidth: expand ? .infinity : nil, minHeight: Self.minTouchTarget)
             .padding(.horizontal, 12)
             .background(roundedSurface(fill: fill, radius: 10))
             .contentShape(Rectangle())

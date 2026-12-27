@@ -28,7 +28,9 @@ work="$(mktemp -d)"
 target_base=""
 cleanup() {
     rm -rf "$work"
-    [ -n "$target_base" ] && rm -rf "$target_base"
+    if [ -n "$target_base" ]; then
+        rm -rf "$target_base"
+    fi
 }
 trap cleanup EXIT
 

@@ -13,9 +13,7 @@ fn base64_roundtrip() {
 #[test]
 fn fields_follow_rfc_4180() {
     let mut got = Vec::new();
-    for_each_field("a,\"b,c\",\"d\"\"e\"\n=x;y\n", Sep::Commas, |l, f| {
-        got.push((l, f.to_owned()))
-    });
+    for_each_field("a,\"b,c\",\"d\"\"e\"\n=x;y\n", Sep::Commas, |l, f| got.push((l, f.to_owned())));
     assert_eq!(got[1].1, "b,c");
     assert_eq!(got[2].1, "d\"e");
     assert_eq!(got[3], (2, "=x".to_owned()));

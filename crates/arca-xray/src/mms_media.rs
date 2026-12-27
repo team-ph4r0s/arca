@@ -147,7 +147,11 @@ fn report_tail(ctx: &mut Ctx<'_>, data: &[u8], pos: usize, loc: &str, after: &st
         None
     };
     if let Some(kind) = what {
-        ctx.report.add(ThreatKind::PolyglotFile, loc, format!("{n} bytes after {after} are {kind}"));
+        ctx.report.add(
+            ThreatKind::PolyglotFile,
+            loc,
+            format!("{n} bytes after {after} are {kind}"),
+        );
     } else {
         crate::report_trailing(ctx, data, n, loc, after);
     }
@@ -228,7 +232,11 @@ fn walk_boxes(
         let payload = data.get(payload_start..box_end).unwrap_or(&[]);
         match kind_s {
             b"\xA9xyz" | b"loci" => {
-                ctx.report.add(ThreatKind::ImageGpsLocation, loc, "GPS metadata in media container");
+                ctx.report.add(
+                    ThreatKind::ImageGpsLocation,
+                    loc,
+                    "GPS metadata in media container",
+                );
                 scan_markers(ctx, payload, loc);
             }
             b"XMP_" | b"Exif" => {
@@ -398,11 +406,10 @@ fn scan_mp3(ctx: &mut Ctx<'_>, data: &[u8], loc: &str) {
     if (a | b | c | d) & 0x80 != 0 {
         return bad(ctx, loc, "invalid ID3v2 synchsafe size");
     }
-    let size = (usize::from(a) << 21)
-        | (usize::from(b) << 14)
-        | (usize::from(c) << 7)
-        | usize::from(d);
-    let tag_end = 10usize.saturating_add(size).saturating_add(if flags & 0x10 != 0 { 10 } else { 0 });
+    let size =
+        (usize::from(a) << 21) | (usize::from(b) << 14) | (usize::from(c) << 7) | usize::from(d);
+    let tag_end =
+        10usize.saturating_add(size).saturating_add(if flags & 0x10 != 0 { 10 } else { 0 });
     if tag_end > data.len() {
         return bad(ctx, loc, "truncated ID3v2 tag");
     }
@@ -474,7 +481,8 @@ fn walk_ebml(
             bad(ctx, loc, "invalid EBML element ID");
             return limit;
         };
-        let Some((size, sz_len, unknown)) = read_vint(data, pos.saturating_add(id_len), true) else {
+        let Some((size, sz_len, unknown)) = read_vint(data, pos.saturating_add(id_len), true)
+        else {
             bad(ctx, loc, "invalid EBML element size");
             return limit;
         };
@@ -528,7 +536,8 @@ mod tests {
     }
 
     fn stored_zip(name: &str, body: &[u8]) -> Vec<u8> {
-        let (nb, bl, mut out) = (name.as_bytes(), u32::try_from(body.len()).unwrap_or(0), Vec::new());
+        let (nb, bl, mut out) =
+            (name.as_bytes(), u32::try_from(body.len()).unwrap_or(0), Vec::new());
         out.extend_from_slice(&[0x50, 0x4B, 0x03, 0x04, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         out.extend_from_slice(&[0, 0, 0, 0]);
         out.extend_from_slice(&bl.to_le_bytes());

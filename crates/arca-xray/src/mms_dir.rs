@@ -3,15 +3,15 @@
 
 //! vCard (RFC 6350 / RFC 2426) and iCalendar (RFC 5545) companion scanners for MMS.
 
-use arca_container::text::display_safe;
-use crate::report::{RefKind, TargetClass, ThreatKind};
-use crate::{Abort, Ctx, has_bidi, ooxml, textfmt, url};
 use super::{
     ACTIVE_DATA_MIMES, MAX_BASE64_DECODED, MAX_EMBEDDED_PAYLOADS, MAX_EXTERNAL_REFS,
     MAX_LINE_BYTES, MAX_TOTAL_UNFOLDED_BYTES, MAX_UNFOLDED_LINES, SAFE_DATA_MIMES,
     compact_ascii_lower, contains_script_scheme, decode_base64_bounded, is_script_scheme,
     scan_decoded_payload, strip_utf8_bom,
 };
+use crate::report::{RefKind, TargetClass, ThreatKind};
+use crate::{Abort, Ctx, has_bidi, ooxml, textfmt, url};
+use arca_container::text::display_safe;
 
 struct DirUriTarget<'a> {
     raw: &'a str,
@@ -104,16 +104,16 @@ fn scan_directory_object(
             || has_bare_flag(&prop.params, "B");
         let is_qp =
             encoding == "QUOTED-PRINTABLE" || has_bare_flag(&prop.params, "QUOTED-PRINTABLE");
-        let is_payload_prop = matches!(
-            prop.name.as_str(),
-            "PHOTO" | "LOGO" | "SOUND" | "KEY" | "ATTACH" | "IMAGE"
-        );
+        let is_payload_prop =
+            matches!(prop.name.as_str(), "PHOTO" | "LOGO" | "SOUND" | "KEY" | "ATTACH" | "IMAGE");
         if is_payload_prop && is_b64 {
             if payloads_scanned >= MAX_EMBEDDED_PAYLOADS {
                 ctx.report.add(
                     ThreatKind::ScanLimitReached,
                     &line_loc,
-                    format!("{label} base64 payload limit reached; remaining payloads not inspected"),
+                    format!(
+                        "{label} base64 payload limit reached; remaining payloads not inspected"
+                    ),
                 );
                 continue;
             }
@@ -434,4 +434,3 @@ const fn hex_nibble(b: u8) -> Option<u8> {
         _ => None,
     }
 }
-

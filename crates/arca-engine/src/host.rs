@@ -1187,11 +1187,9 @@ impl Host {
         w.field_str("arch", std::env::consts::ARCH);
         w.field_str("os", std::env::consts::OS);
         w.field_str("appName", &arca_attribution::app_name());
-        w.field_u64("maxInputBytes", u64::try_from(self.engine.config.max_input_bytes).unwrap_or(0));
-        w.field_u64(
-            "maxMemoryBytes",
-            u64::try_from(self.engine.config.max_memory_bytes).unwrap_or(0),
-        );
+        let cfg = &self.engine.config;
+        w.field_u64("maxInputBytes", u64::try_from(cfg.max_input_bytes).unwrap_or(0));
+        w.field_u64("maxMemoryBytes", u64::try_from(cfg.max_memory_bytes).unwrap_or(0));
         w.end_object();
         w.finish()
     }

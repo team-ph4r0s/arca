@@ -68,7 +68,8 @@ fn smil_benign_cid_is_clean() {
 
 #[test]
 fn smil_remote_url_is_hidden_trackers() {
-    let smil = br#"<smil><body><par><img src="https://tracker.invalid/p.png"/></par></body></smil>"#;
+    let smil =
+        br#"<smil><body><par><img src="https://tracker.invalid/p.png"/></par></body></smil>"#;
     let r = run_scanner(smil, scan_smil);
     assert_eq!(r.verdict, Verdict::HiddenTrackers, "{:#?}", r.findings);
     assert!(r.external_refs.iter().any(|e| e.target.contains("tracker.invalid")));
@@ -115,7 +116,8 @@ fn vcard_base64_executables_are_caught() {
     assert!(r.has(ThreatKind::EmbeddedExecutable));
 
     // Base64 "dex\n035\0" stub.
-    let dex = b"BEGIN:VCARD\r\nVERSION:3.0\r\nPHOTO;ENCODING=BASE64;JPEG:ZGV4CjAzNQA=\r\nEND:VCARD\r\n";
+    let dex =
+        b"BEGIN:VCARD\r\nVERSION:3.0\r\nPHOTO;ENCODING=BASE64;JPEG:ZGV4CjAzNQA=\r\nEND:VCARD\r\n";
     let r2 = run_scanner(dex, scan_vcard);
     assert!(r2.has(ThreatKind::EmbeddedExecutable), "{:#?}", r2.findings);
 }

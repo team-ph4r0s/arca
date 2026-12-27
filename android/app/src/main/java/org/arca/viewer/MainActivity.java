@@ -55,23 +55,30 @@ public final class MainActivity extends Activity implements Session.Listener, En
     /** Predictable root container id outside framework (0x01xxxxxx) and aapt2 (0x7fxxxxxx) ranges. */
     private static final int ROOT_VIEW_ID = 0x00A8CA01;
     private static final String ROOT_TAG = "arca_root";
-    /** Supported document types for {@code ACTION_OPEN_DOCUMENT} (base type stays {@code * / *}). */
+    /** Supported document types for {@code ACTION_OPEN_DOCUMENT} (base type stays {@code * / *}). Both camelCase and lowercase {@code macroenabled.12} are listed because DocumentsUI matches {@code EXTRA_MIME_TYPES} case-sensitively and Android 15 MediaStore emits lowercase. */
     private static final String[] SUPPORTED_MIME_TYPES = {
         "application/msword",
         "application/vnd.ms-word",
         "application/vnd.ms-word.document.macroEnabled.12",
+        "application/vnd.ms-word.document.macroenabled.12",
         "application/vnd.ms-word.template.macroEnabled.12",
+        "application/vnd.ms-word.template.macroenabled.12",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
         "application/vnd.ms-excel",
         "application/vnd.ms-excel.sheet.macroEnabled.12",
+        "application/vnd.ms-excel.sheet.macroenabled.12",
         "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+        "application/vnd.ms-excel.sheet.binary.macroenabled.12",
         "application/vnd.ms-excel.addin.macroEnabled.12",
+        "application/vnd.ms-excel.addin.macroenabled.12",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
         "application/vnd.ms-powerpoint",
         "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+        "application/vnd.ms-powerpoint.presentation.macroenabled.12",
         "application/vnd.ms-powerpoint.slideshow.macroEnabled.12",
+        "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
         "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
         "application/vnd.openxmlformats-officedocument.presentationml.template",

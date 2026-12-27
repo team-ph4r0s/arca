@@ -21,8 +21,7 @@ use crate::util::{parse_args, read_file, read_text, say, walk_files};
 const WAVE6_FORMATS: &[&str] =
     &["Svg", "Eml", "Webp", "Tiff", "Smil", "Vcard", "Icalendar", "MediaContainer"];
 const SCAN_ONLY_FORMATS: &[&str] = &["MediaContainer"];
-const APPLE_PLIST_DOCTYPE: &str =
-    r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#;
+const APPLE_PLIST_DOCTYPE: &str = r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#;
 const MAX_NOTICE_SLUG: usize = 56;
 const ANDROID_MANIFEST: &str = "android/app/src/main/AndroidManifest.xml";
 const ANDROID_LABELS_EN: &str = "android/app/src/main/res/values/strings_labels.xml";
