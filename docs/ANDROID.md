@@ -369,7 +369,7 @@ ANDROID_HOME=… ARCA_NATIVE_DIR=… ARCA_THROWAWAY_KEY=1 bash tools/android/bui
 `arca-devtools third-party` из графа зависимостей сборки; если у зависимости нет текста лицензии,
 он берётся из `tools/third_party_licenses/`, а при его отсутствии сборка останавливается.
 
-Локально собирать можно в WSL/Linux (шаги — в [README](../README.md#сборка) и [RELEASING](RELEASING.md)); локальный пакет
+Локально собирать можно в WSL/Linux (шаги — в [README](../README.md#сборка-и-тестирование) и [RELEASING](RELEASING.md)); локальный пакет
 подписывается одноразовым ключом (`ARCA_THROWAWAY_KEY=1`), релизный ключ на машине разработчика для этого не нужен.
 
 Подпись: релизным ключом — **только для тегов `v*`**: секреты ключа лежат в окружении `release`

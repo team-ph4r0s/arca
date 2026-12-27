@@ -243,7 +243,7 @@ public struct SanitizeSheet: View {
         let cleaned = format.lowercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
         return (!cleaned.isEmpty && cleaned.count <= 12 && cleaned != "encryptedooxml") ? cleaned : "bin"
     }
-    private nonisolated static func safeFilename(for format: String) -> String { "sanitized_copy.\(safeExtension(for: format))" }
+    private nonisolated static func safeFilename(for format: String) -> String { "sanitized_copy.\(safeExtension(from: format))" }
     private nonisolated static func writeTempFile(for doc: SanitizedDocument) -> URL? {
         let fm = FileManager.default
         let tempDir = fm.temporaryDirectory.appendingPathComponent(tempDirPrefix + UUID().uuidString, isDirectory: true)

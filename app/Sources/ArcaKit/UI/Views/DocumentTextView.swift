@@ -213,7 +213,7 @@ struct DocumentTextView: View {
                 }
             } else {
                 Grid(horizontalSpacing: 0, verticalSpacing: 0) {
-                    GridRow {
+                    SwiftUI.GridRow {
                         ForEach(Array(row.cells.enumerated()), id: \.offset) { idx, cell in
                             tableCell(cell, idx: idx, isLastRow: row.isLast, fixedWidth: nil, needle: needle, isCurrentHit: isCurrentHit)
                                 .gridCellColumns(Self.clampedSpan(cell.span))
