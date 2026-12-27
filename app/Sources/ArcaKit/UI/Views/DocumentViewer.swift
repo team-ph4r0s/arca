@@ -15,6 +15,7 @@ public struct DocumentViewer: View {
     public let diagnostics: RunDiagnostics
 
     @EnvironmentObject private var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -111,7 +112,7 @@ public struct DocumentViewer: View {
                 }
                 .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel(text("common.back"))
-            Text(documentTitle).font(.headline).foregroundColor(state.theme.textPrimary).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity)
+            Text(documentTitle).font(.headline).foregroundColor(state.theme.textPrimary).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity).accessibilityAddTraits(.isHeader)
             if !meta.sections.isEmpty {
                 iconButton(.search, label: text("common.search"), active: isSearchVisible) { isSearchVisible.toggle(); if !isSearchVisible { clearSearch() }; ArcaHaptics.selection() }
                 iconButton(.list, label: text("preview.contents")) { refreshOutline(); isContentsPresented = true; ArcaHaptics.selection() }
@@ -142,7 +143,7 @@ public struct DocumentViewer: View {
                     Spacer()
                     ArcaGlyph(expanded ? .chevronUp : .chevronDown, size: 14, color: state.theme.textSecondary).accessibilityHidden(true)
                 }.padding(.horizontal, 16).frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).accessibilityValue(expanded ? (isRussian ? "Развёрнуто" : "Expanded") : (isRussian ? "Свёрнуто" : "Collapsed"))
             if expanded {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(meta.notices) { n in
@@ -249,7 +250,11 @@ public struct DocumentViewer: View {
                 }
                 .onChange(of: scrollTarget) { target in
                     guard let target, target.section == sec else { return }
-                    withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(target.itemIndex, anchor: .top) }
+                    if reduceMotion {
+                        proxy.scrollTo(target.itemIndex, anchor: .top)
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(target.itemIndex, anchor: .top) }
+                    }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -296,7 +301,9 @@ public struct DocumentViewer: View {
                     .font(.caption.weight(.semibold).monospacedDigit()).foregroundColor(state.theme.textPrimary)
                     .frame(minWidth: 48, minHeight: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).accessibilityLabel(text("pages.zoom_reset"))
+            .buttonStyle(.plain)
+            .accessibilityLabel(text("pages.zoom_reset"))
+            .accessibilityValue("\(Int((state.textScale * 100).rounded()))%")
             iconButton(.plus, label: isRussian ? "Увеличить масштаб" : "Zoom in", disabled: state.textScale >= Self.maxZoom - 0.001) { adjustZoom(Self.zoomStep) }
         }
     }
@@ -306,7 +313,7 @@ public struct DocumentViewer: View {
             HStack(spacing: 5) {
                 ArcaGlyph(glyph, size: 15, color: prominent ? state.theme.accent : state.theme.textPrimary).accessibilityHidden(true)
                 Text(title).font(.footnote.weight(prominent ? .semibold : .medium)).foregroundColor(prominent ? state.theme.accent : state.theme.textPrimary).lineLimit(1)
-            }.padding(.horizontal, 10).frame(minHeight: 44).background(prominent ? state.theme.surfaceSecondary : Color.clear).clipShape(RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+            }.padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44).background(prominent ? state.theme.surfaceSecondary : Color.clear).clipShape(RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 
@@ -322,6 +329,7 @@ public struct DocumentViewer: View {
     // MARK: - Lifecycle, Loading & Actions
 
     private func handleAppear() {
+        goingToPages = false
         if !didRestoreState {
             didRestoreState = true
             if let saved = ViewerNavMemory.restore(for: navSessionKey) {

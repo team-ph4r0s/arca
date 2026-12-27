@@ -7,6 +7,8 @@ import SwiftUI
 public struct RootView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lastScreenWasViewer = false
+    @State private var pagesOpenedFromViewer = false
 
     public init() {}
 
@@ -16,6 +18,22 @@ public struct RootView: View {
             screenContent
         }
         .animation(reduceMotion ? nil : .arcaSpring, value: state.currentScreen)
+        .onAppear {
+            if case .viewer = state.currentScreen { lastScreenWasViewer = true }
+        }
+        .onChange(of: state.currentScreen) { next in
+            switch next {
+            case .viewer:
+                lastScreenWasViewer = true
+            case .pages:
+                pagesOpenedFromViewer = lastScreenWasViewer
+            case .idle, .scanning, .report:
+                lastScreenWasViewer = false
+                pagesOpenedFromViewer = false
+            case .settings, .diagnostics, .licenses, .about:
+                break
+            }
+        }
         .preferredColorScheme(state.theme.colorScheme)
         .tint(state.theme.accent)
         .alert(
@@ -70,9 +88,13 @@ public struct RootView: View {
                 .environmentObject(state)
                 .transition(pushTransition)
         case .pages(let report, let diagnostics):
-            PagesScreenView(report: report, diagnostics: diagnostics, isRussian: isRussian)
-                .environmentObject(state)
-                .transition(pushTransition)
+            PagesScreenView(
+                report: report,
+                diagnostics: diagnostics,
+                openedFromViewer: pagesOpenedFromViewer
+            )
+            .environmentObject(state)
+            .transition(pushTransition)
         case .about:
             AboutPassportView().environmentObject(state).transition(modalTransition)
         case .settings:
@@ -104,14 +126,6 @@ public struct RootView: View {
 
     private var modalTransition: AnyTransition {
         reduceMotion ? .identity : .move(edge: .bottom)
-    }
-
-    private var isRussian: Bool {
-        switch state.appLanguage {
-        case .russian: return true
-        case .english: return false
-        case .system: return Locale.current.language.languageCode?.identifier == "ru"
-        }
     }
 }
 
@@ -149,6 +163,7 @@ private struct ScanningView: View {
                     .background(state.theme.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(state.theme.outline, lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 12))
             }
             .buttonStyle(.plain)
             .padding(.top, 8)
@@ -162,15 +177,30 @@ private struct ScanningView: View {
 private struct PagesScreenView: View {
     let report: Report
     let diagnostics: RunDiagnostics
-    let isRussian: Bool
+    let openedFromViewer: Bool
     @EnvironmentObject private var state: AppState
+
+    private var isSlides: Bool { Capabilities.isPresentation(report.format) }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScreenHeader(title: isRussian ? "Страницы" : "Pages") {
-                state.backToViewer(report: report, diagnostics: diagnostics)
+            ScreenHeader(
+                title: ArcaStrings.text(isSlides ? "pages.slides_title" : "pages.title", language: state.appLanguage)
+            ) {
+                if openedFromViewer {
+                    state.backToViewer(report: report, diagnostics: diagnostics)
+                } else {
+                    state.currentScreen = .report(report: report, diagnostics: diagnostics)
+                    ArcaHaptics.selection()
+                }
             }
-            PageCanvasView().environmentObject(state)
+            PageCanvasView(
+                onBackToText: {
+                    state.backToViewer(report: report, diagnostics: diagnostics)
+                },
+                isSlides: isSlides
+            )
+            .environmentObject(state)
         }
     }
 }
@@ -181,27 +211,35 @@ private struct ScreenHeader: View {
     @EnvironmentObject private var state: AppState
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button(action: backAction) {
-                HStack(spacing: 6) {
-                    ArcaGlyph(.arrowLeft, size: 16, color: state.theme.accent)
-                    Text(ArcaStrings.text("common.back", language: state.appLanguage))
-                        .font(.body.weight(.medium))
-                        .foregroundColor(state.theme.accent)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button(action: backAction) {
+                    HStack(spacing: 6) {
+                        ArcaGlyph(.arrowLeft, size: 16, color: state.theme.accent)
+                            .accessibilityHidden(true)
+                        Text(ArcaStrings.text("common.back", language: state.appLanguage))
+                            .font(.body.weight(.medium))
+                            .foregroundColor(state.theme.accent)
+                    }
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel(ArcaStrings.text("common.back", language: state.appLanguage))
+                Spacer(minLength: 8)
+                Text(title)
+                    .font(.headline)
+                    .foregroundColor(state.theme.textPrimary)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(ArcaStrings.text("common.back", language: state.appLanguage))
-            Spacer()
-            Text(title).font(.headline).foregroundColor(state.theme.textPrimary).lineLimit(1)
-            Spacer()
-            Color.clear.frame(width: 44, height: 44)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(state.theme.surface)
+            state.theme.outline.frame(height: 1)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .background(state.theme.surface)
     }
 }
 
