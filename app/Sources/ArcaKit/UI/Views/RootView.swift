@@ -76,15 +76,15 @@ public struct RootView: View {
         case .about:
             AboutPassportView().environmentObject(state).transition(modalTransition)
         case .settings:
-            PlaceholderScreen(title: text("home.settings")) { state.currentScreen = .idle }
+            SettingsView()
                 .environmentObject(state)
                 .transition(modalTransition)
         case .diagnostics:
-            PlaceholderScreen(title: isRussian ? "Диагностика" : "Diagnostics") { state.currentScreen = .idle }
+            DiagnosticsView()
                 .environmentObject(state)
                 .transition(modalTransition)
         case .licenses:
-            PlaceholderScreen(title: isRussian ? "Лицензии" : "Licenses") { state.currentScreen = .idle }
+            LicensesView()
                 .environmentObject(state)
                 .transition(modalTransition)
         }
@@ -172,20 +172,6 @@ private struct PagesScreenView: View {
             }
             PageCanvasView().environmentObject(state)
         }
-    }
-}
-
-private struct PlaceholderScreen: View {
-    let title: String
-    let backAction: () -> Void
-    @EnvironmentObject private var state: AppState
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ScreenHeader(title: title, backAction: backAction)
-            Spacer()
-        }
-        .background(state.theme.background.ignoresSafeArea())
     }
 }
 
