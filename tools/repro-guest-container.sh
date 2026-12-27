@@ -12,8 +12,38 @@
 #       bash /src/tools/repro-guest-container.sh ubuntu-22.04 /out
 set -euo pipefail
 
-label="${1:?usage: repro-guest-container.sh <label> <outdir>}"
-outdir="${2:?usage: repro-guest-container.sh <label> <outdir>}"
+die() {
+    printf 'error: %s\n' "$*" >&2
+    exit 1
+}
+
+sha256_file() {
+    local dir="$1" file="$2"
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd -- "$dir" && sha256sum -- "$file")
+    elif command -v shasum >/dev/null 2>&1; then
+        (cd -- "$dir" && shasum -a 256 -- "$file")
+    else
+        die "neither sha256sum nor shasum is available to compute SHA-256"
+    fi
+}
+
+usage="usage: repro-guest-container.sh <label> <outdir>"
+label="${1:-}"
+outdir="${2:-}"
+[ -n "$label" ] || die "$usage"
+[ -n "$outdir" ] || die "$usage"
+if ! [[ "$label" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    die "invalid label '$label' (use letters, digits, '.', '_' or '-', not starting with '.')"
+fi
+
+repo_src="${ARCA_SRC_DIR:-/src}"
+[ -d "$repo_src" ] || die "source directory not found: $repo_src"
+[ -f "$repo_src/tools/guest-env.sh" ] || die "missing tools/guest-env.sh under $repo_src"
+
+# Resolve outdir before changing working directory to $src so relative paths work.
+mkdir -p -- "$outdir" || die "cannot create output directory: $outdir"
+outdir="$(cd -- "$outdir" && pwd -P)" || die "cannot resolve output directory: $outdir"
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq -o APT::Update::Error-Mode=any -o Acquire::Retries=3
@@ -26,17 +56,24 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-mod
 
 # A different build directory per container, so a path leaking into the module shows up.
 src="/build/arca-$label"
-mkdir -p "$src"
-cp -a /src/. "$src"/
-cd "$src"
+mkdir -p -- "$src" || die "cannot create build directory: $src"
+cp -a -- "$repo_src/." "$src/"
+cd -- "$src"
 rustup toolchain install >/dev/null
 
 export CARGO_TARGET_DIR="$src/target"
-. tools/guest-env.sh
+. "$src/tools/guest-env.sh"
 arca_guest_env "$src"
 arca_guest_build
-wasm="$CARGO_TARGET_DIR/wasm32-unknown-unknown/guest/arca_guest_xray.wasm"
+wasm_name="arca_guest_xray.wasm"
+wasm="$CARGO_TARGET_DIR/wasm32-unknown-unknown/guest/$wasm_name"
+[ -f "$wasm" ] || die "expected guest artifact not found: $wasm"
 
 rustc --version
-mkdir -p "$outdir"
-(cd "$(dirname "$wasm")" && sha256sum arca_guest_xray.wasm) | tee "$outdir/$label.sha256"
+wasm_dir="$(dirname -- "$wasm")"
+hash_line="$(sha256_file "$wasm_dir" "$wasm_name")"
+if ! [[ "$hash_line" =~ ^[0-9a-f]{64}[[:space:]]+\*?arca_guest_xray\.wasm$ ]]; then
+    die "unexpected SHA-256 output for $wasm_name: $hash_line"
+fi
+out_file="$outdir/$label.sha256"
+printf '%s\n' "$hash_line" | tee -- "$out_file"

@@ -4,6 +4,7 @@
 # Coverage-guided fuzzing (libFuzzer via cargo-fuzz, nightly) of the parsers and the scanner.
 #
 #   pull request  a short run (60 s per target) from the seeds in tests/fixtures
+#   release/**    a short run (60 s per target) on pushes to release branches
 #   weekly        a long run (30 min per target)
 #   dispatch      the same, with a duration of your choice
 #
@@ -17,6 +18,14 @@ name: fuzz
 
 on:
   pull_request:
+    paths:
+      - "crates/**"
+      - "fuzz/**"
+      - "tests/fixtures/**"
+      - ".github/workflows/fuzz.yml"
+  push:
+    branches:
+      - "release/**"
     paths:
       - "crates/**"
       - "fuzz/**"
@@ -43,6 +52,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # All 26 targets defined in fuzz/Cargo.toml.
+        # Recommended future targets (add to fuzz/Cargo.toml before listing here):
+        # webp, tiff, svg, eml, ccitt, smil, vcard, isobmff, pdf-fontmatrix
         target: [scan, sanitize, wire, zip, cfb, xml, preview, decrypt, image, png, jpeg, gif, bmp, exif, jet, pdf, rtf, doc, xls, ppt, odf, msg, vsd, formula, numfmt, plain]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,7 +87,7 @@ jobs:
       - name: fuzz
         working-directory: fuzz
         env:
-          SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '1800' }}
+          SECONDS_PER_TARGET: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && '60' || github.event.inputs.seconds || '1800' }}
         run: |
           dict=dictionaries/documents.dict
           case "${{ matrix.target }}" in
@@ -92,7 +104,7 @@ jobs:
           cargo +"$FUZZ_NIGHTLY" fuzz run "${{ matrix.target }}" -- \
             -dict="$dict" -max_total_time="$SECONDS_PER_TARGET" -rss_limit_mb=2048 -timeout=30
       - name: coverage of the corpus (scheduled and manual runs)
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         working-directory: fuzz
         run: |
           set -euo pipefail
@@ -104,7 +116,7 @@ jobs:
             -ignore-filename-regex='/(\.cargo|rustc)/' > "coverage/${{ matrix.target }}/report.txt"
           tail -n 3 "coverage/${{ matrix.target }}/report.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ github.event_name != 'pull_request' }}
+        if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
         with:
           name: fuzz-coverage-${{ matrix.target }}
           path: fuzz/coverage/${{ matrix.target }}/report.txt
@@ -119,7 +131,7 @@ jobs:
   # Deterministic mutation tests (no nightly, no sanitizers): same inputs for the same seed, so
   # a failure reproduces with the seed printed in the log. Weekly and on demand, not on PRs.
   mutation:
-    if: ${{ github.event_name != 'pull_request' }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

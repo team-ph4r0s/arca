@@ -4,7 +4,7 @@
 //! `check-parity`: verifies version, ABI, format, and preview notice-detail parity across the
 //! Rust workspace, Android app, iOS tree (when present), and release docs.
 //!
-//! Without `--strict`, upcoming parity gaps (missing `ios/`, missing release notes, or Wave 6
+//! Without `--strict`, upcoming parity gaps (missing `app/`, missing release notes, or Wave 6
 //! formats absent from Android labels/capabilities) are reported as pending items while invariant
 //! mismatches fail immediately. With `--strict`, pending items also fail.
 //!
@@ -18,7 +18,11 @@ use crate::dom::{self, Element};
 use crate::resources::snake;
 use crate::util::{parse_args, read_file, read_text, say, walk_files};
 
-const WAVE6_FORMATS: &[&str] = &["Svg", "Eml", "Webp", "Tiff"];
+const WAVE6_FORMATS: &[&str] =
+    &["Svg", "Eml", "Webp", "Tiff", "Smil", "Vcard", "Icalendar", "MediaContainer"];
+const SCAN_ONLY_FORMATS: &[&str] = &["MediaContainer"];
+const APPLE_PLIST_DOCTYPE: &str =
+    r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#;
 const MAX_NOTICE_SLUG: usize = 56;
 const ANDROID_MANIFEST: &str = "android/app/src/main/AndroidManifest.xml";
 const ANDROID_LABELS_EN: &str = "android/app/src/main/res/values/strings_labels.xml";
@@ -98,11 +102,11 @@ fn check_versions(root: &Path, report: &mut Report) {
     if let Some(e) = check_manifest_version(&root.join(ANDROID_MANIFEST), &ws_ver) {
         report.problems.push(e);
     }
-    let ios_dir = root.join("ios");
+    let ios_dir = root.join("app");
     if ios_dir.is_dir() {
         check_ios_versions(&ios_dir, &ws_ver, report);
     } else {
-        report.pending.push("ios/: directory not present yet".to_owned());
+        report.pending.push("app/: directory not present yet".to_owned());
     }
     if !root.join(format!("docs/releases/v{ws_ver}.md")).is_file() {
         report.pending.push(format!("docs/releases/v{ws_ver}.md: release notes missing"));
@@ -131,6 +135,7 @@ fn check_ios_versions(ios_dir: &Path, ws_ver: &str, report: &mut Report) {
         let disp = path.display();
         if name == "Info.plist" {
             let Ok(doc) = read_file(&path)
+                .map(strip_apple_plist_doctype)
                 .and_then(|b| dom::parse(&b))
                 .map_err(|e| report.problems.push(format!("{disp}: {e}")))
             else {
@@ -156,8 +161,31 @@ fn check_ios_versions(ios_dir: &Path, ws_ver: &str, report: &mut Report) {
         }
     }
     if !found {
-        report.pending.push("ios/: no CFBundleShortVersionString or MARKETING_VERSION".to_owned());
+        report.pending.push("app/: no CFBundleShortVersionString or MARKETING_VERSION".to_owned());
     }
+}
+
+/// Removes at most one exact standard Apple plist `<!DOCTYPE ...>` line (no internal subset)
+/// so `arca-container`'s strict XML reader can inspect `Info.plist` files without relaxing its
+/// rejection of arbitrary `DOCTYPE` declarations.
+fn strip_apple_plist_doctype(bytes: Vec<u8>) -> Vec<u8> {
+    let text = match String::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => return e.into_bytes(),
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut removed = false;
+    for chunk in text.split_inclusive('\n') {
+        if !removed && chunk.trim() == APPLE_PLIST_DOCTYPE {
+            removed = true;
+            if chunk.ends_with('\n') {
+                out.push('\n');
+            }
+            continue;
+        }
+        out.push_str(chunk);
+    }
+    out.into_bytes()
 }
 
 fn parse_workspace_version(cargo_toml: &str) -> Option<String> {
@@ -216,7 +244,7 @@ fn check_abi_version(root: &Path, report: &mut Report) {
         return;
     };
     let targets: [(&str, &[&str]); 2] =
-        [("android", &["java", "kt", "c", "h"]), ("ios", &["swift", "h", "m", "mm", "c"])];
+        [("android", &["java", "kt", "c", "h"]), ("app", &["swift", "h", "m", "mm", "c"])];
     for (dir_name, exts) in targets {
         let dir = root.join(dir_name);
         if !dir.is_dir() {
@@ -321,6 +349,9 @@ fn check_formats(root: &Path, report: &mut Report) {
     if let Some(src) = read_or_push(&root.join(ANDROID_CAPABILITIES), report) {
         let code: String = src.lines().filter_map(|l| l.split("//").next()).collect();
         for &fmt in WAVE6_FORMATS {
+            if SCAN_ONLY_FORMATS.contains(&fmt) {
+                continue;
+            }
             let needle = format!("\"{fmt}\"");
             if !code.contains(&needle) {
                 report.pending.push(format!("{ANDROID_CAPABILITIES}: missing entry {needle}"));
@@ -442,25 +473,31 @@ mod tests {
         let t = TempDir::new("parity");
         t.write("Cargo.toml", &format!("[workspace.package]\nversion = \"{version}\"\n"));
         t.write(ANDROID_MANIFEST, &format!(r#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" android:versionName="{android_ver}"/>"#));
-        t.write("ios/App/Info.plist", &format!(r#"<plist><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#));
-        t.write("ios/project.yml", &format!("settings:\n  MARKETING_VERSION: \"{version}\"\n"));
+        t.write("app/App/Info.plist", &format!(r#"<plist><dict><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"#));
+        t.write(
+            "app/ShareExtension/Info.plist",
+            &format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n{APPLE_PLIST_DOCTYPE}\n<plist><dict><key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string></dict></plist>\n"
+            ),
+        );
+        t.write("app/project.yml", &format!("settings:\n  MARKETING_VERSION: \"{version}\"\n"));
         t.write(&format!("docs/releases/v{version}.md"), "# Notes\n");
         t.write(ABI_LIB, &format!("pub const ABI_VERSION: i32 = {abi_rust};\n"));
         t.write(
             "android/app/src/main/java/org/arca/viewer/Abi.java",
             &format!("final class Abi {{ static final int ABI_VERSION = {abi_plat}; }}\n"),
         );
-        t.write("ios/Bridge.h", &format!("#define ARCA_ABI_VERSION {abi_plat}\n"));
+        t.write("app/Bridge.h", &format!("#define ARCA_ABI_VERSION {abi_plat}\n"));
         t.write(
             XRAY_FORMAT,
-            "pub enum FileFormat {\n    Png,\n    Svg,\n    Eml,\n    Webp,\n    Tiff,\n}\n",
+            "pub enum FileFormat {\n    Png,\n    Svg,\n    Eml,\n    Webp,\n    Tiff,\n    Smil,\n    Vcard,\n    Icalendar,\n    MediaContainer,\n}\n",
         );
-        let labels = r#"<resources><string name="format_svg">SVG</string><string name="format_eml">EML</string><string name="format_webp">WebP</string><string name="format_tiff">TIFF</string></resources>"#;
+        let labels = r#"<resources><string name="format_svg">SVG</string><string name="format_eml">EML</string><string name="format_webp">WebP</string><string name="format_tiff">TIFF</string><string name="format_smil">SMIL</string><string name="format_vcard">vCard</string><string name="format_icalendar">ICS</string><string name="format_media_container">Media container</string></resources>"#;
         t.write(ANDROID_LABELS_EN, labels);
         t.write(ANDROID_LABELS_RU, labels);
         t.write(
             ANDROID_CAPABILITIES,
-            "class Capabilities { String[] F = { \"Svg\", \"Eml\", \"Webp\", \"Tiff\" }; }\n",
+            "class Capabilities { String[] F = { \"Svg\", \"Eml\", \"Webp\", \"Tiff\", \"Smil\", \"Vcard\", \"Icalendar\" }; }\n",
         );
         t.write(NOTICE_DETAILS_LIST, "# comment\n*|text\nSkipped|table {}\n");
         t.write(ANDROID_NOTICES_EN, r#"<resources><string name="notice_d_hidden_text">text</string><string name="notice_d_skipped_table_n">table %1$s</string></resources>"#);
@@ -479,9 +516,18 @@ mod tests {
         let v = make_fixture("1.0.0", "0.9.0", 9, 9);
         assert!(run(&[v.0.to_string_lossy().into_owned()]).unwrap_err().contains("0.9.0"));
         let ios = make_fixture("1.0.0", "1.0.0", 9, 9);
-        ios.write("ios/App/Info.plist", r#"<plist><dict><key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string></dict></plist>"#);
+        ios.write("app/App/Info.plist", r#"<plist><dict><key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string></dict></plist>"#);
         assert!(run(&[ios.0.to_string_lossy().into_owned()]).is_ok());
-        ios.write("ios/project.yml", "settings:\n  MARKETING_VERSION: \"0.8.1\"\n");
+        ios.write(
+            "app/ShareExtension/Info.plist",
+            "<!DOCTYPE plist [<!ENTITY x \"bad\">]><plist><dict/></plist>",
+        );
+        assert!(run(&[ios.0.to_string_lossy().into_owned()]).unwrap_err().contains("DOCTYPE"));
+        ios.write(
+            "app/ShareExtension/Info.plist",
+            &format!("{APPLE_PLIST_DOCTYPE}\n<plist><dict><key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string></dict></plist>\n"),
+        );
+        ios.write("app/project.yml", "settings:\n  MARKETING_VERSION: \"0.8.1\"\n");
         assert!(run(&[ios.0.to_string_lossy().into_owned()]).unwrap_err().contains("0.8.1"));
         let a = make_fixture("1.0.0", "1.0.0", 9, 8);
         assert!(run(&[a.0.to_string_lossy().into_owned()]).unwrap_err().contains("ABI_VERSION=8"));
@@ -500,14 +546,19 @@ mod tests {
                 .contains("notice_d_skipped_table_n")
         );
         let p = make_fixture("1.0.0", "1.0.0", 9, 9);
-        let _ = std::fs::remove_dir_all(p.0.join("ios"));
+        let _ = std::fs::remove_dir_all(p.0.join("app"));
         let _ = std::fs::remove_file(p.0.join("docs/releases/v1.0.0.md"));
         p.write(ANDROID_LABELS_EN, "<resources/>");
         p.write(ANDROID_LABELS_RU, "<resources/>");
         let root = p.0.to_string_lossy().into_owned();
         assert!(run(std::slice::from_ref(&root)).is_ok());
         let err = run(&[root, "--strict".to_owned()]).unwrap_err();
-        assert!(err.contains("ios/") && err.contains("format_svg"), "{err}");
+        assert!(
+            err.contains("app/")
+                && err.contains("format_svg")
+                && err.contains("format_media_container"),
+            "{err}"
+        );
     }
 
     #[test]

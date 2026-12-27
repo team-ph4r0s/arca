@@ -4,7 +4,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     tags: ["v*"]
   pull_request:
 
@@ -38,6 +38,12 @@ jobs:
       - name: toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - run: cargo fmt --all --check
+      - name: lockfile supply-chain check
+        env:
+          ARCA_RELEASE: "1"
+        run: bash tools/check-lockfile.sh
+      - name: design, parity, copy, and size-budget checks
+        run: bash tools/check-devtools.sh
       - run: cargo clippy --workspace --all-targets $LOCKED
       - run: cargo test --workspace $LOCKED
       - name: malware lab (50 defanged attack samples, expected types, verdicts and texts)
