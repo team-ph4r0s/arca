@@ -379,6 +379,8 @@
     <string name="reading_slider">Position in the section</string>
     <string name="reading_progress">Section %1$d of %2$d · %3$d%%</string>
     <string name="pages_slider">Page</string>
+    <string name="pages_goto">Go to page</string>
+    <string name="pages_goto_hint">Page number (1–%1$d)</string>
     <string name="pages_loading">Drawing the page in the sandbox…</string>
     <string name="pages_failed">This page could not be drawn.</string>
     <string name="pages_too_large">Page too large to show</string>
@@ -390,7 +392,7 @@
     <string name="image_hide">Hide picture</string>
     <string name="image_loading">Decoding the picture in the sandbox…</string>
     <string name="image_failed">The picture could not be shown.</string>
-    <string name="image_unsupported">This kind of picture is not shown (for example WebP, TIFF, SVG or EMF).</string>
+    <string name="image_unsupported">This kind of picture is not shown (for example EMF, WMF or HEIC).</string>
     <string name="image_title">Picture</string>
     <string name="image_zoom_hint">Pinch to zoom, double-tap to fit</string>
     <string name="image_info_original">Original: %1$d × %2$d</string>

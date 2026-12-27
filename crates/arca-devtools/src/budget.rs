@@ -23,7 +23,6 @@ const SKIP_DIRS: &[&str] = &["target", "build", ".git", "tests"];
 /// Shrink-only ceilings for pre-existing source files exceeding [`DEFAULT_MAX_LINES`].
 /// Entries may only be lowered or removed; growing past a recorded ceiling fails the check.
 pub const LEGACY_ALLOWLIST: &[(&str, usize)] = &[
-    ("android/app/src/main/java/org/arca/viewer/Session.java", 1557),
     ("android/app/src/main/java/org/arca/viewer/core/Model.java", 994),
     ("crates/arca-container/src/cfb/mod.rs", 810),
     ("crates/arca-container/src/jet/mod.rs", 1568),

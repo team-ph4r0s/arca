@@ -73,7 +73,7 @@ public final class ImageFacts {
         }
     }
 
-    /** {@code "Png"}, {@code "Jpeg"}, {@code "Gif"} or {@code "Bmp"}. */
+    /** {@code "Png"}, {@code "Jpeg"}, {@code "Gif"}, {@code "Bmp"}, {@code "Webp"} or {@code "Tiff"}. */
     public String format = "";
     /** Size of the picture that is shown. */
     public int width;

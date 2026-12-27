@@ -375,6 +375,8 @@
     <string name="reading_slider">Положение в разделе</string>
     <string name="reading_progress">Раздел %1$d из %2$d · %3$d%%</string>
     <string name="pages_slider">Страница</string>
+    <string name="pages_goto">Перейти к странице</string>
+    <string name="pages_goto_hint">Номер страницы (1–%1$d)</string>
     <string name="pages_loading">Рисуем страницу в песочнице…</string>
     <string name="pages_failed">Эту страницу нарисовать не вышло.</string>
     <string name="pages_too_large">Страница слишком велика для показа</string>
@@ -386,7 +388,7 @@
     <string name="image_hide">Скрыть картинку</string>
     <string name="image_loading">Картинка раскодируется в песочнице…</string>
     <string name="image_failed">Картинку не удалось показать.</string>
-    <string name="image_unsupported">Такие картинки не показываются (например WebP, TIFF, SVG или EMF).</string>
+    <string name="image_unsupported">Такие картинки не показываются (например EMF, WMF или HEIC).</string>
     <string name="image_title">Картинка</string>
     <string name="image_zoom_hint">Щипок — масштаб, двойной тап — по размеру</string>
     <string name="image_info_original">Оригинал: %1$d × %2$d</string>

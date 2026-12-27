@@ -1348,6 +1348,132 @@ public final class CoreTest {
         eq(turned[4], t2[2] + t2[4], "the far end of the second axis is the old origin");
         eq(6, PageDrawing.topDown(null).length, "no matrix is the identity, not a crash");
         eq(6, PageDrawing.topDown(new float[2]).length, "a short matrix is the identity");
+
+        // Clip path ("K"): evenOdd 1 and 0, ops array, short/invalid arrays skipped.
+        PageDrawing cp = PageDrawing.parse(
+            ("{\"w\":100,\"h\":100,\"p\":["
+                + "[\"K\",1,[0,0,0,1,10,0,1,10,10,3]],"
+                + "[\"K\",0,[0,5,5,1,20,5,3]],"
+                + "[\"K\",1],"
+                + "[\"K\",1,\"bad\"]"
+                + "]}").getBytes(StandardCharsets.UTF_8));
+        eq(2, cp.prims.size(), "short and invalid clip paths are skipped");
+        eq(PageDrawing.CLIP_PATH, cp.prims.get(0).kind, "clip path kind (even-odd)");
+        eq(true, cp.prims.get(0).evenOdd, "clip path evenOdd=1");
+        eq(10, cp.prims.get(0).ops.length, "clip path ops length");
+        eq(PageDrawing.CLIP_PATH, cp.prims.get(1).kind, "clip path kind (winding)");
+        eq(false, cp.prims.get(1).evenOdd, "clip path evenOdd=0");
+        eq(7, cp.prims.get(1).ops.length, "clip path winding ops length");
+
+        // Extended path ("X"): stroke style, linear & radial gradients, canonical float[6] coords.
+        PageDrawing ex = PageDrawing.parse(
+            ("{\"w\":200,\"h\":200,\"p\":["
+                + "[\"X\",0,4278190080,2.5,1,[0,0,0,1,50,0],[4,2,1,2],1.5,1,2,10,"
+                + "{\"t\":\"l\",\"c\":[0,0,100,50],\"s\":[[0,4294901760],[1,4278190335]]}],"
+                + "[\"X\",4278255360,0,0,0,[0,10,10],[],0,0,0,4,"
+                + "{\"t\":\"r\",\"c\":[10,20,30,40,5,25],\"s\":[[0.25,4294901760],[0.75,4278255360]]}],"
+                + "[\"X\",0,0,1,0,[],[]]"
+                + "]}").getBytes(StandardCharsets.UTF_8));
+        eq(2, ex.prims.size(), "short extended path is skipped");
+        PageDrawing.Prim lin = ex.prims.get(0);
+        eq(PageDrawing.PATH_EX, lin.kind, "extended path kind");
+        eq(0xFF000000, lin.stroke, "extended path stroke");
+        eq(2.5f, lin.width, "extended path width");
+        eq(true, lin.evenOdd, "extended path evenOdd");
+        eq(4, lin.dash.length, "dash pattern length");
+        eq(4f, lin.dash[0], "dash[0]");
+        eq(2f, lin.dash[3], "dash[3]");
+        eq(1.5f, lin.dashOffset, "dashOffset");
+        eq(PageDrawing.CAP_ROUND, lin.cap, "cap round");
+        eq(PageDrawing.JOIN_BEVEL, lin.join, "join bevel");
+        eq(10f, lin.miterLimit, "miterLimit");
+        check(lin.gradient != null, "linear gradient parsed");
+        eq(false, lin.gradient.radial, "linear gradient flag");
+        eq(6, lin.gradient.coords.length, "linear gradient canonical coords length");
+        eq(100f, lin.gradient.coords[2], "linear x1");
+        eq(50f, lin.gradient.coords[3], "linear y1");
+        eq(0f, lin.gradient.coords[4], "linear missing r0 defaults to 0");
+        eq(0f, lin.gradient.coords[5], "linear missing r1 defaults to 0");
+        eq(2, lin.gradient.offsets.length, "linear stop count");
+        eq(0xFFFF0000, lin.gradient.colors[0], "linear stop 0 colour");
+        eq(0xFF0000FF, lin.gradient.colors[1], "linear stop 1 colour");
+
+        PageDrawing.Prim rad = ex.prims.get(1);
+        check(rad.gradient != null, "radial gradient parsed");
+        eq(true, rad.gradient.radial, "radial gradient flag");
+        eq(6, rad.gradient.coords.length, "radial coords length");
+        eq(10f, rad.gradient.coords[0], "radial x0");
+        eq(20f, rad.gradient.coords[1], "radial y0");
+        eq(30f, rad.gradient.coords[2], "radial x1");
+        eq(40f, rad.gradient.coords[3], "radial y1");
+        eq(5f, rad.gradient.coords[4], "radial r0");
+        eq(25f, rad.gradient.coords[5], "radial r1");
+        eq(0.25f, rad.gradient.offsets[0], "radial stop 0 offset");
+        eq(0.75f, rad.gradient.offsets[1], "radial stop 1 offset");
+
+        // Safety bounds: overflow floats clamped to 0, dash capped at 64, negatives dropped,
+        // cap/join clamped to 0..2, invalid miterLimit defaults to 4.
+        StringBuilder dashOver = new StringBuilder();
+        for (int i = 0; i < PageDrawing.MAX_DASH_LEN + 10; i++) {
+            if (i > 0) {
+                dashOver.append(',');
+            }
+            dashOver.append(i + 1);
+        }
+        StringBuilder stopsOver = new StringBuilder();
+        for (int i = 0; i < PageDrawing.MAX_GRADIENT_STOPS + 10; i++) {
+            if (i > 0) {
+                stopsOver.append(',');
+            }
+            stopsOver.append('[').append(i / 80.0f).append(",4278190080]");
+        }
+        PageDrawing bounds = PageDrawing.parse(
+            ("{\"w\":100,\"h\":100,\"p\":["
+                + "[\"X\",0,0,1,0,[],[" + dashOver + "],1e39,9,-5,-2,"
+                + "{\"t\":\"l\",\"c\":[1e39,0,1e309,10],\"s\":[[-0.5,4294901760],[0.8,4278255360],[0.3,4278190335],[1.5,4278190080]]}],"
+                + "[\"X\",0,0,1,0,[],[5,-3,1e39,2],0,0,0,1e39,"
+                + "{\"t\":\"l\",\"c\":[0,0,1,1],\"s\":[[0,4278190080]]}],"
+                + "[\"X\",0,0,1,0,[],[],0,0,0,0,"
+                + "{\"t\":\"r\",\"c\":[0,0,1,1],\"s\":[[0,4278190080],[1,4294967295]]}],"
+                + "[\"X\",0,0,1,0,[],[],0,0,0,4,"
+                + "{\"t\":\"l\",\"c\":[0,0,10,10],\"s\":[" + stopsOver + "]}],"
+                + "[\"X\",0,0,1,0,[],[],0,0,0,4,"
+                + "{\"t\":\"z\",\"c\":[0,0,10,10],\"s\":[[0,4278190080],[1,4294967295]]}]"
+                + "]}").getBytes(StandardCharsets.UTF_8));
+        eq(5, bounds.prims.size(), "all bounded extended paths parsed");
+        PageDrawing.Prim b0 = bounds.prims.get(0);
+        eq(PageDrawing.MAX_DASH_LEN, b0.dash.length, "dash entries capped at MAX_DASH_LEN");
+        eq(0f, b0.dashOffset, "overflow dashOffset clamped to 0");
+        eq(PageDrawing.CAP_SQUARE, b0.cap, "cap clamped high");
+        eq(PageDrawing.JOIN_MITER, b0.join, "join clamped low");
+        eq(4f, b0.miterLimit, "negative miterLimit defaults to 4");
+        check(b0.gradient != null, "gradient with clamped coords/offsets kept");
+        eq(0f, b0.gradient.coords[0], "float overflow coord clamped to 0");
+        eq(0f, b0.gradient.coords[2], "double overflow coord clamped to 0");
+        eq(4, b0.gradient.offsets.length, "clamped stop count");
+        eq(0f, b0.gradient.offsets[0], "negative offset clamped to 0");
+        eq(0.8f, b0.gradient.offsets[1], "stop 1 offset");
+        eq(0.8f, b0.gradient.offsets[2], "decreasing offset held non-decreasing");
+        eq(1f, b0.gradient.offsets[3], "offset > 1 clamped to 1");
+
+        PageDrawing.Prim b1 = bounds.prims.get(1);
+        eq(3, b1.dash.length, "negative dash entry dropped, overflow clamped");
+        eq(5f, b1.dash[0], "dash[0] kept");
+        eq(0f, b1.dash[1], "overflow dash clamped to 0");
+        eq(2f, b1.dash[2], "dash[2] kept");
+        eq(4f, b1.miterLimit, "overflow miterLimit defaults to 4");
+        check(b1.gradient == null, "gradient with <2 stops dropped");
+
+        PageDrawing.Prim b2 = bounds.prims.get(2);
+        eq(4f, b2.miterLimit, "zero miterLimit defaults to 4");
+        check(b2.gradient == null, "radial gradient with only 4 coords dropped");
+
+        PageDrawing.Prim b3 = bounds.prims.get(3);
+        check(b3.gradient != null, "gradient with >MAX_GRADIENT_STOPS capped");
+        eq(PageDrawing.MAX_GRADIENT_STOPS, b3.gradient.offsets.length, "stops capped at MAX_GRADIENT_STOPS");
+
+        PageDrawing.Prim b4 = bounds.prims.get(4);
+        check(b4.gradient == null, "gradient with unknown type dropped");
     }
 
     // ---------------------------------------------------------------------------------------

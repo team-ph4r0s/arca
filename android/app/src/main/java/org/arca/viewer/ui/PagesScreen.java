@@ -3,9 +3,19 @@
 
 package org.arca.viewer.ui;
 
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.text.InputType;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -54,12 +64,16 @@ public final class PagesScreen extends Screen {
     private boolean[] drawn;
     private ScrollView strip;
     private TextView position;
+    private TextView zoomLabel;
     private SeekBar slider;
     private View prevButton;
     private View nextButton;
     private int positionLabel;
-    /** One page at a time: the drawing on screen and the page count it was built with. */
+    /** Open "Go to page" dialog, dismissed safely in {@link #onLeave()}. */
+    private AlertDialog goToDialog;
+    /** One page at a time: the drawing on screen, its view, and the page count it was built with. */
     private PageDrawing shown;
+    private PageView activePage;
     private int shownPages;
 
     public PagesScreen(MainActivity act) {
@@ -94,13 +108,21 @@ public final class PagesScreen extends Screen {
         slots = null;
         drawn = null;
         strip = null;
+        activePage = null;
+        zoomLabel = null;
         int pages = st.pages;
         if (pages > 0 && index >= pages) {
             index = pages - 1;
         }
 
-        position = ui.text(pages == 0 ? "" : ui.str(positionLabel, index + 1, pages), Ui.SMALL);
+        position = ui.text("", Ui.SMALL);
         position.setGravity(Gravity.CENTER);
+        final int totalPages = pages;
+        makeTapTarget(position, 10, 20, pages > 1 ? new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { showGoToPageDialog(totalPages); }
+        } : null);
+        updatePosition(index, pages);
 
         LinearLayout body = ui.vbox();
         body.addView(topBar(slides), ui.fillWidth());
@@ -142,9 +164,15 @@ public final class PagesScreen extends Screen {
                 onZoom(-1);
             }
         }));
-        TextView zoom = ui.heading(ui.str(R.string.zoom_value, Math.round(sheetZoom * 100f)), Ui.LABEL);
-        zoom.setGravity(Gravity.CENTER);
-        row.addView(zoom, new LinearLayout.LayoutParams(ui.dp(56), ViewGroup.LayoutParams.WRAP_CONTENT));
+        zoomLabel = ui.text(ui.str(R.string.zoom_value, Math.round(sheetZoom * 100f)), Ui.LABEL);
+        zoomLabel.setGravity(Gravity.CENTER);
+        zoomLabel.setSingleLine(true);
+        zoomLabel.setContentDescription(ui.str(R.string.zoom_reset));
+        makeTapTarget(zoomLabel, 8, 24, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) { resetZoom(); }
+        });
+        row.addView(zoomLabel, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(Ui.TOUCH)));
         row.addView(ui.iconButton(R.drawable.ic_plus, R.string.zoom_in, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -178,7 +206,7 @@ public final class PagesScreen extends Screen {
             @Override
             public void onProgressChanged(SeekBar b, int progress, boolean fromUser) {
                 if (fromUser) {
-                    position.setText(ui.str(positionLabel, progress + 1, pages));
+                    updatePosition(progress, pages);
                     if (!dragging && progress != index) {
                         go(s, progress);
                     }
@@ -203,46 +231,158 @@ public final class PagesScreen extends Screen {
         top.addView(position);
         bar.addView(top, ui.fillWidth());
 
+        HorizontalScrollView actionScroll = new HorizontalScrollView(act);
+        actionScroll.setHorizontalScrollBarEnabled(false);
+        actionScroll.setFillViewport(true);
         LinearLayout row = ui.hbox();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(ui.button(R.string.pages_bar_text, Ui.TONAL, 0, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                act.back();
-            }
-        }));
+        Button textButton = ui.button(R.string.pages_bar_text, Ui.TONAL, 0, new View.OnClickListener() {
+            @Override public void onClick(View v) { act.back(); }
+        });
+        textButton.setSingleLine(true);
+        row.addView(textButton);
+        row.addView(ui.hspace(4));
         // Pictures on the page: on, they are decoded in the sandbox as soon as the page is drawn;
         // off, each is a grey box to tap. The same switch as in the reading view.
         final boolean pictures = Prefs.autoImages(act);
-        row.addView(ui.iconButton(pictures ? R.drawable.ic_eye : R.drawable.ic_eye_off,
-            pictures ? R.string.pictures_hide : R.string.pictures_show, new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    Prefs.setAutoImages(act, !pictures);
-                    act.refresh();
-                }
-            }));
-        row.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1f));
+        Button picturesButton = ui.button(pictures ? R.string.pictures_hide : R.string.pictures_show,
+            Ui.TEXT_ONLY, 0, new View.OnClickListener() {
+                @Override public void onClick(View v) { Prefs.setAutoImages(act, !pictures); act.refresh(); }
+            });
+        picturesButton.setSingleLine(true);
+        row.addView(picturesButton);
+        row.addView(new View(act), new LinearLayout.LayoutParams(ui.dp(8), 1, 1f));
         prevButton = ui.iconButton(R.drawable.ic_chevron_left, slides ? R.string.slides_prev : R.string.pages_prev,
-            new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    onPage(-1);
-                }
-            });
+            new View.OnClickListener() { @Override public void onClick(View v) { onPage(-1); } });
         nextButton = ui.iconButton(R.drawable.ic_chevron_right, slides ? R.string.slides_next : R.string.pages_next,
-            new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    onPage(1);
-                }
-            });
+            new View.OnClickListener() { @Override public void onClick(View v) { onPage(1); } });
         row.addView(prevButton);
         row.addView(ui.hspace(4));
         row.addView(nextButton);
         updateArrows(pages);
-        bar.addView(row, ui.fillWidth());
+        actionScroll.addView(row, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.addView(actionScroll, ui.fillWidth());
         return bar;
+    }
+
+    private void makeTapTarget(TextView view, int padDp, int radiusDp, View.OnClickListener listener) {
+        int touch = ui.dp(Ui.TOUCH);
+        view.setMinWidth(touch);
+        view.setMinimumWidth(touch);
+        view.setMinHeight(touch);
+        view.setMinimumHeight(touch);
+        view.setPadding(ui.dp(padDp), 0, ui.dp(padDp), 0);
+        if (listener != null) {
+            view.setBackground(ui.ripple(ui.rounded(0, 0, radiusDp)));
+            view.setClickable(true);
+            view.setFocusable(true);
+            view.setPointerIcon(PointerIcon.getSystemIcon(act, PointerIcon.TYPE_HAND));
+            view.setOnClickListener(Ui.debounced(listener));
+        }
+    }
+
+    private void updatePosition(int pageIndex, int pages) {
+        if (position == null || pages <= 0) {
+            return;
+        }
+        String label = ui.str(positionLabel, pageIndex + 1, pages);
+        position.setText(label);
+        position.setContentDescription(pages > 1 ? label + ", " + ui.str(R.string.pages_goto) : label);
+    }
+
+    private void updateZoomLabel(float zoom) {
+        if (zoomLabel != null) {
+            zoomLabel.setText(ui.str(R.string.zoom_value, Math.round(zoom * 100f)));
+        }
+    }
+
+    private void resetZoom() {
+        if (activePage != null) {
+            activePage.resetZoom();
+        }
+        sheetZoom = 1f;
+        updateZoomLabel(1f);
+        act.refresh();
+    }
+
+    private void showGoToPageDialog(final int pages) {
+        dismissGoToDialog();
+        LinearLayout box = ui.vbox();
+        box.setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0);
+        final EditText input = new EditText(act);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);
+        input.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        Compat.noTextClassifier(input);
+        input.setHint(ui.str(R.string.pages_goto_hint, pages));
+        String current = String.valueOf(index + 1);
+        input.setText(current);
+        input.setSelection(0, current.length());
+        box.addView(input, ui.fillWidth());
+
+        final AlertDialog dialog = new AlertDialog.Builder(act)
+            .setTitle(R.string.pages_goto).setView(box)
+            .setPositiveButton(R.string.pages_goto, null)
+            .setNegativeButton(R.string.cancel, null).create();
+        Ui.harden(act, dialog);
+        input.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                boolean submit = actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN);
+                return submit && submitGoToPage(dialog, input, pages);
+            }
+        });
+        dialog.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override public void onShow(DialogInterface d) {
+                View ok = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+                if (ok != null) {
+                    ok.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) { submitGoToPage(dialog, input, pages); }
+                    });
+                }
+                input.requestFocus();
+            }
+        });
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface d) {
+                if (goToDialog == d) { goToDialog = null; }
+            }
+        });
+        Window w = dialog.getWindow();
+        if (w != null) { w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE); }
+        goToDialog = dialog;
+        dialog.show();
+    }
+
+    private boolean submitGoToPage(AlertDialog dialog, EditText input, int pages) {
+        int currentPages = Session.get().page().pages;
+        int limit = currentPages > 0 ? currentPages : pages;
+        String raw = input.getText() == null ? "" : input.getText().toString().trim();
+        int page;
+        try {
+            page = Integer.parseInt(raw);
+        } catch (NumberFormatException e) {
+            input.setError(ui.str(R.string.pages_goto_hint, limit));
+            return false;
+        }
+        if (page < 1 || page > limit) {
+            input.setError(ui.str(R.string.pages_goto_hint, limit));
+            return false;
+        }
+        dialog.dismiss();
+        go(Session.get(), page - 1);
+        return true;
+    }
+
+    private void dismissGoToDialog() {
+        AlertDialog d = goToDialog;
+        goToDialog = null;
+        if (d != null) {
+            try { d.dismiss(); } catch (IllegalArgumentException ignored) { /* detached */ }
+        }
     }
 
     private void updateArrows(int pages) {
@@ -315,8 +455,18 @@ public final class PagesScreen extends Screen {
                 }
             });
             addNotes(col, d, s.report());
-            PageView sheet = new PageView(act, d, BOX, BOX_TEXT);
+            final PageView sheet = new PageView(act, d, BOX, BOX_TEXT);
+            activePage = sheet;
             if (sheetZoom == 1f) {
+                sheet.enableInteractiveZoom(true);
+                sheet.setZoomListener(new PageView.ZoomListener() {
+                    @Override
+                    public void onZoomChanged(float zoom) {
+                        if (activePage == sheet) {
+                            updateZoomLabel(zoom);
+                        }
+                    }
+                });
                 sheet.setSlideSwipe(new IntConsumer() {
                     @Override
                     public void accept(int delta) {
@@ -481,7 +631,7 @@ public final class PagesScreen extends Screen {
         }
         if (current != index) {
             index = current;
-            position.setText(ui.str(positionLabel, index + 1, pages));
+            updatePosition(index, pages);
             if (slider != null) {
                 slider.setProgress(index);
             }
@@ -586,6 +736,9 @@ public final class PagesScreen extends Screen {
 
     @Override
     public void onLeave() {
+        dismissGoToDialog();
+        activePage = null;
+        zoomLabel = null;
         started = false;
         Session.get().closePage();
     }
