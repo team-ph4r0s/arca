@@ -5,11 +5,19 @@ package org.arca.viewer.ui;
 
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -30,6 +38,9 @@ import java.util.Locale;
  */
 public final class DiagnosticsScreen extends Screen {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final int WIDE_ROW_DP = 520;
+    private static final int LABEL_COL_DP = 180;
+    private static final long COPY_FEEDBACK_MS = 1600L;
 
     // Survive rebuilds (rotation, folding) while the test runs on its own thread.
     private static boolean testRunning;
@@ -45,70 +56,108 @@ public final class DiagnosticsScreen extends Screen {
     @Override
     public View build() {
         LinearLayout col = ui.vbox();
-        col.addView(engineCard(), ui.fillWidth());
-        col.addView(ui.space(12));
-        col.addView(deviceCard(), ui.fillWidth());
-        col.addView(ui.space(12));
-        col.addView(selfTestCard(), ui.fillWidth());
-        col.addView(ui.space(16));
-        col.addView(ui.button(R.string.diag_copy_report, Ui.OUTLINE, R.drawable.ic_copy, new View.OnClickListener() {
+        col.addView(sectionHeading(R.string.diag_engine), ui.fillWidth());
+        col.addView(engineSection(), ui.fillWidth());
+
+        col.addView(ui.space(20));
+        col.addView(sectionHeading(R.string.diag_device), ui.fillWidth());
+        col.addView(deviceSection(), ui.fillWidth());
+
+        col.addView(ui.space(20));
+        col.addView(sectionHeading(R.string.diag_selftest), ui.fillWidth());
+        col.addView(selfTestSection(), ui.fillWidth());
+
+        col.addView(ui.space(20));
+        final Button copyReport = ui.button(R.string.diag_copy_report, Ui.OUTLINE, R.drawable.ic_copy, null);
+        copyReport.setContentDescription(ui.str(R.string.diag_copy_report));
+        final Runnable resetReportLabel = new Runnable() {
+            @Override
+            public void run() {
+                if (copyReport.isAttachedToWindow()) {
+                    copyReport.setText(R.string.diag_copy_report);
+                }
+            }
+        };
+        copyReport.setOnClickListener(Ui.debounced(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 ui.copy("arca-diagnostics", report());
+                v.announceForAccessibility(ui.str(R.string.copied));
+                copyReport.removeCallbacks(resetReportLabel);
+                copyReport.setText(R.string.copied);
+                copyReport.postDelayed(resetReportLabel, COPY_FEEDBACK_MS);
             }
-        }), ui.fillWidth());
+        }));
+        col.addView(copyReport, ui.fillWidth());
+
         col.addView(ui.space(8));
-        col.addView(ui.text(R.string.diag_privacy, Ui.CAPTION), ui.fillWidth());
-        return page(header(ui.str(R.string.diagnostics_title), true), scrollColumn(col, 640, Adaptive.padding(act)));
+        TextView privacy = ui.text(R.string.diag_privacy, Ui.CAPTION);
+        privacy.setPadding(ui.dp(4), 0, ui.dp(4), 0);
+        col.addView(privacy, ui.fillWidth());
+
+        return page(header(ui.str(R.string.diagnostics_title), true), scrollColumn(col, 720, Adaptive.padding(act)));
     }
 
-    // ---- cards ------------------------------------------------------------------------------
+    // ---- sections ---------------------------------------------------------------------------
 
-    private View engineCard() {
-        LinearLayout card = ui.card();
-        card.addView(ui.heading(ui.str(R.string.diag_engine), Ui.LABEL));
+    private View engineSection() {
+        LinearLayout group = sectionGroup();
         Engine.State state = Engine.state();
         if (state == Engine.State.READY) {
             Model.EngineInfo i = Engine.info();
-            card.addView(fact(ui.str(R.string.diag_engine_version), i.engine + " (ABI " + i.abi + ")", false));
-            card.addView(fact(ui.str(R.string.diag_guest_hash), Fmt.grouped(i.guestSha256), true));
-            card.addView(fact(ui.str(R.string.diag_limits),
-                ui.str(R.string.diag_limits_value, Fmt.size(i.maxInputBytes), Fmt.size(i.maxMemoryBytes)), false));
-            card.addView(fact(ui.str(R.string.diag_isolation), isolationLine(), false));
             Model.ReleaseInfo r = Engine.release();
-            card.addView(fact(ui.str(R.string.diag_build_kind),
-                ui.str(r.ready ? R.string.diag_build_release : R.string.diag_build_dev), false));
+            addRow(group, true, kvRow(ui.str(R.string.diag_engine_version), i.engine + " (ABI " + i.abi + ")", true, null));
+            addRow(group, false, kvRow(ui.str(R.string.diag_guest_hash), Fmt.grouped(i.guestSha256), true,
+                copyHashButton(i.guestSha256)));
+            addRow(group, false, kvRow(ui.str(R.string.diag_limits),
+                ui.str(R.string.diag_limits_value, Fmt.size(i.maxInputBytes), Fmt.size(i.maxMemoryBytes)), false, null));
+            addRow(group, false, kvRow(ui.str(R.string.diag_isolation), isolationLine(), false, null));
+            addRow(group, false, kvRow(ui.str(R.string.diag_build_kind),
+                ui.str(r.ready ? R.string.diag_build_release : R.string.diag_build_dev), false, null));
         } else if (state == Engine.State.FAILED) {
-            card.addView(ui.space(4));
+            LinearLayout box = ui.vbox();
+            box.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
             TextView t = ui.text(R.string.home_engine_failed, Ui.BODY);
             t.setTextColor(ui.color(R.color.arca_danger));
-            card.addView(t);
-            card.addView(ui.text(Fmt.safe(Engine.failure()), Ui.MONO));
+            box.addView(t);
+            String reason = Fmt.safe(Engine.failure());
+            if (!reason.isEmpty()) {
+                box.addView(ui.space(6));
+                TextView detail = ui.text(reason, Ui.MONO);
+                detail.setTextIsSelectable(true);
+                detail.setLineSpacing(0f, 1.25f);
+                box.addView(detail);
+            }
+            group.addView(box, ui.fillWidth());
         } else {
-            card.addView(ui.text(R.string.home_engine_starting, Ui.BODY));
+            TextView t = ui.text(R.string.home_engine_starting, Ui.BODY);
+            t.setTextColor(ui.color(R.color.arca_on_surface_variant));
+            t.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+            group.addView(t, ui.fillWidth());
         }
-        return card;
+        return group;
     }
 
-    private View deviceCard() {
-        LinearLayout card = ui.card();
-        card.addView(ui.heading(ui.str(R.string.diag_device), Ui.LABEL));
-        card.addView(fact(ui.str(R.string.diag_app), appLine(), false));
-        card.addView(fact(ui.str(R.string.diag_android), androidLine(), false));
-        card.addView(fact(ui.str(R.string.diag_abis), abiLine(), false));
-        card.addView(fact(ui.str(R.string.diag_screen), screenLine(), false));
-        card.addView(fact(ui.str(R.string.diag_window), windowLine(), false));
-        return card;
+    private View deviceSection() {
+        LinearLayout group = sectionGroup();
+        addRow(group, true, kvRow(ui.str(R.string.diag_app), appLine(), true, null));
+        addRow(group, false, kvRow(ui.str(R.string.diag_android), androidLine(), false, null));
+        addRow(group, false, kvRow(ui.str(R.string.diag_abis), abiLine(), true, null));
+        addRow(group, false, kvRow(ui.str(R.string.diag_screen), screenLine(), false, null));
+        addRow(group, false, kvRow(ui.str(R.string.diag_window), windowLine(), false, null));
+        return group;
     }
 
-    private View selfTestCard() {
-        LinearLayout card = ui.card();
-        card.addView(ui.heading(ui.str(R.string.diag_selftest), Ui.LABEL));
-        card.addView(ui.space(4));
-        card.addView(ui.text(R.string.diag_selftest_note, Ui.SMALL));
-        card.addView(ui.space(8));
+    private View selfTestSection() {
+        LinearLayout group = sectionGroup();
+        LinearLayout top = ui.vbox();
+        top.setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14));
+        top.addView(ui.text(R.string.diag_selftest_note, Ui.SMALL), ui.fillWidth());
+        top.addView(ui.space(12));
         if (testRunning) {
-            card.addView(ui.text(R.string.diag_selftest_running, Ui.BODY));
+            TextView running = ui.text(R.string.diag_selftest_running, Ui.BODY);
+            running.setTextColor(ui.color(R.color.arca_on_surface_variant));
+            top.addView(running, ui.fillWidth());
         } else {
             View run = ui.button(lastTest == null ? R.string.diag_selftest_run : R.string.diag_selftest_again,
                 Ui.TONAL, 0, new View.OnClickListener() {
@@ -118,30 +167,177 @@ public final class DiagnosticsScreen extends Screen {
                     }
                 });
             run.setEnabled(Engine.state() == Engine.State.READY);
-            card.addView(run, ui.fillWidth());
+            top.addView(run, ui.fillWidth());
         }
+        group.addView(top, ui.fillWidth());
+
         if (lastTestError != null) {
-            card.addView(ui.space(8));
-            TextView t = ui.text(Fmt.safe(lastTestError), Ui.MONO);
-            t.setTextColor(ui.color(R.color.arca_danger));
-            card.addView(t);
+            TextView err = ui.text(Fmt.safe(lastTestError), Ui.MONO);
+            err.setTextColor(ui.color(R.color.arca_danger));
+            err.setTextIsSelectable(true);
+            err.setLineSpacing(0f, 1.25f);
+            err.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
+            addRow(group, false, err);
         }
+
         if (lastTest != null) {
-            card.addView(ui.space(8));
-            TextView verdict = ui.heading(ui.str(lastTest.ok ? R.string.diag_selftest_ok : R.string.diag_selftest_failed), Ui.TITLE);
+            LinearLayout verdictRow = ui.hbox();
+            verdictRow.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
+            verdictRow.addView(ui.icon(lastTest.ok ? R.drawable.ic_verdict_clean : R.drawable.ic_verdict_danger,
+                lastTest.ok ? R.color.arca_safe : R.color.arca_danger, 20));
+            verdictRow.addView(ui.hspace(10));
+            TextView verdict = ui.heading(ui.str(lastTest.ok ? R.string.diag_selftest_ok : R.string.diag_selftest_failed),
+                Ui.LABEL);
             verdict.setTextColor(ui.color(lastTest.ok ? R.color.arca_safe : R.color.arca_danger));
-            card.addView(verdict);
+            verdictRow.addView(verdict, ui.weight(1f));
+            addRow(group, false, verdictRow);
+
             for (Model.SelfTestStep s : lastTest.steps) {
-                String line = (s.ok ? "✓ " : "✗ ") + Fmt.clip(Fmt.safe(s.name), 48) + "  " + s.ms + " ms";
-                TextView t = ui.text(line, Ui.MONO);
-                t.setTextColor(ui.color(s.ok ? R.color.arca_on_surface : R.color.arca_danger));
-                card.addView(t);
-                if (!s.ok && !s.detail.isEmpty()) {
-                    card.addView(ui.text("   " + Fmt.clip(Fmt.safe(s.detail), 200), Ui.CAPTION));
-                }
+                addRow(group, false, selfTestStepRow(s));
             }
         }
-        return card;
+        return group;
+    }
+
+    private View selfTestStepRow(Model.SelfTestStep s) {
+        LinearLayout row = ui.hbox();
+        row.setGravity(Gravity.TOP);
+        row.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
+
+        ImageView icon = ui.icon(s.ok ? R.drawable.ic_verdict_clean : R.drawable.ic_verdict_danger,
+            s.ok ? R.color.arca_safe : R.color.arca_danger, 18);
+        LinearLayout.LayoutParams iconLp = Ui.lp(ui.dp(18), ui.dp(18));
+        iconLp.topMargin = ui.dp(2);
+        row.addView(icon, iconLp);
+
+        LinearLayout mid = ui.vbox();
+        TextView name = ui.text(Fmt.clip(Fmt.safe(s.name), 48), Ui.SMALL);
+        name.setTextColor(ui.color(s.ok ? R.color.arca_on_surface : R.color.arca_danger));
+        mid.addView(name, ui.fillWidth());
+        if (!s.ok && !s.detail.isEmpty()) {
+            mid.addView(ui.space(2));
+            TextView detail = ui.text(Fmt.clip(Fmt.safe(s.detail), 200), Ui.CAPTION);
+            detail.setTextIsSelectable(true);
+            mid.addView(detail, ui.fillWidth());
+        }
+        LinearLayout.LayoutParams midLp = ui.weight(1f);
+        midLp.leftMargin = ui.dp(12);
+        midLp.rightMargin = ui.dp(12);
+        row.addView(mid, midLp);
+
+        TextView ms = ui.text(s.ms + " ms", Ui.MONO);
+        ms.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        ms.setTextColor(ui.color(R.color.arca_on_surface_variant));
+        ms.setSingleLine(true);
+        row.addView(ms, ui.wrapLp());
+        return row;
+    }
+
+    // ---- layout primitives ------------------------------------------------------------------
+
+    private TextView sectionHeading(int titleRes) {
+        TextView t = ui.heading(ui.str(titleRes), Ui.LABEL);
+        t.setTextColor(ui.color(R.color.arca_on_surface_variant));
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setPadding(ui.dp(4), 0, ui.dp(4), ui.dp(8));
+        return t;
+    }
+
+    private LinearLayout sectionGroup() {
+        LinearLayout l = ui.vbox();
+        l.setBackground(ui.rounded(ui.color(R.color.arca_surface), ui.color(R.color.arca_outline), 12));
+        return l;
+    }
+
+    private void addRow(LinearLayout group, boolean first, View row) {
+        if (!first) {
+            View div = new View(act);
+            div.setBackgroundColor(ui.color(R.color.arca_outline));
+            LinearLayout.LayoutParams lp = Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1)));
+            lp.leftMargin = ui.dp(16);
+            lp.rightMargin = ui.dp(16);
+            group.addView(div, lp);
+        }
+        group.addView(row, ui.fillWidth());
+    }
+
+    private View kvRow(CharSequence label, CharSequence value, boolean mono, View trailing) {
+        boolean wide = Adaptive.widthDp(act) >= WIDE_ROW_DP;
+        TextView k = ui.text(label, Ui.SMALL);
+        k.setTextColor(ui.color(R.color.arca_on_surface_variant));
+        k.setLetterSpacing(0f);
+
+        TextView v = ui.text(value, mono ? Ui.MONO : Ui.BODY);
+        v.setTextColor(ui.color(R.color.arca_on_surface));
+        v.setTextIsSelectable(true);
+        if (mono) {
+            v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            v.setLineSpacing(0f, 1.25f);
+        }
+
+        LinearLayout outer = ui.hbox();
+        outer.setGravity(wide ? Gravity.TOP : Gravity.CENTER_VERTICAL);
+        int padEnd = trailing == null ? ui.dp(16) : ui.dp(4);
+        outer.setPadding(ui.dp(16), ui.dp(trailing == null ? 12 : 8), padEnd, ui.dp(trailing == null ? 12 : 8));
+
+        if (wide) {
+            LinearLayout.LayoutParams kLp = Ui.lp(ui.dp(LABEL_COL_DP), ViewGroup.LayoutParams.WRAP_CONTENT);
+            kLp.rightMargin = ui.dp(16);
+            if (trailing != null) {
+                kLp.topMargin = ui.dp(4);
+            }
+            outer.addView(k, kLp);
+
+            LinearLayout.LayoutParams vLp = ui.weight(1f);
+            if (trailing != null) {
+                vLp.topMargin = ui.dp(4);
+                vLp.rightMargin = ui.dp(4);
+            }
+            outer.addView(v, vLp);
+        } else {
+            LinearLayout pair = ui.vbox();
+            pair.addView(k, ui.fillWidth());
+            pair.addView(ui.space(3));
+            pair.addView(v, ui.fillWidth());
+            LinearLayout.LayoutParams pLp = ui.weight(1f);
+            if (trailing != null) {
+                pLp.rightMargin = ui.dp(4);
+            }
+            outer.addView(pair, pLp);
+        }
+
+        if (trailing != null) {
+            outer.addView(trailing);
+        }
+        return outer;
+    }
+
+    private View copyHashButton(final String rawHash) {
+        final ImageButton[] holder = new ImageButton[1];
+        final Runnable reset = new Runnable() {
+            @Override
+            public void run() {
+                ImageButton b = holder[0];
+                if (b != null && b.isAttachedToWindow()) {
+                    b.setBackground(ui.ripple(ui.rounded(0, 0, 24)));
+                    b.setImageTintList(ColorStateList.valueOf(ui.color(R.color.arca_primary)));
+                }
+            }
+        };
+        ImageButton b = ui.iconButton(R.drawable.ic_copy, R.string.copy_hash, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ui.copy("arca-guest-sha256", rawHash == null ? "" : rawHash);
+                v.announceForAccessibility(ui.str(R.string.copied));
+                v.removeCallbacks(reset);
+                v.setBackground(ui.ripple(ui.rounded(ui.color(R.color.arca_primary_container), 0, 24)));
+                ((ImageButton) v).setImageTintList(ColorStateList.valueOf(ui.color(R.color.arca_on_primary_container)));
+                v.postDelayed(reset, COPY_FEEDBACK_MS);
+            }
+        });
+        holder[0] = b;
+        b.setImageTintList(ColorStateList.valueOf(ui.color(R.color.arca_primary)));
+        return b;
     }
 
     // ---- self-test --------------------------------------------------------------------------

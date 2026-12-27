@@ -29,13 +29,9 @@
     <string name="home_blurb">Choose a file. Arca checks it in an isolated sandbox, explains what it finds and shows a preview for supported formats. Macros and scripts stay inactive.</string>
     <string name="home_open">Open a document</string>
     <string name="home_drop_hint">You can also drop a file onto this window or share it to Arca from another app.</string>
-    <string name="home_engine_ready">Sandbox is ready</string>
     <string name="home_engine_failed">Sandbox could not start</string>
     <string name="home_engine_starting">Starting the sandbox…</string>
-    <string name="home_engine_detail">Engine %1$s · module %2$s</string>
     <string name="home_no_network">This app has no network permission. Documents never leave your device.</string>
-    <string name="passport_fallback_title">Patron Passport</string>
-    <string name="passport_fallback_body">Arca is free software made by people who ask for nothing in return but support. See who they are and how to help.</string>
     <string name="stat_trackers">Hidden trackers</string>
     <string name="stat_active">Active threats</string>
     <string name="stat_findings">Findings</string>

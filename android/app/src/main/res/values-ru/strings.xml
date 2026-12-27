@@ -27,13 +27,9 @@
     <string name="home_blurb">Выберите файл. Arca проверит его в изолированной песочнице, объяснит находки и покажет предпросмотр для поддерживаемых форматов. Макросы и сценарии остаются неактивными.</string>
     <string name="home_open">Открыть документ</string>
     <string name="home_drop_hint">Файл можно также перетащить в это окно или отправить в Arca из другого приложения.</string>
-    <string name="home_engine_ready">Песочница готова</string>
     <string name="home_engine_failed">Песочница не запустилась</string>
     <string name="home_engine_starting">Запускаем песочницу…</string>
-    <string name="home_engine_detail">Движок %1$s · модуль %2$s</string>
     <string name="home_no_network">У приложения нет разрешения на сеть. Документы не покидают устройство.</string>
-    <string name="passport_fallback_title">Паспорт мецената</string>
-    <string name="passport_fallback_body">Arca — свободное ПО, его делают люди, которые просят в ответ только поддержки. Узнайте, кто они и как помочь.</string>
     <string name="stat_trackers">Скрытые трекеры</string>
     <string name="stat_active">Активные угрозы</string>
     <string name="stat_findings">Находки</string>
