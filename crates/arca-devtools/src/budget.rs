@@ -15,7 +15,7 @@ use crate::util::{list_dir, parse_args, read_text, say};
 pub const DEFAULT_MAX_LINES: usize = 800;
 
 /// Directories relative to the repository root scanned for production source files.
-const SOURCE_ROOTS: &[&str] = &["crates", "android/app/src/main/java", "ios"];
+const SOURCE_ROOTS: &[&str] = &["crates", "android/app/src/main/java", "app"];
 
 /// Directory names skipped during traversal.
 const SKIP_DIRS: &[&str] = &["target", "build", ".git", "tests"];
@@ -243,7 +243,7 @@ mod tests {
         let tmp = TempDir::new("budget-pass");
         tmp.write("crates/demo/src/ok.rs", &lines_of(10));
         tmp.write("android/app/src/main/java/A.java", &lines_of(15));
-        tmp.write("ios/App.swift", &lines_of(8));
+        tmp.write("app/App.swift", &lines_of(8));
         tmp.write("crates/demo/src/shrunk.rs", &lines_of(5));
         let allow = [("android/app/src/main/java/A.java", 20), ("crates/demo/src/shrunk.rs", 25)];
         let report = check(&tmp.0, 10, &allow).map_err(|e| e.join("; "))?;

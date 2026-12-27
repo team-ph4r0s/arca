@@ -21,7 +21,11 @@ pub const MIN_AA_RATIO: f64 = 4.5;
 const ANDROID_THEME: &str = "android/app/src/main/java/org/arca/viewer/ui/Theme.java";
 const LIGHT_XML: &str = "android/app/src/main/res/values/colors.xml";
 const NIGHT_XML: &str = "android/app/src/main/res/values-night/colors.xml";
-const IOS_THEMES: &[&str] = &["ios/Arca/Sources/Theme.swift", "ios/Arca/Theme.swift"];
+const IOS_THEMES: &[&str] = &[
+    "app/Sources/ArcaKit/UI/DesignSystem/Theme.swift",
+    "ios/Arca/Sources/Theme.swift",
+    "ios/Arca/Theme.swift",
+];
 const VERDICT_KEYS: &[&str] = &["arca_safe", "arca_warn", "arca_danger", "arca_unknown"];
 const FORBIDDEN_SYMBOLS: &[&str] = &["GlassBackdrop", "GlassPanel"];
 

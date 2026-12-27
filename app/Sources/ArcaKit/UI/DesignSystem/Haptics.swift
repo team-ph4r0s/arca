@@ -1,47 +1,55 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPLv3 section 7: see LICENSE_ADDITIONAL_TERMS.md in the repository root.
 
+#if canImport(UIKit)
 import UIKit
+#endif
 
-/// Tactile haptic feedback coordinator mandated by the Arca specification.
+/// Subtle, calm tactile feedback coordinator.
 @MainActor
 public enum ArcaHaptics {
-    /// Security shield verdict feedback.
+    /// Security shield verdict feedback using single calm impacts (no multi-buzz patterns).
     public static func shieldVerdict(_ verdict: Verdict) {
+        #if canImport(UIKit)
         switch verdict {
         case .clean:
-            let g = UINotificationFeedbackGenerator()
-            g.prepare()
-            g.notificationOccurred(.success)
+            impact(.soft, intensity: 0.65)
         case .hiddenTrackers, .unverified:
-            let g = UINotificationFeedbackGenerator()
-            g.prepare()
-            g.notificationOccurred(.warning)
+            impact(.light, intensity: 0.75)
         case .activeNeutralized, .rejected:
-            let g = UINotificationFeedbackGenerator()
-            g.prepare()
-            g.notificationOccurred(.error)
+            impact(.medium, intensity: 0.85)
         }
+        #endif
     }
 
-    /// Zoom scale snap to 100%.
+    /// Subtle detent when zoom scale snaps to 100%.
     public static func scaleSnap() {
-        let g = UIImpactFeedbackGenerator(style: .rigid)
-        g.prepare()
-        g.impactOccurred(intensity: 0.8)
+        #if canImport(UIKit)
+        impact(.light, intensity: 0.6)
+        #endif
     }
 
-    /// General UI selection / button tap.
+    /// General UI selection or control tap.
     public static func selection() {
-        let g = UISelectionFeedbackGenerator()
-        g.prepare()
-        g.selectionChanged()
+        #if canImport(UIKit)
+        let generator = UISelectionFeedbackGenerator()
+        generator.prepare()
+        generator.selectionChanged()
+        #endif
     }
 
-    /// One-tap sanitize completion.
+    /// Calm confirmation after creating a sterile copy.
     public static func sanitizeSuccess() {
-        let g = UINotificationFeedbackGenerator()
-        g.prepare()
-        g.notificationOccurred(.success)
+        #if canImport(UIKit)
+        impact(.soft, intensity: 0.75)
+        #endif
     }
+
+    #if canImport(UIKit)
+    private static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle, intensity: CGFloat) {
+        let generator = UIImpactFeedbackGenerator(style: style)
+        generator.prepare()
+        generator.impactOccurred(intensity: intensity)
+    }
+    #endif
 }

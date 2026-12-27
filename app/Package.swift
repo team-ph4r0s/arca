@@ -32,7 +32,10 @@ let package = Package(
         .target(
             name: "ArcaKit",
             dependencies: ["ArcaCore"],
-            path: "Sources/ArcaKit"
+            path: "Sources/ArcaKit",
+            resources: [
+                .process("Resources")
+            ]
         ),
         // Comprehensive test suite
         .testTarget(

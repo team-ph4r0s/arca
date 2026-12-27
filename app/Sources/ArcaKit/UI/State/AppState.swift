@@ -126,7 +126,7 @@ public final class AppState: ObservableObject {
         self.patronStore = patronStore
         let defaults = UserDefaults.standard
         let storedTheme = defaults.string(forKey: Self.themeKey).flatMap(ArcaTheme.init(rawValue:))
-        self.theme = storedTheme ?? .obsidian
+        self.theme = storedTheme ?? .light
         let storedLanguage = defaults.string(forKey: Self.languageKey).flatMap(AppLanguage.init(rawValue:))
         self.appLanguage = storedLanguage ?? .system
         let storedScale = defaults.object(forKey: Self.textScaleKey) as? Double ?? 1.0

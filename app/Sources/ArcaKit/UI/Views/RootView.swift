@@ -3,156 +3,243 @@
 
 import SwiftUI
 
-/// Root visual navigation coordinator of the Arca iOS application.
-///
-/// The state is the one the scene owns and injects: "Open with Arca" (`onOpenURL`) and the screens
-/// must talk to the same `AppState`, so the view does not create its own.
+/// Root navigation coordinator of the Arca viewer.
 public struct RootView: View {
     @EnvironmentObject private var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init() {}
 
     public var body: some View {
         ZStack {
             state.theme.background.ignoresSafeArea()
-
-            switch state.currentScreen {
-            case .idle:
-                DropZoneView()
-                    .environmentObject(state)
-                    .transition(.opacity)
-
-            case .scanning(let fileName):
-                ScanningView(fileName: fileName)
-                    .environmentObject(state)
-                    .transition(.opacity)
-
-            case .report(let report, let diagnostics):
-                XRayReportView(report: report, diagnostics: diagnostics)
-                    .environmentObject(state)
-                    .transition(.asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading)))
-
-            case .viewer(let report, let meta, let diagnostics):
-                DocumentViewer(report: report, meta: meta, diagnostics: diagnostics)
-                    .environmentObject(state)
-                    .transition(.asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading)))
-
-            case .about:
-                AboutPassportView()
-                    .environmentObject(state)
-                    .transition(.move(edge: .bottom))
-            }
+            screenContent
         }
-        .animation(.arcaSpring, value: state.currentScreen)
-        // Alerts, pickers, the keyboard and the status bar follow the palette, not the system
-        // setting: a light palette on a phone in dark mode would otherwise get white status-bar
-        // text on a white background.
+        .animation(reduceMotion ? nil : .arcaSpring, value: state.currentScreen)
         .preferredColorScheme(state.theme.colorScheme)
         .tint(state.theme.accent)
-        // Password Prompt Modal
         .alert(
-            state.passwordWasWrong ? "Пароль не подошёл" : "Документ зашифрован",
+            text(state.passwordWasWrong ? "scan.password_wrong" : "scan.password_title"),
             isPresented: $state.isPasswordPromptVisible
         ) {
-            SecureField("Пароль", text: $state.passwordInput)
-            Button("Разблокировать") {
-                state.submitPassword()
-            }
-            Button("Отмена", role: .cancel) {
-                state.closeDocument()
-            }
+            SecureField(text("scan.password_hint"), text: $state.passwordInput)
+            Button(text("scan.password_unlock")) { state.submitPassword() }
+            Button(text("common.cancel"), role: .cancel) { state.closeDocument() }
         } message: {
-            Text("Введите пароль для безопасного разбора содержимого в песочнице.")
+            Text(text("scan.note"))
         }
-        // Consent to a sterile copy without encryption (the original was opened with a password).
-        .alert("Копия не будет зашифрована", isPresented: $state.isDecryptedCopyConsentVisible) {
-            Button("Создать без шифрования", role: .destructive) {
+        .alert(text("scan.decrypted_title"), isPresented: $state.isDecryptedCopyConsentVisible) {
+            Button(text("scan.decrypted_confirm"), role: .destructive) {
                 state.sanitizeCurrentDocument(allowDecryptedCopy: true)
             }
-            Button("Отмена", role: .cancel) {}
+            Button(text("common.cancel"), role: .cancel) {}
         } message: {
-            Text("Оригинал защищён паролем (или паролем, который Excel ставит сам). Стерильная копия создаётся из расшифрованного содержимого и откроется без пароля: прочитать её сможет любой, к кому она попадёт.")
+            Text(text("scan.decrypted_body"))
         }
-        // Error Alert
-        .alert("Ошибка безопасности", isPresented: Binding(
-            get: { state.activeError != nil },
-            set: { if !$0 { state.activeError = nil } }
-        )) {
-            Button("OK", role: .cancel) {}
+        .alert(
+            text("scan.error_title"),
+            isPresented: Binding(get: { state.activeError != nil }, set: { if !$0 { state.activeError = nil } })
+        ) {
+            Button(text("common.ok"), role: .cancel) {}
         } message: {
             Text(state.activeError?.errorDescription ?? "")
         }
-        // Macro Inspector Sheet
         .sheet(item: $state.inspectedMacro) { macro in
-            MacroViewer(macro: macro)
-                .environmentObject(state)
+            MacroViewer(macro: macro).environmentObject(state)
         }
-        // Image Viewer Fullscreen Cover
-        .fullScreenCover(item: Binding(
-            get: { state.inspectedImage.map { IdentifiableImage(image: $0) } },
-            set: { state.inspectedImage = $0?.image }
-        )) { wrapper in
-            ImageViewer(image: wrapper.image)
-                .environmentObject(state)
-        }
-        // Sanitize Sheet
         .sheet(item: Binding(
-            get: { state.sanitizedDocument.map { IdentifiableSanitized(doc: $0) } },
+            get: { state.sanitizedDocument.map(IdentifiableSanitized.init) },
             set: { state.sanitizedDocument = $0?.doc }
         )) { wrapper in
-            SanitizeSheet(sanitized: wrapper.doc)
+            SanitizeSheet(sanitized: wrapper.doc).environmentObject(state)
+        }
+        .modifier(ImageViewerPresentation(image: $state.inspectedImage, state: state))
+    }
+
+    @ViewBuilder
+    private var screenContent: some View {
+        switch state.currentScreen {
+        case .idle:
+            DropZoneView().environmentObject(state).transition(fadeTransition)
+        case .scanning(let fileName):
+            ScanningView(fileName: fileName).environmentObject(state).transition(fadeTransition)
+        case .report(let report, let diagnostics):
+            XRayReportView(report: report, diagnostics: diagnostics).environmentObject(state).transition(pushTransition)
+        case .viewer(let report, let meta, let diagnostics):
+            DocumentViewer(report: report, meta: meta, diagnostics: diagnostics)
                 .environmentObject(state)
+                .transition(pushTransition)
+        case .pages(let report, let diagnostics):
+            PagesScreenView(report: report, diagnostics: diagnostics, isRussian: isRussian)
+                .environmentObject(state)
+                .transition(pushTransition)
+        case .about:
+            AboutPassportView().environmentObject(state).transition(modalTransition)
+        case .settings:
+            PlaceholderScreen(title: text("home.settings")) { state.currentScreen = .idle }
+                .environmentObject(state)
+                .transition(modalTransition)
+        case .diagnostics:
+            PlaceholderScreen(title: isRussian ? "Диагностика" : "Diagnostics") { state.currentScreen = .idle }
+                .environmentObject(state)
+                .transition(modalTransition)
+        case .licenses:
+            PlaceholderScreen(title: isRussian ? "Лицензии" : "Licenses") { state.currentScreen = .idle }
+                .environmentObject(state)
+                .transition(modalTransition)
+        }
+    }
+
+    private func text(_ key: String) -> String {
+        ArcaStrings.text(key, language: state.appLanguage)
+    }
+
+    private var fadeTransition: AnyTransition {
+        reduceMotion ? .identity : .opacity
+    }
+
+    private var pushTransition: AnyTransition {
+        reduceMotion ? .identity : .asymmetric(insertion: .move(edge: .trailing), removal: .move(edge: .leading))
+    }
+
+    private var modalTransition: AnyTransition {
+        reduceMotion ? .identity : .move(edge: .bottom)
+    }
+
+    private var isRussian: Bool {
+        switch state.appLanguage {
+        case .russian: return true
+        case .english: return false
+        case .system: return Locale.current.language.languageCode?.identifier == "ru"
         }
     }
 }
-
-// MARK: - Scanning Animation View
 
 private struct ScanningView: View {
     let fileName: String
     @EnvironmentObject private var state: AppState
-    @State private var isPulsing = false
 
     var body: some View {
-        VStack(spacing: 24) {
-            ArcaShieldShape()
-                .stroke(state.theme.accent, lineWidth: 3)
-                .frame(width: 80, height: 96)
-                .scaleEffect(isPulsing ? 1.08 : 0.95)
-                .overlay(
-                    ArcaGlyph(.shield, size: 36, color: state.theme.accent)
-                )
-                .animation(.easeInOut(duration: 1.0).repeatForever(autoreverses: true), value: isPulsing)
-                .onAppear { isPulsing = true }
-
+        VStack(spacing: 20) {
+            ProgressView().controlSize(.large).tint(state.theme.accent).accessibilityHidden(true)
             VStack(spacing: 8) {
-                Text("Рентген безопасности…")
+                Text(ArcaStrings.text("scan.title", language: state.appLanguage))
                     .font(ArcaTheme.display(22))
                     .foregroundColor(state.theme.textPrimary)
-
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
                 Text(fileName)
-                    .font(.system(size: 14, weight: .medium, design: .monospaced))
+                    .font(.callout.monospaced())
+                    .foregroundColor(state.theme.textPrimary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .multilineTextAlignment(.center)
+                Text(ArcaStrings.text("scan.note", language: state.appLanguage))
+                    .font(.footnote)
                     .foregroundColor(state.theme.textSecondary)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 4)
             }
+            Button(role: .cancel) { state.closeDocument() } label: {
+                Text(ArcaStrings.text("scan.cancel", language: state.appLanguage))
+                    .font(.body.weight(.medium))
+                    .foregroundColor(state.theme.textPrimary)
+                    .frame(minWidth: 120, minHeight: 44)
+                    .padding(.horizontal, 16)
+                    .background(state.theme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(state.theme.outline, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 8)
+            .accessibilityLabel(ArcaStrings.text("scan.cancel", language: state.appLanguage))
+        }
+        .frame(maxWidth: 420)
+        .padding(.horizontal, 28)
+    }
+}
 
-            Button {
-                state.closeDocument()
-            } label: {
-                Text("Отмена")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(state.theme.textSecondary)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 8)
-                    .background(state.theme.surfaceSecondary)
-                    .clipShape(Capsule())
+private struct PagesScreenView: View {
+    let report: Report
+    let diagnostics: RunDiagnostics
+    let isRussian: Bool
+    @EnvironmentObject private var state: AppState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScreenHeader(title: isRussian ? "Страницы" : "Pages") {
+                state.backToViewer(report: report, diagnostics: diagnostics)
             }
-            .padding(.top, 16)
+            PageCanvasView().environmentObject(state)
         }
     }
 }
 
-// Identifiable Wrappers for sheets
+private struct PlaceholderScreen: View {
+    let title: String
+    let backAction: () -> Void
+    @EnvironmentObject private var state: AppState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScreenHeader(title: title, backAction: backAction)
+            Spacer()
+        }
+        .background(state.theme.background.ignoresSafeArea())
+    }
+}
+
+private struct ScreenHeader: View {
+    let title: String
+    let backAction: () -> Void
+    @EnvironmentObject private var state: AppState
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: backAction) {
+                HStack(spacing: 6) {
+                    ArcaGlyph(.arrowLeft, size: 16, color: state.theme.accent)
+                    Text(ArcaStrings.text("common.back", language: state.appLanguage))
+                        .font(.body.weight(.medium))
+                        .foregroundColor(state.theme.accent)
+                }
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(ArcaStrings.text("common.back", language: state.appLanguage))
+            Spacer()
+            Text(title).font(.headline).foregroundColor(state.theme.textPrimary).lineLimit(1)
+            Spacer()
+            Color.clear.frame(width: 44, height: 44)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .background(state.theme.surface)
+    }
+}
+
+private struct ImageViewerPresentation: ViewModifier {
+    @Binding var image: DecodedImage?
+    let state: AppState
+
+    func body(content: Content) -> some View {
+        let binding = Binding<IdentifiableImage?>(
+            get: { image.map(IdentifiableImage.init) },
+            set: { image = $0?.image }
+        )
+        #if os(iOS) || os(tvOS) || os(watchOS)
+        content.fullScreenCover(item: binding) { wrapper in
+            ImageViewer(image: wrapper.image).environmentObject(state)
+        }
+        #else
+        content.sheet(item: binding) { wrapper in
+            ImageViewer(image: wrapper.image).environmentObject(state)
+        }
+        #endif
+    }
+}
+
 private struct IdentifiableImage: Identifiable {
     var id: String { image.facts.format + "\(image.facts.width)x\(image.facts.height)" }
     let image: DecodedImage

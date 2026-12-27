@@ -42,15 +42,125 @@ final class PageDrawingTests: XCTestCase {
         XCTAssertEqual(text, "Hello, Arca")
     }
 
-    func testImageIdsAreDecimalStringsAndListedOnce() throws {
+    func testImageIdsAreDecimalStringsAndRejectIdsOverInt32Max() throws {
         let page = try PageDrawing.parse(sample)
-        XCTAssertEqual(page.imageIds, [12_345_678_901_234])
+        XCTAssertEqual(page.imageIds, [])
         guard case .image(let matrix, let label, let id) = page.primitives[4] else {
             return XCTFail("fifth primitive is a picture")
         }
         XCTAssertEqual(matrix, [100, 0, 0, 50, 20, 200])
         XCTAssertEqual(label, "photo")
         XCTAssertEqual(id, 12_345_678_901_234)
+    }
+
+    func testClipPathEvenOddAndMalformedEntriesAreSkipped() throws {
+        let json = """
+            {"w":100,"h":100,"p":[
+              ["K",0,[0,0,0,1,10,0,1,10,10,3]],
+              ["K",1,[0,5,5,1,20,5,3]],
+              ["K"],
+              ["K",0],
+              ["K",0,"not-an-array"]
+            ]}
+            """
+        let page = try PageDrawing.parse(json)
+        XCTAssertEqual(page.primitives.count, 2)
+        guard case .clipPath(let evenOddFalse, let opsFalse) = page.primitives[0] else {
+            return XCTFail("expected first clipPath")
+        }
+        XCTAssertFalse(evenOddFalse)
+        XCTAssertEqual(opsFalse.count, 10)
+        guard case .clipPath(let evenOddTrue, let opsTrue) = page.primitives[1] else {
+            return XCTFail("expected second clipPath")
+        }
+        XCTAssertTrue(evenOddTrue)
+        XCTAssertEqual(opsTrue.count, 7)
+    }
+
+    func testPathExDashCapJoinMiterAndGradients() throws {
+        let json = """
+            {"w":200,"h":200,"p":[
+              ["X",4294901760,4278190080,2.5,1,[0,0,0,1,50,50],[4,2,-1],1.5,1,2,8.0,
+                {"t":"l","c":[0,0,100,100],"s":[[0,4294901760],[1,4278190335]]}],
+              ["X",0,4278190080,1.0,0,[0,10,10],[],0,99,-5,0,
+                {"t":"r","c":[50,50,60,60,5,40],"s":[[0.2,4294901760],[0.8,4278190335]]}],
+              ["X",0,0,1,0,[]]
+            ]}
+            """
+        let page = try PageDrawing.parse(json)
+        XCTAssertEqual(page.primitives.count, 2)
+
+        guard case .pathEx(
+            let fill, let stroke, let width, let evenOdd, let ops,
+            let dash, let dashOffset, let cap, let join, let miterLimit, let gradient
+        ) = page.primitives[0] else {
+            return XCTFail("expected linear gradient pathEx")
+        }
+        XCTAssertEqual(fill, 0xFFFF_0000)
+        XCTAssertEqual(stroke, 0xFF00_0000)
+        XCTAssertEqual(width, 2.5)
+        XCTAssertTrue(evenOdd)
+        XCTAssertEqual(ops, [0, 0, 0, 1, 50, 50])
+        XCTAssertEqual(dash, [4, 2])
+        XCTAssertEqual(dashOffset, 1.5)
+        XCTAssertEqual(cap, PageDrawing.capRound)
+        XCTAssertEqual(join, PageDrawing.joinBevel)
+        XCTAssertEqual(miterLimit, 8.0)
+        XCTAssertEqual(
+            gradient,
+            PageDrawing.Gradient(
+                isRadial: false,
+                coords: [0, 0, 100, 100, 0, 0],
+                offsets: [0, 1],
+                colors: [0xFFFF_0000, 0xFF00_00FF]
+            )
+        )
+
+        guard case .pathEx(_, _, _, _, _, _, _, let clampedCap, let clampedJoin, let defaultMiter, let radial) = page.primitives[1] else {
+            return XCTFail("expected radial gradient pathEx")
+        }
+        XCTAssertEqual(clampedCap, PageDrawing.capSquare)
+        XCTAssertEqual(clampedJoin, PageDrawing.joinMiter)
+        XCTAssertEqual(defaultMiter, 4.0)
+        XCTAssertEqual(
+            radial,
+            PageDrawing.Gradient(
+                isRadial: true,
+                coords: [50, 50, 60, 60, 5, 40],
+                offsets: [0.2, 0.8],
+                colors: [0xFFFF_0000, 0xFF00_00FF]
+            )
+        )
+    }
+
+    func testPathExEnforcesSafetyBounds() throws {
+        let longDash = Array(repeating: 2, count: PageDrawing.maxDashLen + 16)
+        let dashJSON = longDash.map(String.init).joined(separator: ",")
+        let json = """
+            {"w":100,"h":100,"p":[
+              ["X",0,4278190080,"bad",0,[0,"bad",null,true],[ \(dashJSON) ],null,0,0,-2,
+                {"t":"l","c":[0,0,10,10],"s":[[-0.5,4294901760],[0.6,4278255360],[0.2,4278190335],[1.8,4294967295]]}],
+              ["X",0,4278190080,1,0,[],[],0,0,0,4,
+                {"t":"l","c":[0,0,10,10],"s":[[0,4294901760]]}]
+            ]}
+            """
+        let page = try PageDrawing.parse(json)
+        XCTAssertEqual(page.primitives.count, 2)
+
+        guard case .pathEx(_, _, let width, _, let ops, let dash, let offset, _, _, let miter, let grad) = page.primitives[0] else {
+            return XCTFail("expected bounded pathEx")
+        }
+        XCTAssertEqual(width, 0)
+        XCTAssertEqual(ops, [0, 0, 0, 0])
+        XCTAssertEqual(dash.count, PageDrawing.maxDashLen)
+        XCTAssertEqual(offset, 0)
+        XCTAssertEqual(miter, 4.0)
+        XCTAssertEqual(grad?.offsets, [0.0, 0.6, 0.6, 1.0])
+
+        guard case .pathEx(_, _, _, _, _, _, _, _, _, _, let droppedGrad) = page.primitives[1] else {
+            return XCTFail("expected pathEx with dropped gradient")
+        }
+        XCTAssertNil(droppedGrad)
     }
 
     func testAPictureIsDrawnTopRowFirstInAFrameWhoseOriginIsItsBottomLeftCorner() {
@@ -67,16 +177,17 @@ final class PageDrawingTests: XCTestCase {
     }
 
     func testEveryPaletteKeepsItsTextReadable() {
-        XCTAssertEqual(ArcaTheme.allCases.count, 10)
-        XCTAssertEqual(ArcaTheme.allCases.filter(\.isDark).count, 5)
+        XCTAssertEqual(ArcaTheme.allCases.count, 4)
+        XCTAssertEqual(ArcaTheme.allCases.filter(\.isDark).count, 2)
         for theme in ArcaTheme.allCases {
             let p = theme.palette
-            XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.textPrimary, p.background), 7, theme.rawValue)
-            XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.textPrimary, p.surface), 7, theme.rawValue)
+            XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.text, p.bg), 7, theme.rawValue)
+            XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.text, p.surface), 7, theme.rawValue)
+            XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.textSecondary, p.bg), 4.5, theme.rawValue)
             XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.textSecondary, p.surface), 4.5, theme.rawValue)
-            XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.textSecondary, p.surfaceSecondary), 4.5, theme.rawValue)
+            XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.textSecondary, p.surfaceAlt), 4.5, theme.rawValue)
             XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.accent, p.surface), 4.5, theme.rawValue)
-            XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.onAccent, p.accent), 4.5, theme.rawValue)
+            XCTAssertGreaterThanOrEqual(ArcaTheme.contrast(p.accentText, p.accent), 4.5, theme.rawValue)
             XCTAssertEqual(ArcaTheme(rawValue: theme.rawValue), theme, "the stored name finds the palette again")
         }
     }
