@@ -655,7 +655,7 @@ public final class CoreTest {
     static void capabilities() {
         String[] previews = {"Docx", "Xlsx", "Pptx", "Odt", "Ods", "Odp", "Doc", "Xls", "Ppt", "Pdf", "Msg",
             "Rtf", "PlainText", "Csv", "Tsv", "Markdown", "Vsdx", "Vsdm", "VisioTemplateOrStencil", "Vsd",
-            "AccessJet3", "AccessJet4", "AccessAce"};
+            "AccessJet3", "AccessJet4", "AccessAce", "Webp", "Tiff", "Svg", "Eml"};
         for (String f : previews) {
             check(Capabilities.canPreview(f), "preview of " + f);
         }
@@ -664,14 +664,17 @@ public final class CoreTest {
             check(!Capabilities.canPreview(f), "no preview of " + f);
         }
         String[] sterile = {"Docx", "Xlsx", "Pptx", "Docm", "Potx", "Vsdx", "Odt", "Ods", "Odp", "Pdf",
-            "Doc", "Xls", "Ppt", "Rtf", "Png", "Jpeg", "Gif", "Bmp"};
+            "Doc", "Xls", "Ppt", "Rtf", "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff", "Svg"};
         for (String f : sterile) {
             check(Capabilities.canSanitize(f), "sterile copy of " + f);
         }
-        String[] noSterile = {"Msg", "Csv", "Vsd", "Exe"};
+        String[] noSterile = {"Msg", "Eml", "Csv", "Vsd", "Exe"};
         for (String f : noSterile) {
             check(!Capabilities.canSanitize(f), "no sterile copy of " + f);
         }
+        check(Capabilities.isPicture("Webp") && Capabilities.isPicture("Tiff"), "Webp and Tiff are raster pictures");
+        check(!Capabilities.isPicture("Svg") && !Capabilities.isPicture("Eml"), "Svg and Eml are not raster pictures");
+        check(Capabilities.canRender("Svg") && !Capabilities.canRender("Eml"), "Svg renders page by page, Eml does not");
         try {
             Capabilities.previewFormats().add("Exe");
             check(false, "the set of previewable formats is mutable");
@@ -1227,6 +1230,18 @@ public final class CoreTest {
         eq(0, Colors.highlight(0xFF000000, 0xFF000000, white), "black behind black text hides it, so it is dropped");
         eq(0, Colors.highlight(0xFFFFFFFF, white, white), "white behind white text is dropped");
         eq(0, Colors.highlight(0, black, white), "no highlight");
+        // Two-arg highlight(color, dark): ensures >= 4.5:1 against the theme surface and preserves alpha.
+        eq(0, Colors.highlight(0, false), "zero color stays zero on light surface");
+        eq(0, Colors.highlight(0, true), "zero color stays zero on dark surface");
+        eq(0xFF0B6B63, Colors.highlight(0xFF0B6B63, false), "high-contrast brand teal kept on light surface");
+        eq(0xFF0B6B63, Colors.highlight(0x000B6B63, false), "absent alpha treated as opaque for non-zero color");
+        eq(0xFF4FD1C5, Colors.highlight(0xFF4FD1C5, true), "high-contrast brand teal kept on dark surface");
+        int lightAdj = Colors.highlight(0x80FFFFFF, false);
+        eq(0x80, (lightAdj >>> 24) & 0xFF, "alpha preserved on light adjustment");
+        check(Colors.contrast(lightAdj | 0xFF000000, white) >= 4.5, "adjusted light highlight reaches 4.5:1");
+        int darkAdj = Colors.highlight(0x80000000, true);
+        eq(0x80, (darkAdj >>> 24) & 0xFF, "alpha preserved on dark adjustment");
+        check(Colors.contrast(darkAdj | 0xFF000000, 0xFF191F24) >= 4.5, "adjusted dark highlight reaches 4.5:1");
     }
 
     static void pageDrawing() {
@@ -1467,26 +1482,36 @@ public final class CoreTest {
                 }
             }
         }
-        eq(5, Appearance.PER_GROUP, "five palettes in each group");
-        eq(10, Appearance.COUNT, "ten palettes");
+        eq(2, Appearance.PER_GROUP, "two palettes in each group");
+        eq(4, Appearance.COUNT, "four palettes");
+        eq(0, Appearance.LIGHT, "Light index");
+        eq(1, Appearance.PAPER, "Paper index");
+        eq(2, Appearance.DARK, "Dark index");
+        eq(3, Appearance.OLED, "OLED index");
         // Wild stored numbers are brought back into the group.
         eq(0, Appearance.choice(-3), "a negative choice");
         eq(Appearance.PER_GROUP - 1, Appearance.choice(99), "a choice past the end");
-        eq(Appearance.PER_GROUP + 4, Appearance.palette(true, 0, 99), "the last dark palette");
-        // Moving from the single palette of 0.5: what was chosen still looks the same.
-        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 0}), Arrays.toString(Appearance.fromLegacy(2, Appearance.MODE_SYSTEM)), "Obsidian: dark mode, first dark palette");
-        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 1, 0}), Arrays.toString(Appearance.fromLegacy(3, Appearance.MODE_DARK)), "Cashmere forces light");
-        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 2, 0}), Arrays.toString(Appearance.fromLegacy(4, Appearance.MODE_SYSTEM)), "the old light Sierra becomes Nordic Pearl");
-        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 3}), Arrays.toString(Appearance.fromLegacy(6, Appearance.MODE_SYSTEM)), "Desert Titanium");
-        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 2}), Arrays.toString(Appearance.fromLegacy(5, Appearance.MODE_LIGHT)), "Emerald SecOps");
-        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 0, 0}), Arrays.toString(Appearance.fromLegacy(1, Appearance.MODE_DARK)), "Alabaster Studio");
+        eq(Appearance.PER_GROUP + 1, Appearance.palette(true, 0, 99), "the last dark palette");
+        // Moving from the legacy single-palette setting of 0.5-0.8 into the four grounded themes.
+        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 1}), Arrays.toString(Appearance.fromLegacy(2, Appearance.MODE_SYSTEM)), "Obsidian: dark mode, OLED");
+        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 1, 0}), Arrays.toString(Appearance.fromLegacy(3, Appearance.MODE_DARK)), "Cashmere forces light, Paper");
+        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 0, 0}), Arrays.toString(Appearance.fromLegacy(4, Appearance.MODE_SYSTEM)), "old light Sierra maps to Light");
+        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 0}), Arrays.toString(Appearance.fromLegacy(6, Appearance.MODE_SYSTEM)), "Desert maps to Dark");
+        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 0}), Arrays.toString(Appearance.fromLegacy(5, Appearance.MODE_LIGHT)), "Emerald maps to Dark");
+        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 0, 0}), Arrays.toString(Appearance.fromLegacy(1, Appearance.MODE_DARK)), "Alabaster maps to Light");
         eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 0}), Arrays.toString(Appearance.fromLegacy(0, Appearance.MODE_DARK)), "Classic keeps the mode");
         eq(Arrays.toString(new int[] {Appearance.MODE_SYSTEM, 0, 0}), Arrays.toString(Appearance.fromLegacy(42, Appearance.MODE_SYSTEM)), "an unknown legacy number keeps the mode");
-        // Every legacy palette lands on a palette that exists, in the group its mode names.
+        // Every legacy palette lands on a valid theme in the group its resolved mode selects.
         for (int legacy = 0; legacy <= 6; legacy++) {
             int[] to = Appearance.fromLegacy(legacy, Appearance.MODE_SYSTEM);
-            int p = Appearance.palette(Appearance.dark(to[0], false), to[1], to[2]);
-            check(p >= 0 && p < Appearance.COUNT, "legacy " + legacy + " maps to a palette");
+            check(to[1] >= 0 && to[1] < Appearance.PER_GROUP, "legacy " + legacy + " light choice in range");
+            check(to[2] >= 0 && to[2] < Appearance.PER_GROUP, "legacy " + legacy + " dark choice in range");
+            for (int system = 0; system < 2; system++) {
+                boolean dark = Appearance.dark(to[0], system == 1);
+                int p = Appearance.palette(dark, to[1], to[2]);
+                check(p >= 0 && p < Appearance.COUNT, "legacy " + legacy + " maps to a palette");
+                check(Appearance.isDarkPalette(p) == dark, "legacy " + legacy + " preserves group polarity");
+            }
         }
     }
 

@@ -38,7 +38,9 @@ public final class Capabilities {
         // Access: the tables, schema, indexes and relationships as grids (the page view draws the relationship diagram); saved queries as rebuilt SQL; forms, reports, macros and modules are only listed
         "AccessJet3", "AccessJet4", "AccessAce",
         // Pictures: decoded in the sandbox, reduced, without their metadata
-        "Png", "Jpeg", "Gif", "Bmp",
+        "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff",
+        // Vector images and raw RFC 5322 / MIME emails
+        "Svg", "Eml",
         // Text
         "Rtf", "PlainText", "Csv", "Tsv", "Markdown");
 
@@ -49,11 +51,12 @@ public final class Capabilities {
         "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm", "Odp", "Ppt");
 
     /**
-     * Formats that can be drawn page by page: PDF, slides, sheets, Visio drawings, the relationship
-     * diagram of Access databases, and text documents laid out from their reading view.
+     * Formats that can be drawn page by page: PDF, SVG, slides, sheets, Visio drawings, the
+     * relationship diagram of Access databases, and text documents laid out from their reading
+     * view.
      */
     private static final Set<String> RENDER = set(
-        "Pdf",
+        "Pdf", "Svg",
         "Docx", "Docm", "Dotx", "Dotm", "Odt", "Rtf", "Doc",
         "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm", "Odp", "Ppt",
         "Xlsx", "Xlsm", "Xltx", "Xltm", "Ods", "Xls",
@@ -66,17 +69,19 @@ public final class Capabilities {
         "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm",
         "Vsdx", "Vsdm", "VisioTemplateOrStencil",
         "Odt", "Ods", "Odp", "Odg", "OdfOther",
-        // PDF is rebuilt from its pages
-        "Pdf",
+        // PDF is rebuilt from its pages; SVG is rebuilt as sterile vector markup
+        "Pdf", "Svg",
         // the binary Office formats and RTF come out as .docx / .xlsx / .pptx written from what
         // the viewer reads of them
         "Doc", "Xls", "Ppt", "Rtf",
         // a picture file comes out as a new PNG written from the decoded pixels
-        "Png", "Jpeg", "Gif", "Bmp");
+        // (Eml, like Msg, is preview-only until the Rust core implements sanitization)
+        "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff");
 
-    /** Whether {@code format} is a picture file (PNG, JPEG, GIF, BMP). */
+    /** Whether {@code format} is a raster picture file (PNG, JPEG, GIF, BMP, WebP, TIFF). */
     public static boolean isPicture(String format) {
-        return "Png".equals(format) || "Jpeg".equals(format) || "Gif".equals(format) || "Bmp".equals(format);
+        return "Png".equals(format) || "Jpeg".equals(format) || "Gif".equals(format)
+            || "Bmp".equals(format) || "Webp".equals(format) || "Tiff".equals(format);
     }
 
     /** Whether the engine can build a safe preview of {@code format}. */

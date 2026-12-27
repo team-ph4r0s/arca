@@ -19,11 +19,9 @@ import org.arca.viewer.Stats;
 
 /** Appearance, language and privacy options. Nothing here leaves the device. */
 public final class SettingsScreen extends Screen {
-    /** The names of the palettes of each group, in the order of {@code ui.Theme}. */
-    private static final int[] LIGHT_NAMES = {R.string.palette_alabaster, R.string.palette_cashmere,
-        R.string.palette_nordic, R.string.palette_sage, R.string.palette_rose};
-    private static final int[] DARK_NAMES = {R.string.palette_obsidian, R.string.palette_sierra,
-        R.string.palette_emerald, R.string.palette_desert, R.string.palette_amethyst};
+    /** The names of the themes of each group, in the order of {@code ui.Theme}. */
+    private static final int[] LIGHT_NAMES = {R.string.palette_light, R.string.palette_paper};
+    private static final int[] DARK_NAMES = {R.string.palette_dark, R.string.palette_oled};
 
     public SettingsScreen(MainActivity act) {
         super(act);
@@ -79,17 +77,6 @@ public final class SettingsScreen extends Screen {
         if (mode == Prefs.THEME_SYSTEM) {
             look.addView(ui.text(R.string.settings_palette_system_note, Ui.CAPTION));
         }
-        look.addView(ui.space(12));
-        look.addView(toggle(R.string.settings_glass, R.string.settings_glass_desc, Prefs.glass(act),
-            new CompoundButton.OnCheckedChangeListener() {
-                @Override
-                public void onCheckedChanged(CompoundButton b, boolean on) {
-                    if (on != Prefs.glass(act)) {
-                        Prefs.setGlass(act, on);
-                        act.recreate();
-                    }
-                }
-            }));
         look.addView(ui.space(12));
         look.addView(ui.text(R.string.settings_language, Ui.SMALL));
         look.addView(chips(new int[] {R.string.lang_system, R.string.lang_ru, R.string.lang_en},

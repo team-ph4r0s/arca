@@ -291,68 +291,14 @@ fn there_are_thirty_texts_and_they_go_round_in_order() {
     assert!(seen.iter().all(|s| *s));
 }
 
-// ------------------------------------------------------------------------------------------
-// The Android table must agree with the Rust table (count, order, wording and privacy note).
-
+// Home-screen nagging donation cards (`support_msg_01..30`) were removed in v1.0.0;
+// support stays calmly on the About screen (AGPLv3 §7).
 const JAVA: &str =
     include_str!("../../../../android/app/src/main/java/org/arca/viewer/Reminders.java");
-const STRINGS_EN: &str = include_str!("../../../../android/app/src/main/res/values/strings.xml");
-const STRINGS_RU: &str = include_str!("../../../../android/app/src/main/res/values-ru/strings.xml");
-
-fn java_items() -> Vec<String> {
-    JAVA.lines()
-        .filter_map(|l| l.trim().strip_prefix("R.string.support_msg_"))
-        .filter(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
-        .map(|rest| format!("support_msg_{}", rest.trim_end_matches(',')))
-        .collect()
-}
-
-fn string_of<'a>(xml: &'a str, name: &str) -> &'a str {
-    let key = format!("<string name=\"{name}\">");
-    let start = xml.find(&key).unwrap_or_else(|| panic!("missing string {name}")) + key.len();
-    let end = xml[start..].find("</string>").unwrap();
-    &xml[start..start + end]
-}
 
 #[test]
-fn the_java_table_matches_the_rust_table() {
-    let items = java_items();
-    assert_eq!(items.len(), MESSAGE_COUNT, "Reminders.java and reminder.rs disagree on the count");
-    for (i, name) in items.iter().enumerate() {
-        assert_eq!(*name, format!("support_msg_{:02}", i + 1), "order of the table");
-    }
-}
-
-#[test]
-fn every_text_exists_in_both_languages_and_is_unique() {
-    let items = java_items();
-    for xml in [STRINGS_EN, STRINGS_RU] {
-        let mut seen = std::collections::HashSet::new();
-        for name in &items {
-            let s = string_of(xml, name);
-            assert!(s.chars().count() > 40, "{name} is too short to be a message");
-            assert!(seen.insert(s.to_owned()), "{name} repeats another message");
-            // No counter is quoted (the text never depends on how the app was used): the only
-            // percent sign allowed is the escaped literal "%%".
-            assert!(!s.replace("%%", "").contains('%'), "{name}: format specifier");
-            // The reminder only points at the About screen, where the full address is shown first.
-            assert!(!s.contains("0x") && !s.contains("bc1") && !s.contains("http"), "{name}");
-        }
-    }
-}
-
-#[test]
-fn the_privacy_note_states_the_zero_telemetry_promise() {
-    let en = string_of(STRINGS_EN, "support_msg_privacy");
-    let ru = string_of(STRINGS_RU, "support_msg_privacy");
-    for (text, words) in [
-        (en, ["no internet access", "zero telemetry", "zero ads"]),
-        (ru, ["не имеет доступа к интернету", "не собирает телеметрию", "не показывает рекламу"]),
-    ] {
-        for w in words {
-            assert!(text.contains(w), "privacy note lacks {w:?}: {text}");
-        }
-    }
+fn android_has_no_nagging_support_messages() {
+    assert!(!JAVA.contains("R.string.support_msg_"));
 }
 
 #[test]

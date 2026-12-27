@@ -379,6 +379,10 @@ public final class Fmt {
             case "Csv": return "csv";
             case "Tsv": return "tsv";
             case "Markdown": return "md";
+            case "Svg": return "svg";
+            case "Eml": return "eml";
+            case "Webp": return "webp";
+            case "Tiff": return "tiff";
             case "Png": case "Jpeg": case "Gif": case "Bmp": return "png";
             default: return "";
         }
@@ -395,6 +399,10 @@ public final class Fmt {
             case "Ppsx": case "Ppsm": return "application/vnd.openxmlformats-officedocument.presentationml.slideshow";
             case "Potx": case "Potm": return "application/vnd.openxmlformats-officedocument.presentationml.template";
             case "Vsdx": case "Vsdm": return "application/vnd.ms-visio.drawing";
+            case "Svg": return "image/svg+xml";
+            case "Eml": return "message/rfc822";
+            case "Webp": return "image/webp";
+            case "Tiff": return "image/tiff";
             case "Png": case "Jpeg": case "Gif": case "Bmp": return "image/png";
             default: return "application/octet-stream";
         }

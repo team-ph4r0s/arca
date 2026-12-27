@@ -67,15 +67,6 @@ public final class Ui {
         return Theme.color(context, res);
     }
 
-    /** Whether the translucent "liquid glass" panels are on. */
-    public boolean glass() {
-        return Theme.glass(context);
-    }
-
-    private boolean nightMode() {
-        return Theme.dark(context);
-    }
-
     public String str(int res) {
         return context.getString(res);
     }
@@ -143,10 +134,9 @@ public final class Ui {
         Typeface face = Typeface.DEFAULT;
         switch (style) {
             case HEADLINE:
-                // The one display face of the app: a serif, set a little tight.
                 size = 26;
-                face = Typeface.create("serif", Typeface.BOLD);
-                tracking = -0.01f;
+                face = Typeface.create("sans-serif-medium", Typeface.BOLD);
+                tracking = -0.015f;
                 break;
             case TITLE:
                 size = 18;
@@ -221,27 +211,21 @@ public final class Ui {
         return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, null);
     }
 
-    /** A rounded card with an outline, padded. */
+    /** A rounded card with a subtle hairline outline, padded. */
     public LinearLayout card() {
         LinearLayout l = vbox();
-        if (glass()) {
-            Theme.applyGlass(l, color(R.color.arca_surface), color(R.color.arca_primary), nightMode(), dp(22), true);
-        } else {
-            l.setBackground(rounded(color(R.color.arca_surface), color(R.color.arca_outline), 18));
-        }
+        l.setBackground(Theme.surfaceDrawable(context, color(R.color.arca_surface),
+            color(R.color.arca_outline), dp(16)));
         int p = dp(18);
         l.setPadding(p, p, p, p);
         return l;
     }
 
-    /**
-     * Gives a bar that sits against the edge of the screen (the header, the bottom bar of a reader)
-     * its material: flat surface colour, or glass without the light edge all around.
-     */
+    /** Gives a bar that sits against the edge of the screen a solid surface fill. */
     public void bar(View v, boolean raised) {
-        if (glass()) {
-            Theme.applyGlass(v, color(R.color.arca_surface), color(R.color.arca_primary), nightMode(),
-                raised ? dp(18) : 0, false);
+        if (raised) {
+            v.setBackground(Theme.surfaceDrawable(context, color(R.color.arca_surface),
+                color(R.color.arca_outline), dp(16)));
         } else {
             v.setBackgroundColor(color(R.color.arca_surface));
         }
@@ -250,11 +234,7 @@ public final class Ui {
     /** A card with custom fill and no outline (verdict banners). */
     public LinearLayout banner(int fillColorRes) {
         LinearLayout l = vbox();
-        if (glass()) {
-            Theme.applyGlass(l, color(fillColorRes), color(R.color.arca_primary), nightMode(), dp(24), true);
-        } else {
-            l.setBackground(rounded(color(fillColorRes), 0, 20));
-        }
+        l.setBackground(rounded(color(fillColorRes), 0, 16));
         int p = dp(16);
         l.setPadding(p, p, p, p);
         return l;

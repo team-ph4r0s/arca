@@ -37,7 +37,6 @@ public final class Prefs {
     private static final String K_PALETTE = "palette";
     private static final String K_PALETTE_LIGHT = "palette_light";
     private static final String K_PALETTE_DARK = "palette_dark";
-    private static final String K_GLASS = "glass";
     private static final String K_LANG = "lang";
     private static final String K_TEXT = "text_scale";
     private static final String K_ZOOM = "zoom_pct";
@@ -49,7 +48,7 @@ public final class Prefs {
      * a time of day of the last reminder. {@link #purgeLegacy} deletes them at start so that
      * nothing of the old timeline survives an update.
      */
-    private static final String[] LEGACY_KEYS = {"passport", "doc_count", "threat_count", "next_reminder", "last_reminder"};
+    private static final String[] LEGACY_KEYS = {"passport", "doc_count", "threat_count", "next_reminder", "last_reminder", "glass"};
     private static final String K_STATS = "stats";
     private static final String K_STATS_ON = "stats_on";
     private static final String K_REMINDERS = "reminders";
@@ -107,15 +106,6 @@ public final class Prefs {
 
     public static void setPaletteDark(Context c, int choice) {
         sp(c).edit().putInt(K_PALETTE_DARK, Appearance.choice(choice)).apply();
-    }
-
-    /** Whether the translucent "liquid glass" panels are on (off by default). */
-    public static boolean glass(Context c) {
-        return sp(c).getBoolean(K_GLASS, false);
-    }
-
-    public static void setGlass(Context c, boolean on) {
-        sp(c).edit().putBoolean(K_GLASS, on).apply();
     }
 
     public static int lang(Context c) {

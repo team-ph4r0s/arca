@@ -210,10 +210,14 @@
     <string name="format_gif">GIF picture</string>
     <string name="format_jpeg">JPEG picture</string>
     <string name="format_png">PNG picture</string>
+    <string name="format_svg">SVG image</string>
+    <string name="format_eml">Email message (EML)</string>
+    <string name="format_webp">WebP image</string>
+    <string name="format_tiff">TIFF image</string>
     <string name="explain_more">More: step-by-step analysis</string>
     <string name="explain_less">Hide the analysis</string>
-    <string name="explain_part1">1. WHAT IT IS AND WHAT IT CAN LEAD TO</string>
-    <string name="explain_part2">2. STEP BY STEP (NOTHING IS RUN)</string>
-    <string name="explain_part3">3. ADDRESSES, PATHS AND CALLS</string>
-    <string name="explain_part4">4. SOURCE TEXT (PLAIN TEXT)</string>
+    <string name="explain_part1">1. What it is and what it can lead to</string>
+    <string name="explain_part2">2. Step by step (nothing is run)</string>
+    <string name="explain_part3">3. Addresses, paths and calls</string>
+    <string name="explain_part4">4. Source text (plain text)</string>
 </resources>

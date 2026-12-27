@@ -100,6 +100,8 @@
                 <data android:mimeType="application/vnd.ms-outlook" />
                 <data android:mimeType="application/vnd.visio" />
                 <data android:mimeType="application/vnd.ms-visio.drawing" />
+                <data android:mimeType="application/vnd.ms-access" />
+                <data android:mimeType="application/x-msaccess" />
                 <data android:mimeType="application/rtf" />
                 <data android:mimeType="text/rtf" />
                 <data android:mimeType="application/pdf" />
@@ -107,6 +109,10 @@
                 <data android:mimeType="text/csv" />
                 <data android:mimeType="text/tab-separated-values" />
                 <data android:mimeType="text/markdown" />
+                <data android:mimeType="image/svg+xml" />
+                <data android:mimeType="image/webp" />
+                <data android:mimeType="image/tiff" />
+                <data android:mimeType="message/rfc822" />
             </intent-filter>
 
             <!-- Messengers and mail clients often hand a document over as a generic binary type,
@@ -152,6 +158,11 @@
                 <data android:pathPattern=".*\\.[vV][sS][dD]" />
                 <data android:pathPattern=".*\\.[aA][cC][cC][dD][bB]" />
                 <data android:pathPattern=".*\\.[mM][dD][bB]" />
+                <data android:pathPattern=".*\\.[sS][vV][gG]" />
+                <data android:pathPattern=".*\\.[eE][mM][lL]" />
+                <data android:pathPattern=".*\\.[wW][eE][bB][pP]" />
+                <data android:pathPattern=".*\\.[tT][iI][fF]" />
+                <data android:pathPattern=".*\\.[tT][iI][fF][fF]" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -189,6 +200,14 @@
                 <data android:pathPattern=".*\\.[vV][sS][dD][xX]" />
                 <data android:pathPattern=".*\\.[vV][sS][dD][mM]" />
                 <data android:pathPattern=".*\\.[mM][sS][gG]" />
+                <data android:pathPattern=".*\\.[vV][sS][dD]" />
+                <data android:pathPattern=".*\\.[aA][cC][cC][dD][bB]" />
+                <data android:pathPattern=".*\\.[mM][dD][bB]" />
+                <data android:pathPattern=".*\\.[sS][vV][gG]" />
+                <data android:pathPattern=".*\\.[eE][mM][lL]" />
+                <data android:pathPattern=".*\\.[wW][eE][bB][pP]" />
+                <data android:pathPattern=".*\\.[tT][iI][fF]" />
+                <data android:pathPattern=".*\\.[tT][iI][fF][fF]" />
             </intent-filter>
 
             <!-- "Share": any file may be sent here to be checked; a file that is not a document

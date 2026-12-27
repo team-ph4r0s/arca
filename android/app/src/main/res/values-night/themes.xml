@@ -2,6 +2,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only
      Additional terms under AGPLv3 section 7: see LICENSE_ADDITIONAL_TERMS.md in the repository root. -->
 <resources>
+    <!-- Dark base theme; navigation bar icon contrast is set at runtime on API 27+. -->
     <style name="Theme.Arca" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/arca_bg</item>
         <item name="android:colorBackground">@color/arca_bg</item>
