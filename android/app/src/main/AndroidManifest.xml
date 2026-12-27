@@ -88,6 +88,8 @@
                 <data android:mimeType="application/vnd.ms-excel" />
                 <data android:mimeType="application/vnd.ms-excel.sheet.macroEnabled.12" />
                 <data android:mimeType="application/vnd.ms-excel.sheet.macroenabled.12" />
+                <data android:mimeType="application/vnd.ms-excel.template.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-excel.template.macroenabled.12" />
                 <data android:mimeType="application/vnd.ms-excel.sheet.binary.macroEnabled.12" />
                 <data android:mimeType="application/vnd.ms-excel.sheet.binary.macroenabled.12" />
                 <data android:mimeType="application/vnd.ms-excel.addin.macroEnabled.12" />
@@ -110,6 +112,8 @@
                 <data android:mimeType="application/vnd.ms-outlook" />
                 <data android:mimeType="application/vnd.visio" />
                 <data android:mimeType="application/vnd.ms-visio.drawing" />
+                <data android:mimeType="application/vnd.ms-visio.drawing.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-visio.drawing.macroenabled.12" />
                 <data android:mimeType="application/vnd.ms-access" />
                 <data android:mimeType="application/x-msaccess" />
                 <data android:mimeType="application/rtf" />

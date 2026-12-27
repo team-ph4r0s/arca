@@ -176,6 +176,8 @@ targets:
       - path: ShareExtension
         excludes:
           - Info.plist
+      - path: App/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
     # Hand-written ShareExtension/Info.plist is referenced via INFOPLIST_FILE (no `info:` block,
     # so XcodeGen never overwrites its NSExtension activation rules). No App Group / Push / iCloud
     # entitlements are required, keeping unsigned CI builds (`CODE_SIGNING_ALLOWED=NO`) green.

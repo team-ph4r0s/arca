@@ -529,7 +529,7 @@ macOS и Xcode 15+. Rust-часть `arca-ffi` входит в общий worksp
 
 | крейт | версия | лицензия | назначение |
 |---|---|---|---|
-| `wasmi`, `wasmi_core`, `wasmi_ir`, `wasmi_collections` | 2.0.0 | MIT/Apache-2.0 | интерпретатор Wasm |
+| `wasmi`, `wasmi_core`, `wasmi_ir`, `wasmi_collections` | 2.0.6 | MIT/Apache-2.0 | интерпретатор Wasm |
 | `wasmparser` | 0.228.0 | Apache-2.0 WITH LLVM-exception / Apache-2.0 / MIT | валидация модулей |
 | `miniz_oxide` + `adler2` | 0.9.1 / 2.0.1 | MIT/Zlib/Apache-2.0 | DEFLATE (крейт `forbid(unsafe_code)`) |
 | `zeroize` | 1.9.1 | Apache-2.0/MIT | обнуление памяти (`arca-sandbox`, `arca-engine`, `arca-ffi` и, с раунда 0.2.2, `arca-container` — для ключей AES/RC4; а значит и для Wasm-гостя) |
@@ -599,7 +599,7 @@ macOS и Xcode 15+. Rust-часть `arca-ffi` входит в общий worksp
 ## 9. Сборка и проверка
 
 Rust-часть (кроме целей Apple) собирается на любом Linux; на Windows — в WSL (Ubuntu), в каталоге внутри
-Linux, а не в `/mnt/c`. Шаги подготовки — в [README](../README.md#сборка) и [RELEASING](RELEASING.md).
+Linux, а не в `/mnt/c`. Шаги подготовки — в [README](../README.md#сборка-и-тестирование) и [RELEASING](RELEASING.md).
 
 ```sh
 cargo fmt --all --check

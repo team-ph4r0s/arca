@@ -101,7 +101,7 @@ ARCA_BUILD_TOOLS=36.0.0 bash tools/android/check-reproducible-apk.sh
 ### Порядок публикации
 
 1. **Загрузка артефакта:** в консоли RuStore загружается подписанный `.apk` (например, `arca-1.0.0.apk` из GitHub Releases) либо `.aab` после его сборки. При выборе подписи собственным ключом команды пакет остаётся совместимым по обновлениям с GitHub Releases и PharosSuite.
-2. **Политика конфиденциальности (152-ФЗ):** карточка приложения в RuStore требует публичную ссылку на политику конфиденциальности и обработки персональных данных в соответствии с 152-ФЗ. В репозитории под неё зарезервирован документ `docs/PRIVACY.md` (убедитесь, что файл добавлен в ветку публикации и размещён по доступному HTTPS-адресу перед отправкой на модерацию). Содержание политики отражает факт полного отсутствия сети, телеметрии, серверов и передачи персональных данных.
+2. **Политика конфиденциальности (152-ФЗ):** карточка приложения в RuStore требует публичную ссылку на политику конфиденциальности и обработки персональных данных в соответствии с 152-ФЗ. В репозитории присутствует документ `docs/PRIVACY.md` (перед отправкой на модерацию разместите его по доступному HTTPS-адресу). Содержание политики отражает факт полного отсутствия сети, телеметрии, серверов и передачи персональных данных.
 3. **Разрешения и описание:** указать отсутствие разрешений, офлайн-работу, поддержку Android 8.0–16 (`minSdk 26`, `targetSdk 36`), а также не заявлять «100 % защиту от всех угроз».
 4. **Проверка пакета:** до отправки сверить `arca-1.0.0.verify.txt` и пройти ручной список проверок из раздела «Проверка на устройствах».
 
@@ -140,8 +140,8 @@ ARCA_BUILD_TOOLS=36.0.0 bash tools/android/check-reproducible-apk.sh
 
 ### Подготовка артефакта и метаданных
 
-- **Сборка AAB:** для формирования `.aab` без Gradle используется скрипт `tools/android/build-aab.sh` (на базе `bundletool` поверх тех же скомпилированных ресурсов, DEX и нативных библиотек; перед подачей убедитесь, что скрипт добавлен в репозиторий и проверен локальной установкой через `bundletool build-apks`).
-- **Метаданные магазина (Fastlane):** описания, журналы изменений и скриншоты для автоматизированной загрузки размещаются в `fastlane/metadata/android/` (перед запуском публикации проверьте наличие каталога и актуальность локалей `ru-RU` и `en-US`).
+- **Сборка AAB:** для формирования `.aab` без Gradle в репозитории есть скрипт `tools/android/build-aab.sh` (на базе `bundletool` поверх тех же скомпилированных ресурсов, DEX и нативных библиотек; перед подачей проверьте сборку локальной установкой через `bundletool build-apks`).
+- **Метаданные магазина (Fastlane):** описания, журналы изменений и скриншоты для автоматизированной загрузки находятся в `fastlane/metadata/android/` (локали `ru-RU` и `en-US`; перед запуском публикации проверьте актуальность текстов и материалов).
 - **Выравнивание 16 КиБ и targetSdk:** оба требования Google Play уже выполняются — `targetSdk 36`, нативные библиотеки выровнены по 16 КиБ (`-Wl,-z,max-page-size=16384`, `zipalign -f -P 16 4`, проверка `arca-devtools elf-check`).
 
 ### Data Safety и политики
@@ -198,7 +198,7 @@ Arca v1.0.0 (`org.arca.viewer`) targets six distribution channels with zero netw
 
 1. **GitHub Releases** — primary channel with signed `.apk`, `.apk.sha256`, `.unsigned.sha256`, verification report, and reproducible checks (`tools/check-reproducible.sh`, `tools/android/check-reproducible-apk.sh`). Official cert SHA-256: `3b3b819dea6a02ffdea05ac7ce53df9b2bdf004dac3082c048557383cfaf737e`.
 2. **PharosSuite** — direct verified catalog (`pharos-suite://app/arca`) with pinned cert SHA-256, constant-time checksum verification, downgrade protection, and fail-closed `INTERNET` permission rejection (`docs/PHAROS_SUITE_INTEGRATION.md`).
-3. **RuStore** — available now for `.apk`/`.aab` upload with a 152-FZ privacy policy (`docs/PRIVACY.md` to be published and linked at submission).
+3. **RuStore** — available now for `.apk`/`.aab` upload with a 152-FZ privacy policy (`docs/PRIVACY.md`, present in this checkout; publish at an HTTPS URL and link it at submission).
 4. **F-Droid** — recipe template in `docs/fdroid/org.arca.viewer.yml` (`AGPL-3.0-only`, no anti-features, no Gradle, offline locked Cargo build, reproducible verification option). Confirm the exact tag commit SHA before submitting to `fdroiddata`.
-5. **Google Play** — `.aab` bundle (`tools/android/build-aab.sh`, planned/pending in this checkout), `fastlane/metadata/android/` (pending), Data Safety set to no data collected and no data shared, 16 KiB alignment and `targetSdk 36` already met, Play App Signing decision required.
+5. **Google Play** — `.aab` bundle (`tools/android/build-aab.sh`), `fastlane/metadata/android/` (`ru-RU` and `en-US` present in this checkout), Data Safety set to no data collected and no data shared, 16 KiB alignment and `targetSdk 36` already met, Play App Signing decision required.
 6. **Apple App Store / TestFlight** — XcodeGen spec in `app/project.yml` with `AppIcon`, `ShareExtension`, and `PrivacyInfo.xcprivacy` declaring no tracking and no collected data (`Data Not Collected`), plus legal review of AGPLv3 compatibility and export compliance (`ITSAppUsesNonExemptEncryption: false`).
