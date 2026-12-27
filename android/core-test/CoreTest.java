@@ -235,7 +235,12 @@ public final class CoreTest {
         eq("docx", Fmt.extensionOf("Docm"), "macro-enabled maps to macro-free extension");
         eq("", Fmt.extensionOf("Executable"), "unknown format has no extension");
         check(Fmt.mimeOf("Docx").endsWith("wordprocessingml.document"), "docx MIME");
-        eq("application/octet-stream", Fmt.mimeOf("Pdf"), "generic MIME");
+        eq("application/pdf", Fmt.mimeOf("Pdf"), "PDF MIME");
+        eq("application/vnd.oasis.opendocument.text", Fmt.mimeOf("Odt"), "ODT MIME");
+        eq("application/vnd.oasis.opendocument.spreadsheet", Fmt.mimeOf("Ods"), "ODS MIME");
+        eq("application/vnd.oasis.opendocument.presentation", Fmt.mimeOf("Odp"), "ODP MIME");
+        eq("application/vnd.oasis.opendocument.graphics", Fmt.mimeOf("Odg"), "ODG MIME");
+        eq("application/octet-stream", Fmt.mimeOf("Executable"), "generic MIME");
         eq("png", Fmt.extensionOf("Jpeg"), "the copy of a picture is a PNG");
         eq("image/png", Fmt.mimeOf("Gif"), "PNG MIME");
         eq("smil", Fmt.extensionOf("Smil"), "SMIL extension");

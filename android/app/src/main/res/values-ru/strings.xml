@@ -372,6 +372,7 @@
     <string name="diag_selftest_summary">Пройдено: %1$d из %2$d · %3$d мс</string>
     <string name="diag_step_ok">Пройдено</string>
     <string name="diag_step_failed">Ошибка</string>
+    <string name="diag_step_ms">%1$d мс</string>
     <string name="diag_step_guest_integrity">Целостность модуля песочницы</string>
     <string name="diag_step_ooxml_tracker_scan">Поиск скрытых трекеров (OOXML)</string>
     <string name="diag_step_pdf_active_neutralize">Блокировка активного содержимого (PDF)</string>

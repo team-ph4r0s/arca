@@ -187,6 +187,7 @@ public final class HomeScreen extends Screen {
                     card.addView(ui.space(10));
                 }
                 row = ui.hbox();
+                row.setGravity(Gravity.TOP);
                 row.setBaselineAligned(false);
                 card.addView(row, ui.fillWidth());
                 inRow = 0;

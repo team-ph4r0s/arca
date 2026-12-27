@@ -403,6 +403,11 @@ public final class Fmt {
             case "Ppsx": case "Ppsm": return "application/vnd.openxmlformats-officedocument.presentationml.slideshow";
             case "Potx": case "Potm": return "application/vnd.openxmlformats-officedocument.presentationml.template";
             case "Vsdx": case "Vsdm": return "application/vnd.ms-visio.drawing";
+            case "Pdf": return "application/pdf";
+            case "Odt": return "application/vnd.oasis.opendocument.text";
+            case "Ods": return "application/vnd.oasis.opendocument.spreadsheet";
+            case "Odp": return "application/vnd.oasis.opendocument.presentation";
+            case "Odg": return "application/vnd.oasis.opendocument.graphics";
             case "Svg": return "image/svg+xml";
             case "Eml": return "message/rfc822";
             case "Smil": return "application/smil+xml";

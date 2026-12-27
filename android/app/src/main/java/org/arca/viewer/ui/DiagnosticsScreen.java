@@ -225,11 +225,12 @@ public final class DiagnosticsScreen extends Screen {
 
     private View selfTestStepRow(Model.SelfTestStep s) {
         String title = stepTitle(s.name);
+        String duration = ui.str(R.string.diag_step_ms, s.ms);
         LinearLayout row = ui.hbox();
         row.setGravity(Gravity.TOP);
         row.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
         row.setContentDescription(title + ", "
-            + ui.str(s.ok ? R.string.diag_step_ok : R.string.diag_step_failed) + ", " + s.ms + " ms");
+            + ui.str(s.ok ? R.string.diag_step_ok : R.string.diag_step_failed) + ", " + duration);
 
         ImageView icon = ui.icon(s.ok ? R.drawable.ic_verdict_clean : R.drawable.ic_verdict_danger,
             s.ok ? R.color.arca_safe : R.color.arca_danger, 18);
@@ -253,7 +254,7 @@ public final class DiagnosticsScreen extends Screen {
         midLp.rightMargin = ui.dp(12);
         row.addView(mid, midLp);
 
-        TextView ms = ui.text(s.ms + " ms", Ui.MONO);
+        TextView ms = ui.text(duration, Ui.MONO);
         ms.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         ms.setTextColor(ui.color(R.color.arca_on_surface_variant));
         ms.setSingleLine(true);
