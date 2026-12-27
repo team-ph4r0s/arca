@@ -60,35 +60,69 @@ public final class DocumentSession: Sendable {
 
 /// The outcome of one preview run, kept so that the viewer can cut slices of items from it.
 ///
-/// Owns the native outcome handle and releases it when it goes away.
+/// Owns the native outcome handle and releases it safely on ``close()`` or deallocation.
 public final class PreviewSession: @unchecked Sendable {
+    private struct State: Sendable {
+        let outcome: Int64
+        var closed: Bool = false
+    }
+
     public let meta: PreviewMeta
     /// What the sandbox spent on the preview run (fuel, peak memory, wall time).
     public let diagnostics: RunDiagnostics
-    private let outcome: Int64
+    private let state: OSAllocatedUnfairLock<State>
 
     init(outcome: Int64, meta: PreviewMeta, diagnostics: RunDiagnostics) {
-        self.outcome = outcome
+        self.state = OSAllocatedUnfairLock(initialState: State(outcome: outcome))
         self.meta = meta
         self.diagnostics = diagnostics
     }
 
     deinit {
-        arca_outcome_free(outcome)
+        close()
+    }
+
+    /// Releases the preview outcome handle immediately. Safe to call more than once.
+    ///
+    /// Waits for any in-flight item read to complete before freeing the handle; subsequent reads
+    /// throw ``ArcaError/badHandle``.
+    public func close() {
+        state.withLock { s in
+            if !s.closed {
+                s.closed = true
+                arca_outcome_free(s.outcome)
+            }
+        }
     }
 
     /// A slice of the items of one section; an empty array past the end.
     public func items(section: UInt32, from: UInt64, count: UInt32) throws -> [PreviewItem] {
-        var buf = ArcaBuffer(data: nil, len: 0)
-        let status = arca_outcome_preview_items(outcome, section, from, count, &buf)
-        defer { arca_buffer_free(buf) }
-        guard status == ArcaStatusCode.ok else {
-            throw ArcaError(code: status)
+        let data = try state.withLock { s -> Data in
+            guard !s.closed else {
+                throw ArcaError.badHandle
+            }
+            var buf = ArcaBuffer(data: nil, len: 0)
+            let status = arca_outcome_preview_items(s.outcome, section, from, count, &buf)
+            defer { arca_buffer_free(buf) }
+            guard status == ArcaStatusCode.ok else {
+                throw ArcaError(code: status)
+            }
+            guard let ptr = buf.data, buf.len > 0 else {
+                return Data()
+            }
+            return Data(bytes: ptr, count: buf.len)
         }
-        guard let ptr = buf.data, buf.len > 0 else {
+        guard !data.isEmpty else {
             return []
         }
-        return try ArcaEngine.decodeItems(Data(bytes: ptr, count: buf.len))
+        return try ArcaEngine.decodeItems(data)
+    }
+
+    /// Loads a slice of preview items off the caller's executor (for example, off `@MainActor`).
+    public func loadItems(section: UInt32, from: UInt64, count: UInt32) async throws -> [PreviewItem] {
+        try await Task.detached(priority: .userInitiated) {
+            try self.items(section: section, from: from, count: count)
+        }.value
     }
 }
 
@@ -133,6 +167,24 @@ public actor ArcaEngine {
         arca_has_guest() != 0
     }
 
+    /// Pre-verifies and prepares the embedded parser module on a utility queue.
+    ///
+    /// Non-fatal: returns silently if initialization fails or no guest is embedded.
+    public func preloadGuest() async {
+        do {
+            try ensureInitialized()
+        } catch {
+            return
+        }
+        await Task.detached(priority: .utility) {
+            let status = arca_preload_guest()
+            if status == ArcaStatusCode.notReady {
+                return
+            }
+            _ = status
+        }.value
+    }
+
     // MARK: - Document Ingestion
 
     /// Ingests a document from an in-memory byte buffer.
@@ -173,26 +225,43 @@ public actor ArcaEngine {
             }
         }
 
-        // Opened here, without following a symbolic link at the last step, and checked on the open
-        // descriptor (not on the path, which could be swapped in between): a regular file only.
-        let fd = fileURL.path.withCString { cPath in
-            open(cPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        var coordinatorError: NSError?
+        var readResult: Result<Int64, ArcaError> = .failure(.io)
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: fileURL, options: .withoutChanges, error: &coordinatorError) { coordinatedURL in
+            // Opened here, without following a symbolic link at the last step, and checked on the open
+            // descriptor (not on the path, which could be swapped in between): a regular file only.
+            let fd = coordinatedURL.path.withCString { cPath in
+                open(cPath, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            }
+            guard fd >= 0 else {
+                readResult = .failure(.io)
+                return
+            }
+            var info = stat()
+            guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+                close(fd)
+                readResult = .failure(.io)
+                return
+            }
+            // The engine takes the descriptor over and closes it.
+            let readCount = arca_doc_read_fd(docHandle, fd)
+            if readCount >= 0 {
+                readResult = .success(readCount)
+            } else {
+                readResult = .failure(ArcaError(handleOrCode: readCount))
+            }
         }
-        guard fd >= 0 else {
-            throw ArcaError.io
-        }
-        var info = stat()
-        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
-            close(fd)
-            throw ArcaError.io
-        }
-        // The engine takes the descriptor over and closes it.
-        let readCount = arca_doc_read_fd(docHandle, fd)
 
-        guard readCount >= 0 else {
-            throw ArcaError(handleOrCode: readCount)
+        if coordinatorError != nil {
+            throw ArcaError.io
         }
-        return session
+        switch readResult {
+        case .success:
+            return session
+        case .failure(let error):
+            throw error
+        }
     }
 
     /// Ingests a document from a POSIX file descriptor, taking ownership and closing it.
@@ -251,10 +320,12 @@ public actor ArcaEngine {
     /// for afterwards is cut from the same run instead of starting the sandbox again.
     public func openPreview(
         document: DocumentSession,
+        revealHidden: Bool = false,
         password: String? = nil
     ) async throws -> PreviewSession {
         try applyPassword(password, to: document)
-        let outcome = try await runOperation(op: ARCA_OP_PREVIEW, flags: ArcaFlag.previewAll, document: document)
+        let flags: Int32 = revealHidden ? ArcaFlag.revealHidden : 0
+        let outcome = try await runOperation(op: ARCA_OP_PREVIEW, flags: flags, document: document)
         do {
             let metaData = try fetchBufferData { arca_outcome_preview_meta(outcome, $0) }
             let diagData = try fetchBufferData { arca_outcome_info(outcome, $0) }
@@ -270,7 +341,7 @@ public actor ArcaEngine {
     }
 
     /// Fetches a paginated page of preview items (one preview run per call; the viewer uses
-    /// ``openPreview(document:password:)`` and ``PreviewSession/items(section:from:count:)``).
+    /// ``openPreview(document:revealHidden:password:)`` and ``PreviewSession/loadItems(section:from:count:)``).
     public func previewItems(
         document: DocumentSession,
         section: UInt32,
@@ -349,6 +420,9 @@ public actor ArcaEngine {
 
     /// Decodes an embedded image inside the memory-safe sandbox into RGBA pixels.
     public func decodeImage(document: DocumentSession, imageId: Int) async throws -> DecodedImage {
+        guard imageId >= 0, imageId < Int(Int32.max) else {
+            throw ArcaError.badArgument
+        }
         let outcome = try await runOperation(op: ARCA_OP_IMAGE, flags: Int32(imageId), document: document)
         defer { arca_outcome_free(outcome) }
 

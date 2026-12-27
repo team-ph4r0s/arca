@@ -21,6 +21,8 @@ public struct RunStyle: OptionSet, Sendable, Hashable {
     public static let hidden = RunStyle(rawValue: 128)
     public static let deleted = RunStyle(rawValue: 256)
     public static let inserted = RunStyle(rawValue: 512)
+    /// Viewer-generated text (for example reconstructed SQL), not present verbatim in the document.
+    public static let synthetic = RunStyle(rawValue: 1024)
 }
 
 /// A slice of styled text within a paragraph.
@@ -29,7 +31,7 @@ public struct TextRun: Sendable, Hashable, Identifiable {
 
     public let text: String
     public let style: RunStyle
-    /// Optional packed RGB colours emitted by the engine (0xRRGGBB).
+    /// Optional packed ARGB colours emitted by the engine (`0xFFRRGGBB`, `nil` when absent or alpha is 0).
     public let foregroundColor: UInt32?
     public let backgroundColor: UInt32?
     /// Font scale in percent (100 is the document's normal size).
@@ -66,18 +68,45 @@ public struct Paragraph: Sendable, Hashable {
     public let marker: String
     /// Formatted runs.
     public let runs: [TextRun]
+    /// Left indent in points.
+    public let indentLeft: Double
+    /// Extra indent of the first line in points (negative for a hanging indent).
+    public let indentFirst: Double
+    /// Line spacing in percent of single (0 means single).
+    public let lineSpacing: Int
+    /// Border colour as packed `0xAARRGGBB` (0 means none).
+    public let border: Int
 
-    public init(style: String = "Body", align: Int = 0, level: Int = 0, marker: String = "", runs: [TextRun] = []) {
+    public init(
+        style: String = "Body",
+        align: Int = 0,
+        level: Int = 0,
+        marker: String = "",
+        runs: [TextRun] = [],
+        indentLeft: Double = 0,
+        indentFirst: Double = 0,
+        lineSpacing: Int = 0,
+        border: Int = 0
+    ) {
         self.style = style
         self.align = align
         self.level = level
         self.marker = marker
         self.runs = runs
+        self.indentLeft = indentLeft
+        self.indentFirst = indentFirst
+        self.lineSpacing = lineSpacing
+        self.border = border
     }
 
     /// Concatenated plain text content.
     public var plainText: String {
         runs.map(\.text).joined()
+    }
+
+    /// Whether any run contains viewer-synthesized text rather than document content.
+    public var hasSynthetic: Bool {
+        runs.contains { $0.style.contains(.synthetic) }
     }
 }
 
@@ -167,12 +196,20 @@ public struct GridRow: Sendable, Hashable {
 
 /// Safe placeholder for an embedded image (decoded only on demand inside the sandbox).
 public struct ImagePlaceholder: Sendable, Hashable {
+    /// Sentinel matching `arca_preview::model::IMAGE_NONE` (`u32::MAX`).
+    public static let imageNone: Int = Int(UInt32.max)
+
     public let alt: String
     public let media: String
     public let byteSize: Int64
     public let isExternal: Bool
-    /// Engine identifier to fetch RGBA raster via `ARCA_OP_IMAGE`.
+    /// Engine identifier to fetch RGBA raster via `ARCA_OP_IMAGE`, or `ImagePlaceholder.imageNone`.
     public let imageId: Int
+
+    /// Whether `imageId` is safe to pass to `ARCA_OP_IMAGE` (`Int32` flags).
+    public var hasValidImageId: Bool {
+        imageId >= 0 && imageId < Int(Int32.max)
+    }
 
     public init(alt: String, media: String, byteSize: Int64, isExternal: Bool, imageId: Int) {
         self.alt = alt
@@ -281,7 +318,7 @@ extension PreviewItem {
             let media = try stringValue(jsonObject["media"], kind: kind, field: "media") ?? ""
             let bytes = try int64Value(jsonObject["bytes"], kind: kind, field: "bytes") ?? 0
             let ext = try boolValue(jsonObject["ext"], kind: kind, field: "ext") ?? false
-            let imgId = try intValue(jsonObject["id"], kind: kind, field: "id") ?? -1
+            let imgId = imageIdValue(jsonObject["id"])
             return .image(ImagePlaceholder(alt: alt, media: media, byteSize: bytes, isExternal: ext, imageId: imgId))
         case "r":
             return .horizontalRule
@@ -295,6 +332,13 @@ extension PreviewItem {
         let align = try intValue(m["a"], kind: kind, field: "a") ?? 0
         let level = try intValue(m["l"], kind: kind, field: "l") ?? 0
         let marker = try stringValue(m["m"], kind: kind, field: "m") ?? ""
+        let rawIndentLeft = try doubleValue(m["il"], kind: kind, field: "il") ?? 0
+        let indentLeft = max(0, min(2000, rawIndentLeft))
+        let rawIndentFirst = try doubleValue(m["if"], kind: kind, field: "if") ?? 0
+        let indentFirst = max(-2000, min(2000, rawIndentFirst))
+        let rawLineSpacing = try intValue(m["ls"], kind: kind, field: "ls") ?? 0
+        let lineSpacing = max(0, min(500, rawLineSpacing))
+        let border = Int(UInt32(truncatingIfNeeded: (m["bd"] as? NSNumber)?.uint64Value ?? 0))
         var runs: [TextRun] = []
         guard let rawRuns = m["r"] as? [Any] else {
             throw DecodingError.invalidField(kind: kind, field: "r")
@@ -305,13 +349,15 @@ extension PreviewItem {
             }
             let styleBits = values.count > 1 ? try requiredInt(values[1], kind: kind, field: "r.style") : 0
             let href = values.count > 2 ? (values[2] as? String) : nil
-            let foreground = values.count > 3 ? try requiredUInt(values[3], kind: kind, field: "r.fg") : nil
-            let background = values.count > 4 ? try requiredUInt(values[4], kind: kind, field: "r.bg") : nil
+            let foreground = values.count > 3 ? try optionalColor(values[3], kind: kind, field: "r.fg") : nil
+            let background = values.count > 4 ? try optionalColor(values[4], kind: kind, field: "r.bg") : nil
             let scale = values.count > 5 ? try requiredUInt(values[5], kind: kind, field: "r.scale") : nil
             runs.append(TextRun(text: text, style: RunStyle(rawValue: styleBits), href: href,
                                 foregroundColor: foreground, backgroundColor: background, fontScale: scale))
         }
-        return Paragraph(style: style, align: align, level: level, marker: marker, runs: runs)
+        return Paragraph(
+            style: style, align: align, level: level, marker: marker, runs: runs,
+            indentLeft: indentLeft, indentFirst: indentFirst, lineSpacing: lineSpacing, border: border)
     }
 
     private static func stringValue(_ value: Any?, kind: String, field: String) throws -> String? {
@@ -338,6 +384,30 @@ extension PreviewItem {
         return number.int64Value
     }
 
+    private static func doubleValue(_ value: Any?, kind: String, field: String) throws -> Double? {
+        guard let value else { return nil }
+        guard !(value is Bool), let number = value as? NSNumber else {
+            throw DecodingError.invalidField(kind: kind, field: field)
+        }
+        let result = number.doubleValue
+        return result.isFinite ? result : 0
+    }
+
+    private static func imageIdValue(_ value: Any?) -> Int {
+        guard let value, !(value is Bool), let number = value as? NSNumber else {
+            return ImagePlaceholder.imageNone
+        }
+        let numeric = number.doubleValue
+        guard numeric.isFinite, numeric >= 0, numeric < Double(UInt32.max) else {
+            return ImagePlaceholder.imageNone
+        }
+        let id = number.int64Value
+        guard id >= 0, id < Int64(Int32.max) else {
+            return ImagePlaceholder.imageNone
+        }
+        return Int(id)
+    }
+
     private static func requiredInt(_ value: Any, kind: String, field: String) throws -> Int {
         guard let result = try intValue(value, kind: kind, field: field) else {
             throw DecodingError.invalidField(kind: kind, field: field)
@@ -346,9 +416,16 @@ extension PreviewItem {
     }
 
     private static func requiredUInt(_ value: Any, kind: String, field: String) throws -> UInt32 {
-        let number = try requiredInt(value, kind: kind, field: field)
-        guard number >= 0 else { throw DecodingError.invalidField(kind: kind, field: field) }
+        guard let number = try int64Value(value, kind: kind, field: field), number >= 0 else {
+            throw DecodingError.invalidField(kind: kind, field: field)
+        }
         return UInt32(clamping: number)
+    }
+
+    private static func optionalColor(_ value: Any, kind: String, field: String) throws -> UInt32? {
+        let raw = try requiredUInt(value, kind: kind, field: field)
+        // Packed ARGB (`0xFFRRGGBB`): 0 or alpha 0 means "use the viewer's own / none".
+        return (raw >> 24) != 0 ? raw : nil
     }
 
     private static func intArray(_ value: Any?, kind: String, field: String) throws -> [Int] {

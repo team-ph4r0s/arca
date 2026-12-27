@@ -2,6 +2,10 @@
 // Additional terms under AGPLv3 section 7: see LICENSE_ADDITIONAL_TERMS.md in the repository root.
 
 import SwiftUI
+#if canImport(UIKit)
+import Combine
+import UIKit
+#endif
 
 /// The scene of the Arca document viewer.
 ///
@@ -10,17 +14,41 @@ import SwiftUI
 @MainActor
 public struct ArcaScene: Scene {
     @StateObject private var state = AppState()
+    @Environment(\.scenePhase) private var scenePhase
 
     public init() {}
 
     public var body: some Scene {
         WindowGroup {
-            RootView()
-                .environmentObject(state)
-                .onOpenURL { url in
-                    // Handles "Open with Arca" from Files, Mail, AirDrop, Telegram
-                    state.openDocument(from: url)
+            ZStack {
+                RootView()
+                    .environmentObject(state)
+
+                if scenePhase != .active && state.screenProtection {
+                    privacyVeil
                 }
+            }
+            .onOpenURL { url in
+                // Handles "Open with Arca" from Files, Mail, AirDrop, Telegram
+                state.openDocument(from: url)
+            }
+            .task {
+                await state.preloadIfNeeded()
+            }
+            #if canImport(UIKit)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                state.trimMemory()
+            }
+            #endif
         }
+    }
+
+    private var privacyVeil: some View {
+        ZStack {
+            state.theme.background.ignoresSafeArea()
+            ArcaGlyph(.lock, size: 40, color: state.theme.textSecondary)
+        }
+        .accessibilityElement(children: .ignore)
+        .allowsHitTesting(true)
     }
 }

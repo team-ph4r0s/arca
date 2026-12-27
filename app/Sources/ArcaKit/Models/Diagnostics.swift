@@ -21,11 +21,11 @@ public struct RunDiagnostics: Decodable, Sendable, Equatable {
     }
 
     private struct Stats: Codable {
-        let fuel: Int64
-        let fuelLimit: Int64
-        let peakMemory: Int64
-        let slices: Int64
-        let wallMs: Int64
+        let fuel: Int64?
+        let fuelLimit: Int64?
+        let peakMemory: Int64?
+        let slices: Int64?
+        let wallMs: Int64?
     }
 
     /// Memberwise initializer (a struct with a custom `init(from:)` gets none synthesized).
@@ -124,6 +124,8 @@ public struct ExifFacts: Codable, Sendable, Equatable {
     public let hasThumbnail: Bool
     public let hasGps: Bool
     public let position: String?
+    /// Whether a free-text field (description, user comment, or Windows metadata) is present.
+    public let hasFreeText: Bool
 
     enum CodingKeys: String, CodingKey {
         case make, model, software, datetime, artist, copyright, owner, orientation
@@ -132,11 +134,64 @@ public struct ExifFacts: Codable, Sendable, Equatable {
         case hasThumbnail = "thumbnail"
         case hasGps = "gps"
         case position
+        case hasFreeText = "freeText"
+    }
+
+    public init(
+        make: String = "",
+        model: String = "",
+        software: String = "",
+        datetime: String = "",
+        artist: String = "",
+        copyright: String = "",
+        owner: String = "",
+        orientation: Int = 1,
+        hasSerial: Bool = false,
+        hasMakerNote: Bool = false,
+        hasThumbnail: Bool = false,
+        hasGps: Bool = false,
+        position: String? = nil,
+        hasFreeText: Bool = false
+    ) {
+        self.make = make
+        self.model = model
+        self.software = software
+        self.datetime = datetime
+        self.artist = artist
+        self.copyright = copyright
+        self.owner = owner
+        self.orientation = orientation
+        self.hasSerial = hasSerial
+        self.hasMakerNote = hasMakerNote
+        self.hasThumbnail = hasThumbnail
+        self.hasGps = hasGps
+        self.position = position
+        self.hasFreeText = hasFreeText
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        make = try c.decodeIfPresent(String.self, forKey: .make) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        software = try c.decodeIfPresent(String.self, forKey: .software) ?? ""
+        datetime = try c.decodeIfPresent(String.self, forKey: .datetime) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        copyright = try c.decodeIfPresent(String.self, forKey: .copyright) ?? ""
+        owner = try c.decodeIfPresent(String.self, forKey: .owner) ?? ""
+        let rawOrientation = try c.decodeIfPresent(Int.self, forKey: .orientation) ?? 1
+        orientation = max(1, min(8, rawOrientation))
+        hasSerial = try c.decodeIfPresent(Bool.self, forKey: .hasSerial) ?? false
+        hasMakerNote = try c.decodeIfPresent(Bool.self, forKey: .hasMakerNote) ?? false
+        hasThumbnail = try c.decodeIfPresent(Bool.self, forKey: .hasThumbnail) ?? false
+        hasGps = try c.decodeIfPresent(Bool.self, forKey: .hasGps) ?? false
+        position = try c.decodeIfPresent(String.self, forKey: .position)
+        hasFreeText = try c.decodeIfPresent(Bool.self, forKey: .hasFreeText) ?? false
     }
 }
 
 /// Metadata describing an image rasterized by the sandbox.
 public struct ImageFacts: Codable, Sendable, Equatable {
+    /// Raster picture format: `"Png"`, `"Jpeg"`, `"Gif"`, `"Bmp"`, `"Webp"`, or `"Tiff"`.
     public let format: String
     public let width: Int
     public let height: Int
@@ -147,13 +202,61 @@ public struct ImageFacts: Codable, Sendable, Equatable {
     public let frames: Int
     public let trailingBytes: Int64
     public let metadataBytes: Int64
+    /// Bytes that no decoder could explain (private chunks, gaps, or non-zero padding).
+    public let unaccountedBytes: Int64
     public let exif: ExifFacts?
 
     enum CodingKeys: String, CodingKey {
         case format, width, height, srcWidth, srcHeight, bits, flags, frames
         case trailingBytes = "trailing"
         case metadataBytes
+        case unaccountedBytes = "unaccounted"
         case exif
+    }
+
+    public init(
+        format: String = "",
+        width: Int = 0,
+        height: Int = 0,
+        srcWidth: Int = 0,
+        srcHeight: Int = 0,
+        bits: Int = 0,
+        flags: Int = 0,
+        frames: Int = 1,
+        trailingBytes: Int64 = 0,
+        metadataBytes: Int64 = 0,
+        unaccountedBytes: Int64 = 0,
+        exif: ExifFacts? = nil
+    ) {
+        self.format = format
+        self.width = width
+        self.height = height
+        self.srcWidth = srcWidth
+        self.srcHeight = srcHeight
+        self.bits = bits
+        self.flags = flags
+        self.frames = max(1, frames)
+        self.trailingBytes = trailingBytes
+        self.metadataBytes = metadataBytes
+        self.unaccountedBytes = unaccountedBytes
+        self.exif = exif
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        format = try c.decodeIfPresent(String.self, forKey: .format) ?? ""
+        width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+        srcWidth = try c.decodeIfPresent(Int.self, forKey: .srcWidth) ?? 0
+        srcHeight = try c.decodeIfPresent(Int.self, forKey: .srcHeight) ?? 0
+        bits = try c.decodeIfPresent(Int.self, forKey: .bits) ?? 0
+        flags = try c.decodeIfPresent(Int.self, forKey: .flags) ?? 0
+        let rawFrames = try c.decodeIfPresent(Int.self, forKey: .frames) ?? 1
+        frames = max(1, rawFrames)
+        trailingBytes = try c.decodeIfPresent(Int64.self, forKey: .trailingBytes) ?? 0
+        metadataBytes = try c.decodeIfPresent(Int64.self, forKey: .metadataBytes) ?? 0
+        unaccountedBytes = try c.decodeIfPresent(Int64.self, forKey: .unaccountedBytes) ?? 0
+        exif = try c.decodeIfPresent(ExifFacts.self, forKey: .exif)
     }
 }
 

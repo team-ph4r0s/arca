@@ -24,9 +24,9 @@ public enum ArcaError: Int32, Error, Equatable, Sendable, LocalizedError {
     case encrypted = 6
     /// Operation failed after acceptance (e.g. sanitization verification failed).
     case failed = 7
-    /// WebAssembly guest exhausted its CPU fuel, stack, or memory ceiling.
+    /// Isolated parser exceeded its processing or memory limit.
     case resourceLimit = 8
-    /// Internal engine or sandbox fault.
+    /// Internal viewer engine fault.
     case fault = 9
     /// Handle does not correspond to an active document, job, or outcome.
     case badHandle = 10
@@ -38,7 +38,7 @@ public enum ArcaError: Int32, Error, Equatable, Sendable, LocalizedError {
     case notReady = 13
     /// Provided password failed to decrypt the document.
     case wrongPassword = 14
-    /// The sterile copy of a document opened with a password would not be encrypted; ask first.
+    /// The clean copy of a document opened with a password would not be encrypted; ask first.
     case decryptedCopyRefused = 15
     /// Unknown error status code.
     case unknown = -1
@@ -65,39 +65,39 @@ public enum ArcaError: Int32, Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .ok:
-            return "Operation successful"
+            return "Completed."
         case .cancelled:
-            return "Operation was cancelled by the user"
+            return "Cancelled."
         case .timeout:
-            return "Processing timed out"
+            return "Opening took too long and was stopped."
         case .tooLarge:
-            return "Document exceeds size limit"
+            return "This file is too large to open."
         case .rejected:
-            return "Document rejected as hostile or corrupted"
+            return "This file could not be opened because it looks unsafe or damaged."
         case .unsupported:
-            return "Unsupported document format"
+            return "This file format is not supported."
         case .encrypted:
-            return "Document is password protected"
+            return "This document is locked with a password."
         case .failed:
-            return "Operation failed during processing"
+            return "The document could not be processed."
         case .resourceLimit:
-            return "Resource limit exceeded (possible decompression bomb)"
+            return "This file requires too much memory to open safely."
         case .fault:
-            return "Internal sandbox fault"
+            return "Arca encountered an internal error."
         case .badHandle:
-            return "Invalid or expired document session"
+            return "This document is no longer open."
         case .io:
-            return "File access error"
+            return "The file could not be read or saved."
         case .badArgument:
-            return "Invalid argument"
+            return "An invalid request was passed to the viewer."
         case .notReady:
-            return "Security engine is not ready"
+            return "Arca is still getting ready. Try again in a moment."
         case .wrongPassword:
-            return "Incorrect password"
+            return "That password did not open this document."
         case .decryptedCopyRefused:
-            return "The sterile copy would not be encrypted: the user must agree first"
+            return "Confirm that the clean copy can be saved without a password."
         case .unknown:
-            return "Unknown security engine error"
+            return "Arca could not finish this action."
         }
     }
 }
