@@ -439,10 +439,10 @@ fn transform_gradient(g: Gradient, view: Mat) -> Gradient {
         }
         GradientKind::Radial => {
             let (x0, y0) = view.apply(f64::from(c[0]), f64::from(c[1]));
-            let (x1, y1) = view.apply(f64::from(c[3]), f64::from(c[4]));
-            let r0 = (f64::from(c[2]) * rscale).max(0.0);
+            let (x1, y1) = view.apply(f64::from(c[2]), f64::from(c[3]));
+            let r0 = (f64::from(c[4]) * rscale).max(0.0);
             let r1 = (f64::from(c[5]) * rscale).max(0.0);
-            [f(x0), f(y0), f(r0), f(x1), f(y1), f(r1)]
+            [f(x0), f(y0), f(x1), f(y1), f(r0), f(r1)]
         }
     };
     Gradient { kind: g.kind, coords, stops: g.stops }
@@ -638,7 +638,7 @@ mod tests {
         };
         let rad = Gradient {
             kind: GradientKind::Radial,
-            coords: [10.0, 20.0, 5.0, 30.0, 40.0, 25.0],
+            coords: [10.0, 20.0, 30.0, 40.0, 5.0, 25.0],
             stops: vec![GradientStop { offset: 1.0, color: 0xFF00_00FF }],
         };
         r.fill_gradient([[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]], lin);
@@ -653,7 +653,7 @@ mod tests {
         }
         match m.prims.get(1) {
             Some(Prim::PathEx { gradient: Some(g), .. }) => {
-                assert_eq!(g.coords, [10.0, 80.0, 5.0, 30.0, 60.0, 25.0]);
+                assert_eq!(g.coords, [10.0, 80.0, 30.0, 60.0, 5.0, 25.0]);
             }
             other => panic!("{other:?}"),
         }

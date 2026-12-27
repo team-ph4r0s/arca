@@ -28,15 +28,13 @@ mod table;
 use std::collections::HashMap;
 
 use crate::model::{
-    Block, IMAGE_NONE, ImageInfo, PageSetup, ParaStyle, Paragraph, Preview, Section, SectionKind,
+    Block, IMAGE_NONE, ImageInfo, PageSetup, ParaStyle, Paragraph, Preview, SectionKind,
 };
 use crate::page::{MAX_PRIMS, PageModel, Prim};
 use crate::slide_draw::{RunStyle, text_width};
 use crate::{PreviewError, PreviewPolicy};
 
-use layout::{
-    A4, BODY, DIM, Deco, MARGIN, ParaBox, SLIDE, SLIDE_MARGIN, boxes_height, finite_or, layout_para,
-};
+use layout::{A4, BODY, DIM, Deco, MARGIN, ParaBox, boxes_height, finite_or, layout_para};
 #[cfg(test)]
 use layout::{DEFAULT_TABLE_BORDER, INK, TABLE_BORDERLESS};
 use table::{image_deco, picture_label, picture_size};
@@ -629,55 +627,6 @@ fn text_pages(p: &Preview, natural: HashMap<u32, (u32, u32)>) -> (PageList, bool
     pager.finish()
 }
 
-/// One slide as one page; the text shrinks until it fits.
-fn slide_page(section: &Section) -> (Vec<Prim>, bool) {
-    let mut base = 20.0f32;
-    let mut result: Option<Vec<Prim>> = None;
-    let mut overflow = false;
-    let first_is_title = matches!(
-        section.blocks.first(),
-        Some(Block::Para(p)) if matches!(p.style, ParaStyle::Title | ParaStyle::Heading1)
-    );
-    let synthetic_title = (!first_is_title && !section.name.trim().is_empty()).then(|| {
-        let mut t = Paragraph::plain(section.name.trim());
-        t.style = ParaStyle::Title;
-        t
-    });
-    for _ in 0..8 {
-        let mut pager = Pager::new(SLIDE, SLIDE_MARGIN, true);
-        if let Some(title) = &synthetic_title {
-            let w = pager.col_width();
-            let b = layout_para(title, SLIDE_MARGIN, w, base);
-            pager.put_para(b, SLIDE_MARGIN, w);
-        }
-        if !pager.full() {
-            pager.blocks(&section.blocks, base);
-        }
-        overflow = pager.overflow;
-        let (mut pages, _) = pager.finish();
-        let prims = if pages.is_empty() { Vec::new() } else { pages.remove(0).0 };
-        result = Some(prims);
-        if !overflow || base <= 8.0 {
-            break;
-        }
-        base *= 0.85;
-    }
-    let mut prims = result.unwrap_or_default();
-    if prims.len() < MAX_PRIMS {
-        // The edge of the slide.
-        Deco::Rect {
-            x: 6.0,
-            y: 6.0,
-            w: SLIDE.0 - 12.0,
-            h: SLIDE.1 - 12.0,
-            fill: 0,
-            stroke: 0xFFBB_BBBB,
-        }
-        .emit_owned(0.0, 0.0, &mut prims);
-    }
-    (prims, overflow)
-}
-
 fn model(
     width: f32,
     height: f32,
@@ -735,25 +684,6 @@ pub(crate) fn render_text_page(
     }
     let (prims, size) = pages.swap_remove(index);
     Ok(model(size.0, size.1, index, count, prims, cut))
-}
-
-/// Slide `index` (from 0) of a binary presentation, laid out from its reading view.
-///
-/// # Errors
-/// Whatever the preview reports; [`PreviewError::Malformed`] for a slide that does not exist.
-pub(crate) fn render_slide_page(
-    data: &[u8],
-    index: usize,
-    policy: &PreviewPolicy,
-) -> Result<PageModel, PreviewError> {
-    let preview = crate::preview(data, policy)?;
-    let slides: Vec<&Section> =
-        preview.sections.iter().filter(|s| s.kind == SectionKind::Slide).collect();
-    let Some(section) = slides.get(index) else {
-        return Err(PreviewError::Malformed("the document has no such page".into()));
-    };
-    let (prims, cut) = slide_page(section);
-    Ok(model(SLIDE.0, SLIDE.1, index, slides.len(), prims, cut))
 }
 
 #[cfg(test)]

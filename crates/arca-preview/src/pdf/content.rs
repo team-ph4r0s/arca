@@ -934,7 +934,7 @@ impl Interp<'_, '_> {
                 #[allow(clippy::cast_possible_truncation)]
                 (
                     GradientKind::Radial,
-                    [px0 as f32, py0 as f32, sr0 as f32, px1 as f32, py1 as f32, sr1 as f32],
+                    [px0 as f32, py0 as f32, px1 as f32, py1 as f32, sr0 as f32, sr1 as f32],
                 )
             }
             _ => {
@@ -2583,7 +2583,7 @@ mod tests {
             Some(Prim::PathEx { gradient: Some(g), .. }) => {
                 assert_eq!(g.kind, GradientKind::Radial);
                 assert_eq!(g.stops.len(), 3);
-                assert_eq!(g.coords, [50.0, 50.0, 0.0, 50.0, 50.0, 40.0]);
+                assert_eq!(g.coords, [50.0, 50.0, 50.0, 50.0, 0.0, 40.0]);
             }
             other => panic!("expected radial gradient: {other:?}"),
         }

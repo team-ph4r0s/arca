@@ -9,12 +9,8 @@ use crate::slide_draw::{RunStyle, text_width};
 
 /// A4 in points.
 pub(super) const A4: (f32, f32) = (595.0, 842.0);
-/// Slides are laid out on a 4:3 sheet.
-pub(super) const SLIDE: (f32, f32) = (720.0, 540.0);
 /// Margin of a text page.
 pub(super) const MARGIN: f32 = 56.0;
-/// Margin of a slide.
-pub(super) const SLIDE_MARGIN: f32 = 40.0;
 /// Size of body text in points.
 pub(super) const BODY: f32 = 11.0;
 /// Colour of text and rules the document does not colour.

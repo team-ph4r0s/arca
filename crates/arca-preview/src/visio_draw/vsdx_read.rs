@@ -188,6 +188,11 @@ fn effect_of(name: &str) -> Option<bool> {
     }
 }
 
+fn is_zero_effect(raw: &str) -> bool {
+    let t = raw.trim();
+    matches!(t, "" | "0" | "0.0" | "false" | "False") || t.parse::<f64>().is_ok_and(|f| f == 0.0)
+}
+
 impl Build {
     fn frame(&mut self, kind: FrameKind, tag: &Tag<'_>) {
         let mut s = Sheet {
@@ -221,7 +226,7 @@ impl Build {
         let v = tag.attr("V");
         // The effects that are not drawn are noticed whatever the cell holds.
         if let Some(d3) = effect_of(&n)
-            && v.as_deref().is_some_and(|x| !matches!(x.trim(), "" | "0" | "0.0"))
+            && v.as_deref().is_some_and(|x| !is_zero_effect(x))
             && let Some(s) = self.sheet()
         {
             if d3 {
@@ -798,7 +803,7 @@ impl Handler for ThemeReader {
             }
             "varColor1" | "varColor2" | "varColor3" | "varColor4" | "varColor5" | "varColor6"
             | "varColor7" => {
-                let n = local.bytes().last().map_or(1, |b| usize::from(b - b'0'));
+                let n = local.bytes().last().map_or(1, |b| usize::from(b.saturating_sub(b'0')));
                 self.slot = Some((true, n.saturating_sub(1)));
             }
             "srgbClr" | "sysClr" => {

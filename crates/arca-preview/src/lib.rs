@@ -75,6 +75,8 @@ mod tests_hardening;
 #[cfg(test)]
 mod tests_notice_details;
 #[cfg(test)]
+mod tests_wave10;
+#[cfg(test)]
 mod tests_wave8;
 #[cfg(test)]
 mod tests_wave9;
@@ -287,7 +289,7 @@ pub fn render_page(
             FileFormat::Vsd => visio_draw::render_visio_page(data, index, policy),
             FileFormat::Xls => sheet_draw::render_workbook_page(data, index, policy),
             FileFormat::Doc => word_draw::render_text_page(data, index, policy),
-            FileFormat::Ppt => word_draw::render_slide_page(data, index, policy),
+            FileFormat::Ppt => ppt::draw::render_ppt_slide(data, index, policy),
             other => Err(PreviewError::Unsupported(other)),
         },
         arca_xray::format::Magic::Text if detect::format_of(data, policy) == FileFormat::Svg => {

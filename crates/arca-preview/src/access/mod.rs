@@ -994,6 +994,6 @@ fn date(v: f64) -> String {
 #[cfg(test)]
 mod samples_tests;
 #[cfg(test)]
-mod synthetic_tests;
+pub(crate) mod synthetic_tests;
 #[cfg(test)]
 mod tests;

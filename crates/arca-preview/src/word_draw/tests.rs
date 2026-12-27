@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{Cell, Row, Run, Table, style};
+use crate::model::{Cell, Row, Run, Section, Table, style};
 use crate::page::op;
 use crate::testkit::{docx, docx_with, rels};
 

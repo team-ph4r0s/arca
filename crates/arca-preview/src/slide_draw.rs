@@ -17,7 +17,10 @@
 
 use crate::detect::{self, Doc};
 use crate::model::FileFormat;
-use crate::page::{MAX_PATH_NUMBERS, MAX_PRIMS, PageModel, Prim, op, style as pstyle};
+use crate::page::{
+    Gradient, GradientKind, MAX_DASH_LEN, MAX_GRADIENT_STOPS, MAX_PATH_NUMBERS, MAX_PRIMS,
+    PageModel, Prim, cap, join, op, style as pstyle,
+};
 use crate::sink::{CleanCounts, clean_text};
 use crate::xml::{Ev, Reader, XmlError, XmlLimits, unescape};
 use crate::{PreviewError, PreviewPolicy};
@@ -68,6 +71,65 @@ fn fade(color: u32, k: f64) -> u32 {
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let a = a.round() as u32;
     (a.min(255) << 24) | (color & 0x00FF_FFFF)
+}
+
+/// Keeps only strictly positive, finite dash lengths (even count, at most [`MAX_DASH_LEN`]).
+fn sanitize_dash(raw: Vec<f32>) -> Vec<f32> {
+    let mut out: Vec<f32> = raw
+        .into_iter()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| f32c(f64::from(v).clamp(0.05, 10_000.0)))
+        .take(MAX_DASH_LEN)
+        .collect();
+    if !out.len().is_multiple_of(2) {
+        if out.len() * 2 <= MAX_DASH_LEN {
+            let copy = out.clone();
+            out.extend(copy);
+        } else {
+            out.pop();
+        }
+    }
+    out
+}
+
+/// Transforms a gradient's geometry by `m`, clamps stops/offsets, and applies `opacity`.
+/// Uses the canonical [`crate::page::Gradient`] layout `[x0, y0, x1, y1, r0, r1]`.
+fn sanitize_gradient(mut g: Gradient, m: &Mat, opacity: f64) -> Option<Gradient> {
+    if g.stops.is_empty() {
+        return None;
+    }
+    g.stops.truncate(MAX_GRADIENT_STOPS);
+    for stop in &mut g.stops {
+        stop.offset = if stop.offset.is_finite() { stop.offset.clamp(0.0, 1.0) } else { 0.0 };
+        stop.color = fade(stop.color, opacity);
+    }
+    if g.stops.iter().all(|s| s.color >> 24 == 0) {
+        return None;
+    }
+    let c = g.coords;
+    g.coords = match g.kind {
+        GradientKind::Linear => {
+            let (x0, y0) = m.apply(f64::from(c[0]), f64::from(c[1]));
+            let (x1, y1) = m.apply(f64::from(c[2]), f64::from(c[3]));
+            [f32c(x0), f32c(y0), f32c(x1), f32c(y1), 0.0, 0.0]
+        }
+        GradientKind::Radial => {
+            let (x0, y0) = m.apply(f64::from(c[0]), f64::from(c[1]));
+            let (x1, y1) = m.apply(f64::from(c[2]), f64::from(c[3]));
+            let det = (m.a * m.d - m.b * m.c).abs();
+            let rscale = if det.is_finite() && det > 0.0 {
+                det.sqrt()
+            } else {
+                let (sx, sy) = m.axis_scales();
+                (sx * sy).sqrt()
+            };
+            let rscale = if rscale.is_finite() { rscale.clamp(0.0, MAX_COORD) } else { 1.0 };
+            let r0 = fin((f64::from(c[4]) * rscale).max(0.0));
+            let r1 = fin((f64::from(c[5]) * rscale).max(0.0));
+            [f32c(x0), f32c(y0), f32c(x1), f32c(y1), f32c(r0), f32c(r1)]
+        }
+    };
+    Some(g)
 }
 
 /// An affine transform; `then` applies `self` first (same convention as the PDF recorder).
@@ -267,6 +329,131 @@ impl Canvas {
         self.numbers += ops.len();
         let width = if width.is_finite() { width.clamp(0.0, 1_000.0) } else { 0.0 };
         self.push(Prim::Path { ops, fill, stroke, width: f32c(width), even_odd });
+    }
+
+    /// Encodes `segs` transformed by `m` into page path operations, enforcing per-path and
+    /// per-page number budgets.
+    fn encode_path(&mut self, segs: &[Seg], m: &Mat) -> Vec<f32> {
+        let mut ops: Vec<f32> = Vec::with_capacity(segs.len().min(1024) * 3);
+        for s in segs {
+            let need = match s {
+                Seg::M(..) | Seg::L(..) => 3,
+                Seg::C(..) => 7,
+                Seg::Z => 1,
+            };
+            if ops.len() + need > MAX_PATH_NUMBERS
+                || self.numbers + ops.len() + need > MAX_PAGE_NUMBERS
+            {
+                self.full = true;
+                break;
+            }
+            match *s {
+                Seg::M(x, y) => {
+                    let (x, y) = m.apply(x, y);
+                    ops.extend([op::MOVE, f32c(x), f32c(y)]);
+                }
+                Seg::L(x, y) => {
+                    let (x, y) = m.apply(x, y);
+                    ops.extend([op::LINE, f32c(x), f32c(y)]);
+                }
+                Seg::C(x1, y1, x2, y2, x, y) => {
+                    let (a, b) = m.apply(x1, y1);
+                    let (c, d) = m.apply(x2, y2);
+                    let (e, f) = m.apply(x, y);
+                    ops.extend([op::CURVE, f32c(a), f32c(b), f32c(c), f32c(d), f32c(e), f32c(f)]);
+                }
+                Seg::Z => ops.push(op::CLOSE),
+            }
+        }
+        ops
+    }
+
+    /// Paints an extended path ([`Prim::PathEx`]) already in page coordinates with default
+    /// butt caps and miter joins.
+    pub(super) fn draw_path_ex(
+        &mut self,
+        segs: &[Seg],
+        fill: u32,
+        stroke: u32,
+        width: f64,
+        dash: Vec<f32>,
+        gradient: Option<Gradient>,
+    ) {
+        self.path_ex(
+            segs,
+            &Mat::ID,
+            fill,
+            stroke,
+            width,
+            false,
+            dash,
+            0.0,
+            cap::BUTT,
+            join::MITER,
+            4.0,
+            gradient,
+        );
+    }
+
+    /// Paints an extended path ([`Prim::PathEx`]): `segs` (and optional `gradient` geometry) in
+    /// the shape's units mapped by `m`, with sanitized dash pattern, cap, join and miter limit.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn path_ex(
+        &mut self,
+        segs: &[Seg],
+        m: &Mat,
+        fill: u32,
+        stroke: u32,
+        width: f64,
+        even_odd: bool,
+        dash: Vec<f32>,
+        dash_offset: f32,
+        line_cap: u8,
+        line_join: u8,
+        miter_limit: f32,
+        gradient: Option<Gradient>,
+    ) {
+        if self.prims.len() >= MAX_PRIMS {
+            self.full = true;
+            return;
+        }
+        let (fill, stroke) = (fade(fill, self.opacity), fade(stroke, self.opacity));
+        let gradient = gradient.and_then(|g| sanitize_gradient(g, m, self.opacity));
+        if gradient.is_none() && fill >> 24 == 0 && stroke >> 24 == 0 {
+            return;
+        }
+        let ops = self.encode_path(segs, m);
+        if ops.is_empty() {
+            return;
+        }
+        self.numbers += ops.len();
+        let width = if width.is_finite() { width.clamp(0.0, 1_000.0) } else { 0.0 };
+        let dash = sanitize_dash(dash);
+        let dash_offset = if !dash.is_empty() && dash_offset.is_finite() {
+            f32c(f64::from(dash_offset))
+        } else {
+            0.0
+        };
+        let line_cap = if line_cap <= cap::SQUARE { line_cap } else { cap::BUTT };
+        let line_join = if line_join <= join::BEVEL { line_join } else { join::MITER };
+        let miter_limit = if miter_limit.is_finite() && miter_limit > 0.0 {
+            miter_limit.clamp(1.0, 100.0)
+        } else {
+            4.0
+        };
+        self.push(Prim::PathEx {
+            ops,
+            fill,
+            stroke,
+            width: f32c(width),
+            even_odd,
+            dash,
+            dash_offset,
+            cap: line_cap,
+            join: line_join,
+            miter_limit,
+            gradient,
+        });
     }
 
     /// A picture, or what stands for one: the unit square under the matrix mapping the frame

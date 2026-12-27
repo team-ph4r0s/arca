@@ -5,7 +5,7 @@
 #![allow(clippy::string_slice, reason = "test code with ASCII text")]
 
 #[path = "../../../arca-container/src/jet/testdb.rs"]
-mod testdb;
+pub(crate) mod testdb;
 
 use crate::model::{Block, NoticeKind, Preview, SectionKind, style};
 use testdb::{ColSpec, Cv, IndexSpec, TestDb, int, t, text};
@@ -375,11 +375,17 @@ fn the_relationship_diagram_draws_a_line_with_both_ends_marked() {
         assert!(texts.contains(&wanted), "{wanted} missing from {texts:?}");
     }
     assert!(texts.iter().any(|t| t.starts_with("Relationships: 2 tables, 1 relationships")));
-    // One line (a path without a fill) joins the two boxes.
+    // One relationship connector line (teal LINK stroke) joins the two boxes.
     let lines = page
         .prims
         .iter()
-        .filter(|p| matches!(p, Prim::Path { fill: 0, stroke, .. } if *stroke != 0))
+        .filter(|p| {
+            matches!(
+                p,
+                Prim::Path { fill: 0, stroke: 0xFF0B_6B63, .. }
+                    | Prim::PathEx { fill: 0, stroke: 0xFF0B_6B63, .. }
+            )
+        })
         .count();
     assert_eq!(lines, 1);
 }
