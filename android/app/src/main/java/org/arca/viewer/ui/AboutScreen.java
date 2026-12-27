@@ -323,13 +323,15 @@ public final class AboutScreen extends Screen {
                 card.addView(ui.space(4));
                 card.addView(selectableUrl(safeAddr), ui.fillWidth());
                 card.addView(ui.space(8));
-                card.addView(ui.button(R.string.copy, Ui.TONAL, R.drawable.ic_copy,
+                View copyAddr = ui.button(R.string.copy, Ui.TONAL, R.drawable.ic_copy,
                     new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
                             ui.copy("address", safeAddr);
                         }
-                    }), ui.fillWidth());
+                    });
+                copyAddr.setContentDescription(ui.str(R.string.copy) + ": " + safeLabel);
+                card.addView(copyAddr, ui.fillWidth());
             } else {
                 String safeUrl = Fmt.safe(e.value);
                 card.addView(ui.space(4));
@@ -352,13 +354,15 @@ public final class AboutScreen extends Screen {
 
     private View linkActions(final String label, final String safeUrl, int openKind) {
         if (!isHttpUrl(safeUrl)) {
-            return ui.button(R.string.copy, Ui.OUTLINE, R.drawable.ic_copy,
+            View copyOnly = ui.button(R.string.copy, Ui.OUTLINE, R.drawable.ic_copy,
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         ui.copy("link", safeUrl);
                     }
                 });
+            copyOnly.setContentDescription(ui.str(R.string.copy) + ": " + label);
+            return copyOnly;
         }
         LinearLayout row = ui.hbox();
         row.addView(ui.button(R.string.open_in_browser, openKind, R.drawable.ic_link,
@@ -376,6 +380,7 @@ public final class AboutScreen extends Screen {
                     ui.copy("link", safeUrl);
                 }
             });
+        copyBtn.setContentDescription(ui.str(R.string.copy) + ": " + label);
         copyBtn.setBackground(ui.ripple(ui.rounded(ui.color(R.color.arca_surface),
             ui.color(R.color.arca_outline), 24)));
         row.addView(copyBtn);

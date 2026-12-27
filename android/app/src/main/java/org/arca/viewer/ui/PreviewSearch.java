@@ -166,6 +166,8 @@ final class PreviewSearch {
             final TextView only = ui.chip(ui.str(R.string.search_filter), filterRows, null);
             only.setMinHeight(ui.dp(Ui.TOUCH));
             only.setMinimumHeight(ui.dp(Ui.TOUCH));
+            only.setMinWidth(ui.dp(Ui.TOUCH));
+            only.setMinimumWidth(ui.dp(Ui.TOUCH));
             only.setContentDescription(ui.str(R.string.search_filter_desc));
             only.setOnClickListener(Ui.debounced(new View.OnClickListener() {
                 @Override
@@ -182,6 +184,7 @@ final class PreviewSearch {
         countView = ui.text("", Ui.SMALL);
         countView.setGravity((metaHasChip ? Gravity.END : Gravity.START) | Gravity.CENTER_VERTICAL);
         countView.setPadding(ui.dp(4), 0, ui.dp(4), 0);
+        countView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         metaRow.addView(countView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         bar.addView(metaRow, ui.fillWidth());
         bar.addView(ui.divider());

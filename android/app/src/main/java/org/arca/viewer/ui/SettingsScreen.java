@@ -67,13 +67,15 @@ public final class SettingsScreen extends Screen {
 
     private void addAppearanceSection(LinearLayout col) {
         final int mode = Prefs.theme(act);
+        float fontScale = act.getResources().getConfiguration().fontScale;
+        boolean stackThree = fontScale >= 1.6f && Adaptive.widthDp(act) < 520;
 
         col.addView(sectionHeading(R.string.settings_appearance));
         col.addView(ui.space(12));
 
         col.addView(ui.text(R.string.settings_theme, Ui.SMALL));
         col.addView(ui.space(6));
-        col.addView(segmented(MODE_LABELS, mode, false, new Choice() {
+        col.addView(segmented(MODE_LABELS, mode, false, stackThree, new Choice() {
             @Override
             public void chosen(int index) {
                 if (index != Prefs.theme(act)) {
@@ -89,7 +91,7 @@ public final class SettingsScreen extends Screen {
         col.addView(ui.space(GROUP_GAP_DP));
         col.addView(ui.text(R.string.settings_language, Ui.SMALL));
         col.addView(ui.space(6));
-        col.addView(segmented(LANG_LABELS, Prefs.lang(act), false, new Choice() {
+        col.addView(segmented(LANG_LABELS, Prefs.lang(act), false, stackThree, new Choice() {
             @Override
             public void chosen(int index) {
                 if (index != Prefs.lang(act)) {
@@ -102,7 +104,8 @@ public final class SettingsScreen extends Screen {
         col.addView(ui.space(GROUP_GAP_DP));
         col.addView(ui.text(R.string.settings_text_size, Ui.SMALL));
         col.addView(ui.space(6));
-        col.addView(segmented(SIZE_LABELS, Prefs.textSize(act), Adaptive.widthDp(act) < 480, new Choice() {
+        col.addView(segmented(SIZE_LABELS, Prefs.textSize(act), Adaptive.widthDp(act) < 480 || fontScale >= 1.5f,
+            false, new Choice() {
             @Override
             public void chosen(int index) {
                 if (index != Prefs.textSize(act)) {
@@ -236,9 +239,10 @@ public final class SettingsScreen extends Screen {
                 }
             });
 
-        if (Adaptive.widthDp(act) >= 520) {
+        if (Adaptive.widthDp(act) >= 520 && act.getResources().getConfiguration().fontScale < 1.5f) {
             LinearLayout row = ui.hbox();
             row.setGravity(Gravity.TOP);
+            row.setBaselineAligned(false);
             row.addView(lightGroup, ui.weight(1f));
             row.addView(ui.hspace(16));
             row.addView(darkGroup, ui.weight(1f));
@@ -270,7 +274,7 @@ public final class SettingsScreen extends Screen {
             }
             final int index = i;
             boolean isSelected = i == selected;
-            row.addView(swatchItem(names[i], bgs[i], accents[i], borders[i], isSelected,
+            row.addView(swatchItem(labelRes, names[i], bgs[i], accents[i], borders[i], isSelected,
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -282,7 +286,8 @@ public final class SettingsScreen extends Screen {
         return group;
     }
 
-    private View swatchItem(int nameRes, int bg, int accent, int border, boolean selected, View.OnClickListener l) {
+    private View swatchItem(int groupLabelRes, int nameRes, int bg, int accent, int border, boolean selected,
+            View.OnClickListener l) {
         LinearLayout item = ui.vbox();
         item.setGravity(Gravity.CENTER_HORIZONTAL);
         item.setMinimumHeight(ui.dp(Ui.TOUCH));
@@ -301,12 +306,12 @@ public final class SettingsScreen extends Screen {
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         label.setTextColor(ui.color(selected ? R.color.arca_on_surface : R.color.arca_on_surface_variant));
         label.setGravity(Gravity.CENTER);
-        label.setMaxLines(2);
+        label.setMaxLines(3);
         label.setEllipsize(TextUtils.TruncateAt.END);
         label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         item.addView(label, ui.fillWidth());
 
-        item.setContentDescription(ui.str(nameRes));
+        item.setContentDescription(ui.str(groupLabelRes) + ": " + ui.str(nameRes));
         Compat.markSelected(item, selected);
         item.setClickable(true);
         item.setFocusable(true);
@@ -350,12 +355,22 @@ public final class SettingsScreen extends Screen {
         void chosen(int index);
     }
 
-    private View segmented(int[] labels, int selected, boolean twoByTwo, final Choice choice) {
-        LinearLayout container = twoByTwo ? ui.vbox() : ui.hbox();
+    private View segmented(int[] labels, int selected, boolean twoByTwo, boolean vertical, final Choice choice) {
+        LinearLayout container = twoByTwo || vertical ? ui.vbox() : ui.hbox();
         container.setBackground(Theme.surfaceDrawable(act, ui.color(R.color.arca_surface_variant),
             ui.color(R.color.arca_outline), ui.dp(12)));
         int pad = ui.dp(3);
         container.setPadding(pad, pad, pad, pad);
+
+        if (vertical) {
+            for (int i = 0; i < labels.length; i++) {
+                if (i > 0) {
+                    container.addView(ui.space(3));
+                }
+                container.addView(segmentCell(labels[i], i, i == selected, choice), ui.fillWidth());
+            }
+            return container;
+        }
 
         if (twoByTwo) {
             for (int rowStart = 0; rowStart < labels.length; rowStart += 2) {
@@ -391,7 +406,7 @@ public final class SettingsScreen extends Screen {
         t.setGravity(Gravity.CENTER);
         t.setMinHeight(ui.dp(Ui.TOUCH));
         t.setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8));
-        t.setMaxLines(2);
+        t.setMaxLines(3);
         t.setEllipsize(TextUtils.TruncateAt.END);
         if (selected) {
             t.setTextColor(ui.color(R.color.arca_on_primary_container));
@@ -426,6 +441,8 @@ public final class SettingsScreen extends Screen {
         TextView desc = ui.text(descRes, Ui.CAPTION);
         desc.setLineSpacing(0f, 1.2f);
         labels.addView(desc, ui.fillWidth());
+        // Expose one semantic switch node to TalkBack and keyboard traversal; tapping the row still toggles it.
+        labels.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         row.addView(labels, ui.weight(1f));
         row.addView(ui.hspace(16));
 
@@ -433,7 +450,7 @@ public final class SettingsScreen extends Screen {
         sw.setMinWidth(ui.dp(Ui.TOUCH));
         sw.setMinHeight(ui.dp(Ui.TOUCH));
         sw.setGravity(Gravity.CENTER);
-        sw.setContentDescription(ui.str(titleRes));
+        sw.setContentDescription(ui.str(titleRes) + ". " + ui.str(descRes));
         sw.setChecked(on);
         sw.setOnCheckedChangeListener(listener);
         row.addView(sw, ui.wrapLp());
@@ -444,6 +461,8 @@ public final class SettingsScreen extends Screen {
                 sw.toggle();
             }
         }));
+        row.setFocusable(false);
+        row.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         row.setPointerIcon(PointerIcon.getSystemIcon(act, PointerIcon.TYPE_HAND));
         return row;
     }

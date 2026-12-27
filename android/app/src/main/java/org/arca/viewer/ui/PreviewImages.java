@@ -311,8 +311,10 @@ final class PreviewImages {
             iv.setMaxWidth(ui.dp(img.width * PT_TO_DP_MAX_WIDTH));
         }
         String descAlt = Fmt.safe(img.alt);
-        iv.setContentDescription(ui.str(R.string.image_description,
-            descAlt.isEmpty() ? "" : Fmt.clip(descAlt, MAX_DESC_LEN)));
+        iv.setContentDescription(descAlt.isEmpty()
+            ? ui.str(R.string.image_title)
+            : ui.str(R.string.image_description, Fmt.clip(descAlt, MAX_DESC_LEN)));
+        iv.setFocusable(true);
 
         final WeakReference<MainActivity> actRef = new WeakReference<>(act);
         final WeakReference<FrameLayout> holderRef = new WeakReference<>(holder);

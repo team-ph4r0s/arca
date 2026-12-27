@@ -11,18 +11,35 @@
 #   ARCA_GUEST_WASM=path/to/arca_guest_xray.wasm [ARCA_CORPUS_DIR=dir] [ARCA_FUZZ_ITERS=n] \
 #       android/host-test/run.sh
 #
+# Environment:
+#   ARCA_GUEST_WASM   path to arca_guest_xray.wasm
+#                     (default: ${CARGO_TARGET_DIR:-$ROOT/target}/wasm32-unknown-unknown/guest/arca_guest_xray.wasm)
+#   CARGO_TARGET_DIR  Cargo target directory (default: $ROOT/target)
+#   ARCA_REQUIRE_E2E  set to 1 to make a missing guest module a hard error
+#
 # Builds libarca_jni.so for the host (with the guest embedded), compiles the Java sources,
 # and fails on any complaint of the JVM's JNI checker.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
 
-: "${ARCA_GUEST_WASM:?set ARCA_GUEST_WASM to the built arca_guest_xray.wasm}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+ARCA_GUEST_WASM="${ARCA_GUEST_WASM:-$CARGO_TARGET_DIR/wasm32-unknown-unknown/guest/arca_guest_xray.wasm}"
+if [ ! -f "$ARCA_GUEST_WASM" ]; then
+    if [ "${ARCA_REQUIRE_E2E:-0}" = "1" ]; then
+        echo "run.sh: ARCA_REQUIRE_E2E=1 but guest wasm not found at '$ARCA_GUEST_WASM'; run tools/build-guest.sh or set ARCA_GUEST_WASM" >&2
+    else
+        echo "run.sh: guest wasm not found at '$ARCA_GUEST_WASM'; set ARCA_GUEST_WASM or run tools/build-guest.sh" >&2
+    fi
+    exit 2
+fi
 export ARCA_GUEST_WASM
 
 # shellcheck disable=SC2086
 cargo build --release -p arca-jni ${ARCA_CARGO_FLAGS:-}
 # shellcheck disable=SC2086
-target_dir=$(cargo metadata --format-version 1 --no-deps ${ARCA_CARGO_FLAGS:-} | cargo run --quiet --locked -p arca-devtools ${ARCA_CARGO_FLAGS:-} -- json-get target_directory)
+target_dir="$(cargo metadata --format-version 1 --no-deps ${ARCA_CARGO_FLAGS:-} | cargo run --quiet --locked -p arca-devtools ${ARCA_CARGO_FLAGS:-} -- json-get target_directory)"
+target_dir="${target_dir:-$CARGO_TARGET_DIR}"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

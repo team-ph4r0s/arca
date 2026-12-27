@@ -164,10 +164,10 @@ public final class PagesScreen extends Screen {
                 onZoom(-1);
             }
         }));
-        zoomLabel = ui.text(ui.str(R.string.zoom_value, Math.round(sheetZoom * 100f)), Ui.LABEL);
+        zoomLabel = ui.text("", Ui.LABEL);
         zoomLabel.setGravity(Gravity.CENTER);
         zoomLabel.setSingleLine(true);
-        zoomLabel.setContentDescription(ui.str(R.string.zoom_reset));
+        updateZoomLabel(sheetZoom);
         makeTapTarget(zoomLabel, 8, 24, new View.OnClickListener() {
             @Override
             public void onClick(View v) { resetZoom(); }
@@ -226,7 +226,8 @@ public final class PagesScreen extends Screen {
                 }
             }
         });
-        top.addView(slider, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        slider.setMinimumHeight(ui.dp(Ui.TOUCH));
+        top.addView(slider, new LinearLayout.LayoutParams(0, ui.dp(Ui.TOUCH), 1f));
         top.addView(ui.hspace(8));
         top.addView(position);
         bar.addView(top, ui.fillWidth());
@@ -293,7 +294,9 @@ public final class PagesScreen extends Screen {
 
     private void updateZoomLabel(float zoom) {
         if (zoomLabel != null) {
-            zoomLabel.setText(ui.str(R.string.zoom_value, Math.round(zoom * 100f)));
+            String value = ui.str(R.string.zoom_value, Math.round(zoom * 100f));
+            zoomLabel.setText(value);
+            zoomLabel.setContentDescription(value + ", " + ui.str(R.string.zoom_reset));
         }
     }
 
@@ -313,6 +316,8 @@ public final class PagesScreen extends Screen {
         final EditText input = new EditText(act);
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
         input.setSingleLine(true);
+        input.setMinHeight(ui.dp(Ui.TOUCH));
+        input.setMinimumHeight(ui.dp(Ui.TOUCH));
         input.setImeOptions(EditorInfo.IME_ACTION_GO | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         Compat.noTextClassifier(input);
@@ -405,7 +410,9 @@ public final class PagesScreen extends Screen {
         if (f != null) {
             col.addView(failure(s, 0, f, slides));
         } else {
-            col.addView(ui.text(slides ? R.string.slides_loading : R.string.pages_loading, Ui.BODY));
+            TextView loading = ui.text(slides ? R.string.slides_loading : R.string.pages_loading, Ui.BODY);
+            loading.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            col.addView(loading);
         }
         return centered(col, 720);
     }

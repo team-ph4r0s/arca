@@ -7,6 +7,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -214,8 +215,9 @@ public final class PreviewScreen extends Screen implements PreviewSearch.Host {
     private View wrapFullscreen(View content) {
         FrameLayout frame = new FrameLayout(act);
         frame.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        View exit = iconBtn(R.drawable.ic_close, R.string.close,
+        View exit = iconBtn(R.drawable.ic_fullscreen_exit, R.string.fullscreen_exit,
             new Runnable() { @Override public void run() { fullscreen = false; act.refresh(); } });
+        exit.setFocusable(true);
         exit.setBackground(ui.ripple(ui.rounded(ui.color(R.color.arca_surface), ui.color(R.color.arca_outline), 24)));
         exit.setElevation(ui.dp(2));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ui.dp(Ui.TOUCH), ui.dp(Ui.TOUCH), Gravity.TOP | Gravity.END);
@@ -230,18 +232,32 @@ public final class PreviewScreen extends Screen implements PreviewSearch.Host {
         final int max = Math.max(0, count - 1);
         LinearLayout bar = ui.vbox();
         ui.bar(bar, true);
-        bar.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(6));
 
-        LinearLayout top = ui.hbox();
+        LinearLayout inner = ui.vbox();
+        inner.setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(6));
+
+        boolean stackProgress = act.getResources().getConfiguration().fontScale >= 1.3f
+            || Adaptive.widthDp(act) < 360;
         readLabel = ui.text("", Ui.SMALL);
         readLabel.setSingleLine(true);
+        readLabel.setEllipsize(TextUtils.TruncateAt.END);
         readSlider = new SeekBar(act);
         readSlider.setMax(max); readSlider.setEnabled(max > 0);
+        readSlider.setMinimumHeight(ui.dp(Ui.TOUCH));
+        readSlider.setFocusable(true);
         int initial = initialSliderPosition(max);
         readSlider.setProgress(initial);
         readSlider.setContentDescription(ui.str(R.string.reading_slider));
         readSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar b, int p, boolean user) { if (user) setReadingLabel(meta, p, b.getMax()); }
+            @Override public void onProgressChanged(SeekBar b, int p, boolean user) {
+                if (user) {
+                    setReadingLabel(meta, p, b.getMax());
+                    if (!readDragging) {
+                        savedPosition = adapter != null ? adapter.itemAt(p) : p;
+                        if (list != null) list.setSelectionFromTop(p, ui.dp(24));
+                    }
+                }
+            }
             @Override public void onStartTrackingTouch(SeekBar b) { readDragging = true; }
             @Override public void onStopTrackingTouch(SeekBar b) {
                 readDragging = false;
@@ -250,9 +266,16 @@ public final class PreviewScreen extends Screen implements PreviewSearch.Host {
                 if (list != null) list.setSelectionFromTop(idx, ui.dp(24));
             }
         });
-        top.addView(readSlider, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        top.addView(ui.hspace(8)); top.addView(readLabel);
-        bar.addView(top, ui.fillWidth());
+        if (stackProgress) {
+            readLabel.setPadding(ui.dp(4), ui.dp(2), ui.dp(4), 0);
+            inner.addView(readLabel, ui.fillWidth());
+            inner.addView(readSlider, ui.fillWidth());
+        } else {
+            LinearLayout top = ui.hbox();
+            top.addView(readSlider, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(ui.hspace(8)); top.addView(readLabel);
+            inner.addView(top, ui.fillWidth());
+        }
         setReadingLabel(meta, initial, max);
 
         // HorizontalScrollView guards 360dp phones against clipping zoom, Pages, Fullscreen or Pictures.
@@ -261,9 +284,12 @@ public final class PreviewScreen extends Screen implements PreviewSearch.Host {
         LinearLayout row = ui.hbox();
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.addView(iconBtn(R.drawable.ic_minus, R.string.zoom_out, new Runnable() { @Override public void run() { onZoom(-1); } }));
-        TextView zoom = ui.heading(ui.str(R.string.zoom_value, Zoom.percent(Prefs.zoom(act))), Ui.LABEL);
-        zoom.setGravity(Gravity.CENTER); zoom.setMinWidth(ui.dp(Ui.TOUCH)); zoom.setMinHeight(ui.dp(Ui.TOUCH));
-        zoom.setContentDescription(ui.str(R.string.zoom_reset));
+        int zoomPct = Zoom.percent(Prefs.zoom(act));
+        TextView zoom = ui.text(ui.str(R.string.zoom_value, zoomPct), Ui.LABEL);
+        zoom.setGravity(Gravity.CENTER);
+        zoom.setMinWidth(ui.dp(Ui.TOUCH)); zoom.setMinimumWidth(ui.dp(Ui.TOUCH));
+        zoom.setMinHeight(ui.dp(Ui.TOUCH)); zoom.setMinimumHeight(ui.dp(Ui.TOUCH));
+        zoom.setContentDescription(ui.str(R.string.zoom_value, zoomPct) + ", " + ui.str(R.string.zoom_reset));
         zoom.setBackground(ui.ripple(ui.rounded(0, 0, 20))); zoom.setClickable(true); zoom.setFocusable(true);
         zoom.setOnClickListener(Ui.debounced(new View.OnClickListener() {
             @Override public void onClick(View v) { Prefs.setZoom(act, Zoom.DEFAULT); act.refresh(); }
@@ -276,13 +302,16 @@ public final class PreviewScreen extends Screen implements PreviewSearch.Host {
             row.addView(textBtn(label, Ui.TONAL, R.drawable.ic_file,
                 new Runnable() { @Override public void run() { goingToPages = true; act.push(MainActivity.Route.PAGES); } }));
         }
-        row.addView(iconBtn(R.drawable.ic_chevron_down, R.string.preview_title,
+        row.addView(iconBtn(R.drawable.ic_fullscreen, R.string.fullscreen_enter,
             new Runnable() { @Override public void run() { fullscreen = true; act.refresh(); } }));
         final boolean pictures = Prefs.autoImages(act);
         row.addView(textBtn(pictures ? R.string.pictures_hide : R.string.pictures_show, Ui.TEXT_ONLY, 0,
             new Runnable() { @Override public void run() { Prefs.setAutoImages(act, !pictures); act.refresh(); } }));
         scroll.addView(row, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        bar.addView(scroll, ui.fillWidth());
+        inner.addView(scroll, ui.fillWidth());
+
+        int maxW = Adaptive.twoPane(act) ? 860 : Adaptive.readingWidth(act);
+        bar.addView(ui.column(inner, maxW), ui.fillWidth());
         return bar;
     }
 
@@ -336,27 +365,36 @@ public final class PreviewScreen extends Screen implements PreviewSearch.Host {
         final boolean[] open = {noticesOpen || meta.sections.isEmpty()};
         LinearLayout box = ui.vbox();
         box.setBackground(ui.rounded(ui.color(R.color.arca_unknown_container), 0, 12));
-        box.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
         LinearLayout.LayoutParams lp = ui.fillWidth();
         lp.setMargins(ui.dp(Adaptive.padding(act)), ui.dp(4), ui.dp(Adaptive.padding(act)), ui.dp(4));
         box.setLayoutParams(lp);
-        LinearLayout head = ui.hbox();
-        TextView summary = ui.text(ui.str(R.string.notices_summary, meta.notices.size() + (meta.truncated ? 1 : 0)), Ui.LABEL);
+        final LinearLayout head = ui.hbox();
+        head.setMinimumHeight(ui.dp(Ui.TOUCH));
+        head.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
+        head.setBackground(ui.ripple(ui.rounded(0, 0, 12)));
+        final String summaryText = ui.str(R.string.notices_summary, meta.notices.size() + (meta.truncated ? 1 : 0));
+        TextView summary = ui.text(summaryText, Ui.LABEL);
         summary.setTextColor(ui.color(R.color.arca_unknown));
+        summary.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         final ImageView chevron = ui.icon(open[0] ? R.drawable.ic_chevron_up : R.drawable.ic_chevron_down, R.color.arca_unknown, 24);
-        head.addView(summary, ui.weight(1f)); head.addView(chevron); box.addView(head);
+        head.addView(summary, ui.weight(1f)); head.addView(chevron);
+        head.setClickable(true); head.setFocusable(true);
+        head.setContentDescription(summaryText + ", " + ui.str(open[0] ? R.string.notices_collapse : R.string.notices_expand));
+        box.addView(head);
         final LinearLayout items = ui.vbox();
+        items.setPadding(ui.dp(12), 0, ui.dp(12), ui.dp(10));
         for (Model.Notice n : meta.notices) items.addView(ui.text("• " + Labels.noticeText(act, n.kind, n.count, n.detail), Ui.SMALL));
         if (meta.truncated) items.addView(ui.text("• " + ui.str(R.string.notice_truncated_preview), Ui.SMALL));
         items.setVisibility(open[0] ? View.VISIBLE : View.GONE);
-        box.addView(items); box.setClickable(true); box.setFocusable(true);
-        box.setOnClickListener(new View.OnClickListener() {
+        box.addView(items);
+        head.setOnClickListener(Ui.debounced(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 noticesOpen = open[0] = !open[0];
                 items.setVisibility(open[0] ? View.VISIBLE : View.GONE);
                 chevron.setImageDrawable(act.getDrawable(open[0] ? R.drawable.ic_chevron_up : R.drawable.ic_chevron_down));
+                head.setContentDescription(summaryText + ", " + ui.str(open[0] ? R.string.notices_collapse : R.string.notices_expand));
             }
-        });
+        }));
         return box;
     }
 
@@ -386,6 +424,10 @@ public final class PreviewScreen extends Screen implements PreviewSearch.Host {
             TextView c = ui.chip(sectionName(i, meta.sections.get(i)), i == section, new View.OnClickListener() {
                 @Override public void onClick(View v) { section = index; savedPosition = 0; act.refresh(); }
             });
+            c.setMinHeight(ui.dp(Ui.TOUCH));
+            c.setMinimumHeight(ui.dp(Ui.TOUCH));
+            c.setMinWidth(ui.dp(Ui.TOUCH));
+            c.setMinimumWidth(ui.dp(Ui.TOUCH));
             if (vertical) {
                 c.setGravity(Gravity.CENTER_VERTICAL);
                 LinearLayout.LayoutParams lp = ui.fillWidth(); lp.bottomMargin = ui.dp(6);

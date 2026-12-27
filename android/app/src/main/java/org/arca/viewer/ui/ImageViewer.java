@@ -129,7 +129,7 @@ public final class ImageViewer {
         close.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE_LIGHT), ui.rounded(0, 0, 24), null));
         bar.addView(close);
         String safeTitle = title == null ? "" : Fmt.clip(Fmt.safe(title), 80);
-        TextView head = ui.text(safeTitle.isEmpty() ? ui.str(R.string.image_title) : safeTitle, Ui.TITLE);
+        TextView head = ui.heading(safeTitle.isEmpty() ? ui.str(R.string.image_title) : safeTitle, Ui.TITLE);
         head.setTextColor(TEXT_PRIMARY);
         head.setSingleLine(true);
         head.setEllipsize(TextUtils.TruncateAt.END);
@@ -140,7 +140,9 @@ public final class ImageViewer {
             reset.setTextColor(TEXT_PRIMARY);
             reset.setGravity(Gravity.CENTER);
             reset.setMinHeight(ui.dp(Ui.TOUCH));
+            reset.setMinimumHeight(ui.dp(Ui.TOUCH));
             reset.setMinWidth(ui.dp(Ui.TOUCH));
+            reset.setMinimumWidth(ui.dp(Ui.TOUCH));
             reset.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
             reset.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE_LIGHT), ui.rounded(0, 0, 24), null));
             reset.setClickable(true);
@@ -159,19 +161,23 @@ public final class ImageViewer {
             t.setTextColor(TEXT_PRIMARY);
             t.setGravity(Gravity.CENTER);
             t.setPadding(ui.dp(24), ui.dp(48), ui.dp(24), ui.dp(24));
+            t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             col.addView(t, ui.fillWidth());
         } else if (zoom == null) {
             int status = r.failure == null ? 0 : r.failure.status;
             TextView t = ui.text(ui.str(Errors.pictureText(status)), Ui.BODY);
             t.setTextColor(TEXT_PRIMARY);
             t.setPadding(ui.dp(24), ui.dp(32), ui.dp(24), ui.dp(8));
+            t.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             col.addView(t, ui.fillWidth());
             TextView f = ui.text(R.string.image_failed, Ui.SMALL);
             f.setTextColor(TEXT_SECONDARY);
             f.setPadding(ui.dp(24), 0, ui.dp(24), ui.dp(24));
             col.addView(f, ui.fillWidth());
         } else {
-            zoom.setContentDescription(ui.str(R.string.image_description, safeTitle));
+            zoom.setContentDescription(safeTitle.isEmpty()
+                ? ui.str(R.string.image_title)
+                : ui.str(R.string.image_description, safeTitle));
             col.addView(zoom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
             TextView hint = ui.text(R.string.image_zoom_hint, Ui.CAPTION);
             hint.setTextColor(TEXT_SECONDARY);
@@ -198,7 +204,7 @@ public final class ImageViewer {
         List<String> hidden = hiddenParts(ui, f);
         if (!hidden.isEmpty()) {
             lines.addView(ui.space(6));
-            TextView title = ui.text(R.string.image_info_hidden_title, Ui.LABEL);
+            TextView title = ui.heading(ui.str(R.string.image_info_hidden_title), Ui.LABEL);
             title.setTextColor(ACCENT_WARN);
             lines.addView(title, ui.fillWidth());
             for (String n : hidden) {
@@ -214,6 +220,7 @@ public final class ImageViewer {
                 super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST));
             }
         };
+        sv.setFocusable(true);
         sv.addView(lines);
         return sv;
     }

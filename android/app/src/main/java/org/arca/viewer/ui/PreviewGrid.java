@@ -341,6 +341,9 @@ final class PreviewGrid {
             // A link of the document is only shown: the address, with a button to copy it.
             c.setTextColor(linkColor);
             c.setPaintFlags(c.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
+            if (safeText.isEmpty()) {
+                c.setContentDescription(ui.str(R.string.link_dialog_title));
+            }
             c.setFocusable(true);
             c.setOnClickListener(new View.OnClickListener() {
                 @Override

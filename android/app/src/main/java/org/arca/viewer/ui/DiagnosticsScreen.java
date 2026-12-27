@@ -157,6 +157,7 @@ public final class DiagnosticsScreen extends Screen {
         if (testRunning) {
             TextView running = ui.text(R.string.diag_selftest_running, Ui.BODY);
             running.setTextColor(ui.color(R.color.arca_on_surface_variant));
+            running.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             top.addView(running, ui.fillWidth());
         } else {
             View run = ui.button(lastTest == null ? R.string.diag_selftest_run : R.string.diag_selftest_again,
@@ -177,6 +178,7 @@ public final class DiagnosticsScreen extends Screen {
             err.setTextIsSelectable(true);
             err.setLineSpacing(0f, 1.25f);
             err.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
+            err.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             addRow(group, false, err);
         }
 
@@ -189,6 +191,7 @@ public final class DiagnosticsScreen extends Screen {
             TextView verdict = ui.heading(ui.str(lastTest.ok ? R.string.diag_selftest_ok : R.string.diag_selftest_failed),
                 Ui.LABEL);
             verdict.setTextColor(ui.color(lastTest.ok ? R.color.arca_safe : R.color.arca_danger));
+            verdict.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             verdictRow.addView(verdict, ui.weight(1f));
             addRow(group, false, verdictRow);
 
@@ -262,7 +265,9 @@ public final class DiagnosticsScreen extends Screen {
     }
 
     private View kvRow(CharSequence label, CharSequence value, boolean mono, View trailing) {
-        boolean wide = Adaptive.widthDp(act) >= WIDE_ROW_DP;
+        int widthDp = Adaptive.widthDp(act);
+        boolean wide = widthDp >= WIDE_ROW_DP
+            && (widthDp >= 720 || act.getResources().getConfiguration().fontScale < 1.6f);
         TextView k = ui.text(label, Ui.SMALL);
         k.setTextColor(ui.color(R.color.arca_on_surface_variant));
         k.setLetterSpacing(0f);

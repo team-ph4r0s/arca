@@ -230,7 +230,11 @@
     <string name="headings_none">This document has no headings.</string>
     <string name="headings_scanning">Reading the document…</string>
     <string name="headings_capped">Only the first %1$d headings are listed.</string>
+    <string name="fullscreen_enter">Full screen</string>
+    <string name="fullscreen_exit">Exit full screen</string>
     <string name="notices_summary">What this preview leaves out: %1$d</string>
+    <string name="notices_expand">Expand</string>
+    <string name="notices_collapse">Collapse</string>
     <string name="notice_truncated_preview">The document is very long, so only the first part is shown.</string>
     <string name="section_body">Document</string>
     <string name="section_sheet">Sheet %1$d</string>

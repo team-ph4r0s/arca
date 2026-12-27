@@ -181,7 +181,7 @@ public final class ResultScreen extends Screen {
             reason.setTextColor(ui.color(R.color.arca_on_surface));
             banner.addView(reason);
         }
-        banner.setContentDescription(ui.str(title) + ". " + ui.str(text));
+        banner.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         return banner;
     }
 
@@ -214,11 +214,14 @@ public final class ResultScreen extends Screen {
         if (wrong) {
             TextView err = ui.text(R.string.password_wrong, Ui.SMALL);
             err.setTextColor(ui.color(R.color.arca_danger));
+            err.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             card.addView(err);
             card.addView(ui.space(8));
         }
         if (Session.get().unlocking()) {
-            card.addView(ui.text(R.string.password_opening, Ui.BODY));
+            TextView opening = ui.text(R.string.password_opening, Ui.BODY);
+            opening.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            card.addView(opening);
             return card;
         }
         card.addView(ui.button(R.string.password_button, Ui.PRIMARY, R.drawable.ic_lock, new View.OnClickListener() {
@@ -337,7 +340,7 @@ public final class ResultScreen extends Screen {
             detailsExpanded ? R.drawable.ic_chevron_up : R.drawable.ic_chevron_down,
             R.color.arca_on_surface_variant, 24);
 
-        LinearLayout headerRow = ui.hbox();
+        final LinearLayout headerRow = ui.hbox();
         headerRow.setMinimumHeight(ui.dp(Ui.TOUCH));
         headerRow.setPadding(0, ui.dp(8), 0, ui.dp(8));
         headerRow.setBackground(ui.ripple(ui.rounded(0, 0, 8)));
@@ -347,6 +350,7 @@ public final class ResultScreen extends Screen {
         headerRow.addView(ui.hspace(8));
         headerRow.addView(chevron);
         headerRow.setContentDescription(ui.str(R.string.technical_label));
+        Ui.markExpandable(headerRow, detailsExpanded);
 
         if (detailsExpanded) {
             populateTechnicalDetails(body, sections, r);
@@ -363,6 +367,7 @@ public final class ResultScreen extends Screen {
                 body.setVisibility(detailsExpanded ? View.VISIBLE : View.GONE);
                 chevron.setImageDrawable(act.getDrawable(
                     detailsExpanded ? R.drawable.ic_chevron_up : R.drawable.ic_chevron_down));
+                Ui.markExpandable(headerRow, detailsExpanded);
             }
         }));
         root.addView(headerRow, ui.fillWidth());

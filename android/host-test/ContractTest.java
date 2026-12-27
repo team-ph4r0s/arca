@@ -240,7 +240,7 @@ public final class ContractTest {
                 Native.outcomeFree(outcome);
             }
 
-            // ---- pages (PDF only; everything else must say so cleanly) ---------------------
+            // ---- pages (everything without a page view must say so cleanly) ----------------
             job = Native.jobNew();
             outcome = Native.run(job, doc, Native.OP_RENDER, 0);
             Native.jobFree(job);
@@ -260,13 +260,14 @@ public final class ContractTest {
                 if (status == Native.OK) {
                     PageDrawing page = PageDrawing.parse(Native.page(outcome));
                     check(page.width > 0 && page.height > 0 && page.pages >= 1, name + ": empty page drawing");
+                    checkPageDrawingContract(name, page);
                 } else {
                     check(Native.page(outcome) == null, name + ": page for a failed run");
                 }
                 Native.outcomeFree(outcome);
             }
 
-            // ---- sanitize (OOXML only; everything else must say so cleanly) ---------------
+            // ---- sanitize (everything unsupported must say so cleanly) ---------------------
             job = Native.jobNew();
             outcome = Native.run(job, doc, Native.OP_SANITIZE, Native.SANITIZE_ALL);
             Native.jobFree(job);
@@ -567,6 +568,175 @@ public final class ContractTest {
         }
     }
 
+    private static void checkPageDrawingContract(String name, PageDrawing page) {
+        for (int i = 0; i < page.prims.size(); i++) {
+            PageDrawing.Prim p = page.prims.get(i);
+            if (p.kind == PageDrawing.CLIP_PATH) {
+                check(p.ops != null, name + ": clip path " + i + " missing ops");
+            } else if (p.kind == PageDrawing.PATH_EX) {
+                check(p.ops != null, name + ": extended path " + i + " missing ops");
+                check(p.dash != null && p.dash.length <= PageDrawing.MAX_DASH_LEN,
+                    name + ": extended path " + i + " invalid dash array");
+                check(p.cap >= PageDrawing.CAP_BUTT && p.cap <= PageDrawing.CAP_SQUARE,
+                    name + ": extended path " + i + " cap out of range: " + p.cap);
+                check(p.join >= PageDrawing.JOIN_MITER && p.join <= PageDrawing.JOIN_BEVEL,
+                    name + ": extended path " + i + " join out of range: " + p.join);
+                check(p.miterLimit > 0f, name + ": extended path " + i + " miterLimit <= 0");
+                if (p.gradient != null) {
+                    PageDrawing.Gradient g = p.gradient;
+                    check(g.coords != null && g.coords.length == 6,
+                        name + ": extended path " + i + " gradient coords invalid");
+                    check(g.offsets != null && g.colors != null && g.offsets.length == g.colors.length
+                        && g.offsets.length >= 2 && g.offsets.length <= PageDrawing.MAX_GRADIENT_STOPS,
+                        name + ": extended path " + i + " gradient stops invalid");
+                    if (g.offsets != null) {
+                        float prev = 0f;
+                        for (int s = 0; s < g.offsets.length; s++) {
+                            float off = g.offsets[s];
+                            check(off >= prev && off <= 1f,
+                                name + ": extended path " + i + " gradient stop out of order: " + off);
+                            prev = off;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void putStored(ZipOutputStream z, String name, String body) throws IOException {
+        byte[] data = body.getBytes(StandardCharsets.UTF_8);
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(data);
+        ZipEntry e = new ZipEntry(name);
+        e.setMethod(ZipEntry.STORED);
+        e.setSize(data.length);
+        e.setCompressedSize(data.length);
+        e.setCrc(crc.getValue());
+        z.putNextEntry(e);
+        z.write(data);
+        z.closeEntry();
+    }
+
+    /** Minimal ODP with a linear gradient rectangle and a dashed stroke rectangle. */
+    private static byte[] odpWithGradientAndDash() throws IOException {
+        String ns = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" "
+            + "xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" "
+            + "xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" "
+            + "xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" "
+            + "xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" "
+            + "xmlns:presentation=\"urn:oasis:names:tc:opendocument:xmlns:presentation:1.0\"";
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream z = new ZipOutputStream(bos)) {
+            putStored(z, "mimetype", "application/vnd.oasis.opendocument.presentation");
+            put(z, "META-INF/manifest.xml",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\">"
+                + "<manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.presentation\"/>"
+                + "<manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/>"
+                + "<manifest:file-entry manifest:full-path=\"styles.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>");
+            put(z, "styles.xml",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-styles " + ns + " office:version=\"1.2\">"
+                + "<office:styles>"
+                + "<draw:gradient draw:name=\"TealGrad\" draw:style=\"linear\" draw:start-color=\"#0b6b63\" draw:end-color=\"#4fd1c5\" draw:angle=\"450\" draw:border=\"0%\"/>"
+                + "<draw:stroke-dash draw:name=\"WaveDash\" draw:style=\"rect\" draw:dots1=\"1\" draw:dots1-length=\"0.2cm\" draw:distance=\"0.15cm\"/>"
+                + "</office:styles>"
+                + "<office:automatic-styles><style:page-layout style:name=\"pm1\"><style:page-layout-properties fo:page-width=\"28cm\" fo:page-height=\"15.75cm\"/></style:page-layout></office:automatic-styles>"
+                + "<office:master-styles><style:master-page style:name=\"Default\" style:page-layout-name=\"pm1\"/></office:master-styles></office:document-styles>");
+            put(z, "content.xml",
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content " + ns + " office:version=\"1.2\">"
+                + "<office:automatic-styles>"
+                + "<style:style style:name=\"gradBox\" style:family=\"graphic\"><style:graphic-properties draw:fill=\"gradient\" draw:fill-gradient-name=\"TealGrad\" draw:stroke=\"none\"/></style:style>"
+                + "<style:style style:name=\"dashBox\" style:family=\"graphic\"><style:graphic-properties draw:fill=\"none\" draw:stroke=\"dash\" draw:stroke-dash=\"WaveDash\" svg:stroke-color=\"#1b1f24\" svg:stroke-width=\"0.08cm\"/></style:style>"
+                + "</office:automatic-styles>"
+                + "<office:body><office:presentation><draw:page draw:name=\"Slide1\" draw:master-page-name=\"Default\">"
+                + "<draw:rect draw:style-name=\"gradBox\" svg:x=\"2cm\" svg:y=\"2cm\" svg:width=\"10cm\" svg:height=\"6cm\"/>"
+                + "<draw:rect draw:style-name=\"dashBox\" svg:x=\"14cm\" svg:y=\"2cm\" svg:width=\"10cm\" svg:height=\"6cm\"/>"
+                + "</draw:page></office:presentation></office:body></office:document-content>");
+        }
+        return bos.toByteArray();
+    }
+
+    /** Minimal PDF whose single page contains a non-rectangular clip path ("K"). */
+    private static byte[] pdfWithClipPath() throws IOException {
+        String stream = "q 10 10 m 80 10 l 45 80 l h W n 0 0 100 100 re f Q\n";
+        byte[] streamBytes = stream.getBytes(StandardCharsets.US_ASCII);
+        String[] objs = new String[] {
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>\nendobj\n",
+            "4 0 obj\n<< /Length " + streamBytes.length + " >>\nstream\n" + stream + "endstream\nendobj\n"
+        };
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        bos.write("%PDF-1.4\n".getBytes(StandardCharsets.US_ASCII));
+        int[] offsets = new int[objs.length];
+        for (int i = 0; i < objs.length; i++) {
+            offsets[i] = bos.size();
+            bos.write(objs[i].getBytes(StandardCharsets.US_ASCII));
+        }
+        int xrefOffset = bos.size();
+        StringBuilder xref = new StringBuilder();
+        xref.append("xref\n0 ").append(objs.length + 1).append('\n');
+        xref.append("0000000000 65535 f \n");
+        for (int off : offsets) {
+            xref.append(String.format(java.util.Locale.ROOT, "%010d 00000 n \n", off));
+        }
+        xref.append("trailer\n<< /Size ").append(objs.length + 1).append(" /Root 1 0 R >>\n");
+        xref.append("startxref\n").append(xrefOffset).append("\n%%EOF\n");
+        bos.write(xref.toString().getBytes(StandardCharsets.US_ASCII));
+        return bos.toByteArray();
+    }
+
+    /**
+     * End-to-end Wave 7/16 PageDrawing contract check through the real guest and JNI bridge:
+     * verifies that extended paths ("X" with gradient and dash) and non-rectangular clip paths
+     * ("K") survive guest rendering, wire encoding, JSON output, and strict Java parsing.
+     */
+    private static void pageDrawingExtendedRoundTrip() throws IOException {
+        long odpDoc = load(odpWithGradientAndDash());
+        try {
+            long outcome = scan(odpDoc, Native.OP_RENDER, 0);
+            check(outcome > 0 && Native.outcomeStatus(outcome) == Native.OK, "odp path-ex: render status");
+            if (outcome > 0 && Native.outcomeStatus(outcome) == Native.OK) {
+                PageDrawing page = PageDrawing.parse(Native.page(outcome));
+                checkPageDrawingContract("odp path-ex", page);
+                boolean sawGrad = false;
+                boolean sawDash = false;
+                for (PageDrawing.Prim p : page.prims) {
+                    if (p.kind == PageDrawing.PATH_EX) {
+                        sawGrad |= p.gradient != null;
+                        sawDash |= p.dash != null && p.dash.length > 0;
+                    }
+                }
+                check(sawGrad, "odp path-ex: expected gradient PathEx (X)");
+                check(sawDash, "odp path-ex: expected dashed PathEx (X)");
+            }
+            if (outcome > 0) {
+                Native.outcomeFree(outcome);
+            }
+        } finally {
+            Native.docFree(odpDoc);
+        }
+
+        long pdfDoc = load(pdfWithClipPath());
+        try {
+            long outcome = scan(pdfDoc, Native.OP_RENDER, 0);
+            check(outcome > 0 && Native.outcomeStatus(outcome) == Native.OK, "pdf clip-path: render status");
+            if (outcome > 0 && Native.outcomeStatus(outcome) == Native.OK) {
+                PageDrawing page = PageDrawing.parse(Native.page(outcome));
+                checkPageDrawingContract("pdf clip-path", page);
+                boolean sawClipPath = false;
+                for (PageDrawing.Prim p : page.prims) {
+                    sawClipPath |= p.kind == PageDrawing.CLIP_PATH;
+                }
+                check(sawClipPath, "pdf clip-path: expected ClipPath (K)");
+            }
+            if (outcome > 0) {
+                Native.outcomeFree(outcome);
+            }
+        } finally {
+            Native.docFree(pdfDoc);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (Native.init(256, 768, 120, 180) != 0) {
             System.out.println("FAIL init");
@@ -620,6 +790,7 @@ public final class ContractTest {
         System.out.println("pristine inputs: " + inputs + ", operations: " + runs + ", previews: " + previews
             + ", items paged: " + itemsSeen);
         documentWithNothingToShow();
+        pageDrawingExtendedRoundTrip();
 
         Random rnd = new Random(0xA2CA_2026L);
         int mutated = 0;

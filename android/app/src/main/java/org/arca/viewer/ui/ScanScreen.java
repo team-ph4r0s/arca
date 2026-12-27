@@ -9,8 +9,11 @@ import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import org.arca.viewer.Engine;
@@ -63,7 +66,8 @@ public final class ScanScreen extends Screen {
     private View working(Session s) {
         LinearLayout col = ui.vbox();
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(ui.dp(24), ui.dp(24), ui.dp(24), ui.dp(24));
+        int padH = Adaptive.padding(act);
+        col.setPadding(ui.dp(padH), ui.dp(24), ui.dp(padH), ui.dp(24));
 
         String name = s.name().isEmpty() ? "…" : Fmt.safe(s.name());
         TextView file = ui.text(name, Ui.TITLE);
@@ -111,7 +115,18 @@ public final class ScanScreen extends Screen {
         });
         col.addView(cancel, ui.wrapLp());
 
-        return page(header(ui.str(R.string.scan_title), false), centered(col, 480));
+        ScrollView sv = new ScrollView(act);
+        sv.setFillViewport(true);
+        sv.setClipToPadding(false);
+        FrameLayout center = new FrameLayout(act);
+        Ui.MaxWidthFrame inner = new Ui.MaxWidthFrame(act, ui.dp(480));
+        inner.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
+        center.addView(inner, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        sv.addView(center, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
+        return page(header(ui.str(R.string.scan_title), false), sv);
     }
 
     private View failed(Session s) {
@@ -158,7 +173,7 @@ public final class ScanScreen extends Screen {
                 act.home();
             }
         }), ui.fillWidth());
-        return page(header(ui.str(R.string.scan_title), true), scrollColumn(col, 560, 20));
+        return page(header(ui.str(R.string.scan_title), true), scrollColumn(col, 560, Adaptive.padding(act)));
     }
 
     @Override

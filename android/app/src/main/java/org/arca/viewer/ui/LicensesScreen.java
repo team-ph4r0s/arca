@@ -159,7 +159,7 @@ public final class LicensesScreen extends Screen {
         list.setSelector(new ColorDrawable(0));
         list.setClipToPadding(false);
         list.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);
-        int padH = ui.dp(Adaptive.widthClass(act) == Adaptive.COMPACT ? 16 : 20);
+        int padH = ui.dp(Adaptive.padding(act));
         list.setPadding(padH, ui.dp(16), padH, ui.dp(32));
         list.setAdapter(new BaseAdapter() {
             @Override

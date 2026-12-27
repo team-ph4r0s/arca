@@ -158,7 +158,7 @@ public final class SanitizeScreen extends Screen {
         warn.addView(ui.space(10));
         warn.addView(ui.divider());
 
-        LinearLayout agreeRow = ui.hbox();
+        final LinearLayout agreeRow = ui.hbox();
         agreeRow.setMinimumHeight(ui.dp(Ui.TOUCH));
         agreeRow.setPadding(0, ui.dp(6), 0, ui.dp(6));
         agreeRow.setBackground(ui.ripple(ui.rounded(0, 0, 8)));
@@ -172,7 +172,9 @@ public final class SanitizeScreen extends Screen {
         agree.setMinWidth(ui.dp(Ui.TOUCH));
         agree.setMinHeight(ui.dp(Ui.TOUCH));
         agree.setGravity(Gravity.CENTER);
-        agree.setContentDescription(ui.str(R.string.sanitize_decrypted_agree));
+        agree.setClickable(false);
+        agree.setFocusable(false);
+        agree.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         agree.setButtonTintList(ColorStateList.valueOf(ui.color(R.color.arca_warn)));
         agree.setChecked(decryptedAgreed);
         agree.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
@@ -181,11 +183,14 @@ public final class SanitizeScreen extends Screen {
                 syncDocumentState(s);
                 boolean allowed = checked && s.phase() == Session.Phase.READY && s.unlock() != 0;
                 decryptedAgreed = allowed;
+                Ui.markCheckable(agreeRow, allowed);
                 applyStartState(start, allowed);
             }
         });
         agreeRow.addView(agree, ui.wrapLp());
 
+        agreeRow.setContentDescription(ui.str(R.string.sanitize_decrypted_agree));
+        Ui.markCheckable(agreeRow, decryptedAgreed);
         agreeRow.setClickable(true);
         agreeRow.setFocusable(true);
         agreeRow.setOnClickListener(new View.OnClickListener() {
@@ -293,7 +298,7 @@ public final class SanitizeScreen extends Screen {
     }
 
     private View optionRow(int titleRes, int descRes, final int flag) {
-        LinearLayout row = ui.hbox();
+        final LinearLayout row = ui.hbox();
         row.setMinimumHeight(ui.dp(Ui.TOUCH));
         row.setPadding(ui.dp(4), ui.dp(ROW_PAD_V_DP), ui.dp(4), ui.dp(ROW_PAD_V_DP));
         row.setBackground(ui.ripple(ui.rounded(0, 0, 8)));
@@ -311,17 +316,23 @@ public final class SanitizeScreen extends Screen {
         cb.setMinWidth(ui.dp(Ui.TOUCH));
         cb.setMinHeight(ui.dp(Ui.TOUCH));
         cb.setGravity(Gravity.CENTER);
-        cb.setContentDescription(ui.str(titleRes));
+        cb.setClickable(false);
+        cb.setFocusable(false);
+        cb.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         cb.setButtonTintList(ColorStateList.valueOf(ui.color(R.color.arca_primary)));
-        cb.setChecked((selected & flag) != 0);
+        boolean isChecked = (selected & flag) != 0;
+        cb.setChecked(isChecked);
         cb.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton b, boolean checked) {
                 selected = checked ? selected | flag : selected & ~flag;
+                Ui.markCheckable(row, checked);
             }
         });
         row.addView(cb, ui.wrapLp());
 
+        row.setContentDescription(ui.str(titleRes) + ". " + ui.str(descRes));
+        Ui.markCheckable(row, isChecked);
         row.setClickable(true);
         row.setFocusable(true);
         row.setOnClickListener(new View.OnClickListener() {
@@ -510,7 +521,7 @@ public final class SanitizeScreen extends Screen {
         head.addView(ui.hspace(8));
         head.addView(chevron);
         head.setContentDescription(summaryText);
-        Compat.markSelected(head, actionsOpen);
+        Ui.markExpandable(head, actionsOpen);
         section.addView(head, ui.fillWidth());
 
         final LinearLayout body = ui.vbox();
@@ -547,7 +558,7 @@ public final class SanitizeScreen extends Screen {
                 body.setVisibility(actionsOpen ? View.VISIBLE : View.GONE);
                 chevron.setImageDrawable(act.getDrawable(
                     actionsOpen ? R.drawable.ic_chevron_up : R.drawable.ic_chevron_down));
-                Compat.markSelected(head, actionsOpen);
+                Ui.markExpandable(head, actionsOpen);
             }
         });
         head.setPointerIcon(PointerIcon.getSystemIcon(act, PointerIcon.TYPE_HAND));

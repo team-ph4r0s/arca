@@ -254,6 +254,7 @@ final class ResultFindings {
             code.setBackground(ui.rounded(ui.color(R.color.arca_code_bg), 0, 8));
             code.setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8));
             HorizontalScrollView hs = new HorizontalScrollView(act);
+            hs.setFocusable(true);
             hs.addView(code);
             body.addView(hs, ui.fillWidth());
             if (m.truncated || m.source.length() > MAX_SOURCE) {
@@ -340,8 +341,10 @@ final class ResultFindings {
                 boolean show = body.getVisibility() != View.VISIBLE;
                 body.setVisibility(show ? View.VISIBLE : View.GONE);
                 toggle[0].setText(show ? R.string.explain_less : R.string.explain_more);
+                Ui.markExpandable(toggle[0], show);
             }
         });
+        Ui.markExpandable(toggle[0], false);
         container.addView(toggle[0]);
         container.addView(body);
     }
@@ -528,7 +531,11 @@ final class ResultFindings {
         LinearLayout wrap = ui.vbox();
         LinearLayout line = ui.hbox();
         int width = 0;
-        int limit = ui.dp(Math.max(240, Adaptive.widthDp(act) - 120));
+        int pad = Adaptive.padding(act);
+        int availDp = Adaptive.twoPane(act)
+            ? Math.min(Adaptive.widthDp(act) - (Adaptive.leftPane(act) + pad * 2) - 1, 860) - pad * 2 - 24
+            : Math.min(Adaptive.widthDp(act), Adaptive.readingWidth(act)) - pad * 2 - 24;
+        int limit = ui.dp(Math.max(200, availDp));
         for (String s : items) {
             TextView p = ui.pill(Fmt.clip(Fmt.safe(s), 40), fg, bg);
             p.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);

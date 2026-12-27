@@ -127,7 +127,7 @@ final class PreviewContents {
         root.addView(buildZoomSection(cb), ui.fillWidth());
         root.addView(sectionRule());
 
-        root.addView(ui.text(R.string.bookmarks_title, Ui.LABEL));
+        root.addView(ui.heading(ui.str(R.string.bookmarks_title), Ui.LABEL));
         root.addView(ui.space(6));
         root.addView(ui.button(R.string.bookmark_add, Ui.TONAL, 0, new View.OnClickListener() {
             @Override
@@ -146,14 +146,14 @@ final class PreviewContents {
         root.addView(marks, ui.fillWidth());
 
         root.addView(sectionRule());
-        root.addView(ui.text(R.string.headings_title, Ui.LABEL));
+        root.addView(ui.heading(ui.str(R.string.headings_title), Ui.LABEL));
         root.addView(ui.space(4));
         final LinearLayout heads = ui.vbox();
         root.addView(heads, ui.fillWidth());
 
         if (meta.sections.size() > 1) {
             root.addView(sectionRule());
-            root.addView(ui.text(R.string.section_body, Ui.LABEL));
+            root.addView(ui.heading(ui.str(R.string.section_body), Ui.LABEL));
             root.addView(ui.space(4));
             root.addView(buildSectionsList(meta, currentSection, cb), ui.fillWidth());
         }
@@ -190,13 +190,14 @@ final class PreviewContents {
 
     private View buildZoomSection(final Callback cb) {
         LinearLayout block = ui.vbox();
-        block.addView(ui.text(R.string.zoom_label, Ui.LABEL));
+        block.addView(ui.heading(ui.str(R.string.zoom_label), Ui.LABEL));
         block.addView(ui.space(4));
 
         LinearLayout row = ui.hbox();
         row.setMinimumHeight(ui.dp(Ui.TOUCH));
-        final TextView zoomValue = ui.heading(ui.str(R.string.zoom_value, Zoom.percent(Prefs.zoom(act))), Ui.TITLE);
+        final TextView zoomValue = ui.text(ui.str(R.string.zoom_value, Zoom.percent(Prefs.zoom(act))), Ui.TITLE);
         zoomValue.setGravity(Gravity.CENTER);
+        zoomValue.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         Compat.noTextClassifier(zoomValue);
 
         row.addView(ui.iconButton(R.drawable.ic_minus, R.string.zoom_out, new View.OnClickListener() {
@@ -244,12 +245,13 @@ final class PreviewContents {
         for (int i = 0; i < count; i++) {
             final int index = i;
             final Bookmarks.Mark m = BOOKMARKS.list().get(i);
-            target.addView(contentsRow(Fmt.safe(m.label), 0, false, new View.OnClickListener() {
+            String label = Fmt.safe(m.label);
+            target.addView(contentsRow(label, 0, false, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     navigateTo(cb, m.section, m.item);
                 }
-            }, R.drawable.ic_close, R.string.bookmark_remove, new View.OnClickListener() {
+            }, R.drawable.ic_close, ui.str(R.string.bookmark_remove) + ": " + label, new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
                     BOOKMARKS.remove(index);
@@ -288,7 +290,7 @@ final class PreviewContents {
                 public void onClick(View v) {
                     navigateTo(cb, e.section, e.item);
                 }
-            }, 0, 0, null), ui.fillWidth());
+            }, 0, null, null), ui.fillWidth());
             if (i + 1 < entries.size()) {
                 target.addView(ui.divider());
             }
@@ -316,7 +318,7 @@ final class PreviewContents {
                 public void onClick(View v) {
                     navigateTo(cb, index, 0);
                 }
-            }, 0, 0, null), ui.fillWidth());
+            }, 0, null, null), ui.fillWidth());
             if (i + 1 < count) {
                 list.addView(ui.divider());
             }
@@ -326,7 +328,7 @@ final class PreviewContents {
 
     private View contentsRow(CharSequence text, int indentDp, boolean selected,
                              View.OnClickListener open, int trailingIcon,
-                             int trailingDesc, View.OnClickListener trailing) {
+                             CharSequence trailingDesc, View.OnClickListener trailing) {
         LinearLayout row = ui.hbox();
         row.setMinimumHeight(ui.dp(Ui.TOUCH));
         TextView t = ui.text(text, selected ? Ui.LABEL : Ui.BODY);
@@ -335,6 +337,7 @@ final class PreviewContents {
         }
         Compat.noTextClassifier(t);
         t.setMinHeight(ui.dp(Ui.TOUCH));
+        t.setMinimumHeight(ui.dp(Ui.TOUCH));
         t.setGravity(Gravity.CENTER_VERTICAL);
         t.setPadding(ui.dp(indentDp), ui.dp(10), ui.dp(8), ui.dp(10));
         t.setBackground(ui.ripple(ui.rounded(0, 0, 8)));
@@ -344,7 +347,11 @@ final class PreviewContents {
         t.setOnClickListener(Ui.debounced(open));
         row.addView(t, ui.weight(1f));
         if (trailing != null) {
-            row.addView(ui.iconButton(trailingIcon, trailingDesc, trailing));
+            View removeBtn = ui.iconButton(trailingIcon, R.string.bookmark_remove, trailing);
+            if (trailingDesc != null) {
+                removeBtn.setContentDescription(trailingDesc);
+            }
+            row.addView(removeBtn);
         }
         return row;
     }

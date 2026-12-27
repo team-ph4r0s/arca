@@ -78,6 +78,7 @@ final class PreviewText {
         }
         TextView t = ui.text("…", Ui.SMALL);
         t.setTag("pending");
+        t.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         t.setPadding(0, ui.dp(10), 0, ui.dp(10));
         t.setLayoutParams(new AbsListView.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(40)));
@@ -86,6 +87,7 @@ final class PreviewText {
 
     View ruleRow() {
         FrameLayout f = new FrameLayout(act);
+        f.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         View line = ui.divider();
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1)));

@@ -58,6 +58,7 @@ public final class HomeScreen extends Screen {
         if (wide && statistics != null) {
             LinearLayout cols = ui.hbox();
             cols.setGravity(Gravity.TOP);
+            cols.setBaselineAligned(false);
 
             LinearLayout left = ui.vbox();
             left.addView(hero);
@@ -165,17 +166,28 @@ public final class HomeScreen extends Screen {
         int[] labels = {R.string.stats_opened, R.string.stats_threats, R.string.stats_trackers,
             R.string.stats_rejected, R.string.stats_unverified, R.string.stats_sterile, R.string.stats_pictures};
         long[] values = {t.opened, t.active, t.trackers, t.rejected, t.unverified, t.sterile, t.pictures};
+        float fontScale = act.getResources().getConfiguration().fontScale;
+        int columns = fontScale >= 1.5f || (Adaptive.widthDp(act) < 360 && fontScale >= 1.3f) ? 1 : 2;
         LinearLayout row = null;
         int inRow = 0;
         for (int i = 0; i < labels.length; i++) {
             if (i > 0 && values[i] == 0 && i != 1 && i != 2) {
                 continue; // rejected / unverified / sterile / pictures appear when there is something to say
             }
+            if (columns == 1) {
+                if (inRow > 0) {
+                    card.addView(ui.space(10));
+                }
+                card.addView(tile(values[i], labels[i]), ui.fillWidth());
+                inRow++;
+                continue;
+            }
             if (row == null || inRow == 2) {
                 if (row != null) {
                     card.addView(ui.space(10));
                 }
                 row = ui.hbox();
+                row.setBaselineAligned(false);
                 card.addView(row, ui.fillWidth());
                 inRow = 0;
             }
@@ -185,7 +197,7 @@ public final class HomeScreen extends Screen {
             row.addView(tile(values[i], labels[i]), ui.weight(1f));
             inRow++;
         }
-        if (inRow == 1 && row != null) {
+        if (columns == 2 && inRow == 1 && row != null) {
             row.addView(ui.hspace(12));
             row.addView(new View(act), ui.weight(1f));
         }

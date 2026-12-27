@@ -228,7 +228,11 @@
     <string name="headings_none">В документе нет заголовков.</string>
     <string name="headings_scanning">Читаем документ…</string>
     <string name="headings_capped">Показаны только первые заголовки: %1$d.</string>
+    <string name="fullscreen_enter">На весь экран</string>
+    <string name="fullscreen_exit">Выйти из полноэкранного режима</string>
     <string name="notices_summary">Чего нет в просмотре: %1$d</string>
+    <string name="notices_expand">Развернуть</string>
+    <string name="notices_collapse">Свернуть</string>
     <string name="notice_truncated_preview">Документ очень длинный, поэтому показано только его начало.</string>
     <string name="section_body">Документ</string>
     <string name="section_sheet">Лист %1$d</string>
