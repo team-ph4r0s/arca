@@ -96,7 +96,9 @@ pub(crate) fn extract(data: &[u8], sink: &mut Sink<'_>) -> Result<(), PreviewErr
         mismatched = mismatched.saturating_add(out.mismatched);
         damaged |= out.damaged;
         cut |= out.truncated;
-        let Some(sec) = sink.open_section(SectionKind::Page, "", false) else { break };
+        let Some(sec) = sink.open_section(SectionKind::Page, "", false) else {
+            break;
+        };
         assemble(sink, sec, out.items, input.visible[2] - input.visible[0]);
         annotations(&mut pdf, sink, sec, page);
         if cut && shared.ops_left == 0 {
@@ -319,9 +321,13 @@ fn page_input(pdf: &mut PdfFile<'_>, page: &Dict) -> PageInput {
 fn ocg_off_set(pdf: &mut PdfFile<'_>, catalog: &Dict) -> HashSet<u32> {
     let mut off = HashSet::new();
     let props = pdf.get(catalog, "OCProperties");
-    let Some(props) = props.as_dict().cloned() else { return off };
+    let Some(props) = props.as_dict().cloned() else {
+        return off;
+    };
     let default = pdf.get(&props, "D");
-    let Some(d) = default.as_dict().cloned() else { return off };
+    let Some(d) = default.as_dict().cloned() else {
+        return off;
+    };
     let refs = |o: &Obj| -> Vec<u32> {
         o.as_arr().map(|a| a.iter().filter_map(Obj::ref_num).collect()).unwrap_or_default()
     };
@@ -550,17 +556,23 @@ fn text_string(bytes: &[u8]) -> String {
 fn annotations(pdf: &mut PdfFile<'_>, sink: &mut Sink<'_>, sec: SectionId, page: &Dict) {
     let annots = pdf.get_array(page, "Annots");
     for a in annots.iter().take(MAX_ANNOTS) {
-        let Some(d) = a.as_dict().cloned() else { continue };
+        let Some(d) = a.as_dict().cloned() else {
+            continue;
+        };
         let subtype = pdf.get(&d, "Subtype").as_name().unwrap_or("").to_owned();
         match subtype.as_str() {
             "Link" => {
                 let action = pdf.get(&d, "A");
-                let Some(ad) = action.as_dict().cloned() else { continue };
+                let Some(ad) = action.as_dict().cloned() else {
+                    continue;
+                };
                 if pdf.get(&ad, "S").as_name() != Some("URI") {
                     continue;
                 }
                 let uri = pdf.get(&ad, "URI");
-                let Some(u) = uri.as_str().map(text_string) else { continue };
+                let Some(u) = uri.as_str().map(text_string) else {
+                    continue;
+                };
                 if u.trim().is_empty() {
                     continue;
                 }
@@ -572,7 +584,9 @@ fn annotations(pdf: &mut PdfFile<'_>, sink: &mut Sink<'_>, sec: SectionId, page:
             "Text" | "FreeText" | "Highlight" | "Underline" | "StrikeOut" | "Squiggly"
             | "Stamp" | "Caret" => {
                 let contents = pdf.get(&d, "Contents");
-                let Some(t) = contents.as_str().map(text_string) else { continue };
+                let Some(t) = contents.as_str().map(text_string) else {
+                    continue;
+                };
                 if t.trim().is_empty() {
                     continue;
                 }
@@ -686,7 +700,9 @@ mod tests {
                 size: 12.0,
             })
         };
-        let text = |i: &Item| if let Item::Line(l) = i { l.text() } else { String::new() };
+        let text = |i: &Item| {
+            if let Item::Line(l) = i { l.text() } else { String::new() }
+        };
         let reversed = |s: &str| s.chars().rev().collect::<String>();
         let mut items = vec![
             // Flush left with a Hebrew word in it: a left-to-right paragraph.
@@ -988,13 +1004,13 @@ mod tests {
         let m = drawn(&PdfBuilder::with_content(
             "BT /F1 12 Tf 3 Tr 72 700 Td (invisible) Tj ET BT /F1 12 Tf 0 Tr 72 650 Td (seen) Tj ET",
         ));
-        let words: Vec<_> = m
-            .prims
-            .iter()
-            .filter_map(
-                |p| if let Prim::Text { text, .. } = p { Some(text.as_str()) } else { None },
-            )
-            .collect();
+        let words: Vec<_> =
+            m.prims
+                .iter()
+                .filter_map(|p| {
+                    if let Prim::Text { text, .. } = p { Some(text.as_str()) } else { None }
+                })
+                .collect();
         assert_eq!(words, ["seen"]);
     }
 

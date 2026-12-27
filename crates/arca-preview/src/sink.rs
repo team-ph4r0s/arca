@@ -503,7 +503,9 @@ impl<'p> Sink<'p> {
         if id.0.saturating_add(1) != self.sections.len() {
             return Vec::new();
         }
-        let Some(s) = self.sections.pop() else { return Vec::new() };
+        let Some(s) = self.sections.pop() else {
+            return Vec::new();
+        };
         self.discarded.retain(|d| *d != id.0);
         s.blocks
             .into_iter()
@@ -560,7 +562,9 @@ impl<'p> Sink<'p> {
             w = weigh(&block);
             limit = Some(which);
         }
-        let Some(section) = self.sections.get_mut(id.0) else { return false };
+        let Some(section) = self.sections.get_mut(id.0) else {
+            return false;
+        };
         self.chars = self.chars.saturating_add(w.chars);
         self.items = self.items.saturating_add(w.items);
         self.blocks = self.blocks.saturating_add(1);
@@ -943,7 +947,9 @@ impl GridBuilder {
             return false;
         }
         self.bytes = self.bytes.saturating_add(taken);
-        let Some(row) = self.current.as_mut() else { return false };
+        let Some(row) = self.current.as_mut() else {
+            return false;
+        };
         row.cells.push(GridCell { col, kind, text, href });
         self.cells = self.cells.saturating_add(1);
         self.grid.cols = self.grid.cols.max(col.saturating_add(1));
@@ -1187,6 +1193,8 @@ mod tests {
                     paras: vec![Paragraph::plain("t\u{E0001}")],
                 }],
             }],
+            col_widths: Vec::new(),
+            border: 0,
         });
         assert!(sink.push(sec, table));
         let grid = Block::Grid(Grid {

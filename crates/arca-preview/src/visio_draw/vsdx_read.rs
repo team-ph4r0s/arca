@@ -284,7 +284,9 @@ impl Build {
     fn start_section(&mut self, tag: &Tag<'_>) -> Flow {
         let name = tag.attr("N").unwrap_or_default().into_owned();
         let ix = ix_of(tag);
-        let Some(top) = self.stack.last() else { return Flow::SkipChildren };
+        let Some(top) = self.stack.last() else {
+            return Flow::SkipChildren;
+        };
         if top.kind == FrameKind::Dummy {
             return Flow::SkipChildren;
         }
@@ -584,7 +586,9 @@ impl Handler for Build {
         let (cc, cp) = (self.cur_char, self.cur_para);
         let max = self.max_text;
         let used = self.text_bytes;
-        let Some(f) = self.stack.last_mut() else { return Ok(()) };
+        let Some(f) = self.stack.last_mut() else {
+            return Ok(());
+        };
         if f.kind == FrameKind::Dummy {
             return Ok(());
         }
@@ -615,7 +619,9 @@ impl Build {
 }
 
 fn read_xml(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 
@@ -730,12 +736,18 @@ pub(crate) fn read(
     load.dedup();
     let mut used: BTreeSet<u32> = BTreeSet::new();
     for i in load {
-        let (Some(info), Some(def)) = (infos.get(i), doc.pages.get_mut(i)) else { continue };
-        let Some((part, external)) = pkg.rel_by_id(&pages_part, &info.rid)? else { continue };
+        let (Some(info), Some(def)) = (infos.get(i), doc.pages.get_mut(i)) else {
+            continue;
+        };
+        let Some((part, external)) = pkg.rel_by_id(&pages_part, &info.rid)? else {
+            continue;
+        };
         if external {
             continue;
         }
-        let Some(text) = read_xml(pkg, &part)? else { continue };
+        let Some(text) = read_xml(pkg, &part)? else {
+            continue;
+        };
         let mut b = Build::new(policy);
         let ok = parse(pkg, &text, &mut b);
         def.shapes = std::mem::take(&mut b.top);
@@ -843,8 +855,12 @@ impl Handler for ThemeReader {
 }
 
 fn read_theme(pkg: &mut Package<'_>, main: &str, doc: &mut Doc) -> Result<(), PreviewError> {
-    let Some(part) = pkg.rel_target(main, "theme")? else { return Ok(()) };
-    let Some(text) = read_xml(pkg, &part)? else { return Ok(()) };
+    let Some(part) = pkg.rel_target(main, "theme")? else {
+        return Ok(());
+    };
+    let Some(text) = read_xml(pkg, &part)? else {
+        return Ok(());
+    };
     let mut reader = ThemeReader::default();
     // A broken theme keeps what was read before it.
     let _ = xml::drive(&text, pkg.limits(), &mut reader);
@@ -858,7 +874,9 @@ fn read_document(
     main: &str,
     doc: &mut Doc,
 ) -> Result<(), PreviewError> {
-    let Some(text) = read_xml(pkg, main)? else { return Ok(()) };
+    let Some(text) = read_xml(pkg, main)? else {
+        return Ok(());
+    };
     let mut b = Build::new(policy);
     parse(pkg, &text, &mut b);
     if !b.colors.is_empty() {
@@ -887,16 +905,24 @@ fn read_masters(
     if used.is_empty() {
         return Ok(());
     }
-    let Some(masters_part) = pkg.rel_target(main, "masters")? else { return Ok(()) };
-    let Some(text) = read_xml(pkg, &masters_part)? else { return Ok(()) };
+    let Some(masters_part) = pkg.rel_target(main, "masters")? else {
+        return Ok(());
+    };
+    let Some(text) = read_xml(pkg, &masters_part)? else {
+        return Ok(());
+    };
     let mut list = Build::new(policy);
     parse(pkg, &text, &mut list);
     for info in list.masters.iter().filter(|m| used.contains(&m.id)).take(MAX_MASTERS) {
-        let Some((part, external)) = pkg.rel_by_id(&masters_part, &info.rid)? else { continue };
+        let Some((part, external)) = pkg.rel_by_id(&masters_part, &info.rid)? else {
+            continue;
+        };
         if external {
             continue;
         }
-        let Some(xml) = read_xml(pkg, &part)? else { continue };
+        let Some(xml) = read_xml(pkg, &part)? else {
+            continue;
+        };
         let mut b = Build::new(policy);
         parse(pkg, &xml, &mut b);
         let mut top = std::mem::take(&mut b.top);

@@ -183,7 +183,9 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
             break;
         }
         si += 1;
-        let Some(slice) = sheet.recs.get(span.from..span.to) else { continue };
+        let Some(slice) = sheet.recs.get(span.from..span.to) else {
+            continue;
+        };
         let first = slice.partition_point(|r| r.col < c1);
         work += 1;
         for (off, rec) in slice.iter().enumerate().skip(first) {
@@ -252,7 +254,9 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
         }
     };
     for it in &items {
-        let Some((a, b, c, d)) = rect_of(it) else { continue };
+        let Some((a, b, c, d)) = rect_of(it) else {
+            continue;
+        };
         let own =
             it.rec.and_then(|i| sheet.recs.get(i)).map_or(0, |r| styles.fill(styles.xf(r.xf).fill));
         let fill = if own >> 24 != 0 {
@@ -289,12 +293,16 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
     // Borders: segments of one width and colour are joined into long lines.
     let mut by_look: BTreeMap<(u32, u32), Segs> = BTreeMap::new();
     for it in &items {
-        let Some(rec) = it.rec.and_then(|i| sheet.recs.get(i)) else { continue };
+        let Some(rec) = it.rec.and_then(|i| sheet.recs.get(i)) else {
+            continue;
+        };
         let edges = styles.edges(styles.xf(rec.xf).border);
         if edges.iter().all(|e| e.width <= 0.0) {
             continue;
         }
-        let Some((a, b, c, d)) = rect_of(it) else { continue };
+        let Some((a, b, c, d)) = rect_of(it) else {
+            continue;
+        };
         // An edge outside the band belongs to the page that holds it.
         let sides = [(it.c1 >= c1, 0usize), (it.r1 >= r1, 1), (it.c2 <= c2, 2), (it.r2 <= r2, 3)];
         for (inside, k) in sides {
@@ -330,7 +338,9 @@ pub(super) fn paint(sheet: &Sheet, styles: &Styles, pages: &Pages, p: usize) -> 
             continue;
         }
         let Some(idx) = it.rec else { continue };
-        let Some(rec) = sheet.recs.get(idx) else { continue };
+        let Some(rec) = sheet.recs.get(idx) else {
+            continue;
+        };
         if rec.text.is_empty() {
             continue;
         }

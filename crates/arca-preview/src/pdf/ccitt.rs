@@ -321,7 +321,9 @@ impl<'a> BitReader<'a> {
 
     fn fill(&mut self) {
         while self.bits <= 56 {
-            let Some(&b) = self.data.get(self.byte_pos) else { break };
+            let Some(&b) = self.data.get(self.byte_pos) else {
+                break;
+            };
             self.byte_pos += 1;
             self.buf = (self.buf << 8) | u64::from(b);
             self.bits += 8;

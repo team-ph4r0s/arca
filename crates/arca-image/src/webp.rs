@@ -510,7 +510,9 @@ impl<'a> BitReader<'a> {
 
     fn fill(&mut self) {
         while self.nbits <= 56 {
-            let Some(&b) = self.data.get(self.pos) else { break };
+            let Some(&b) = self.data.get(self.pos) else {
+                break;
+            };
             self.val |= u64::from(b) << self.nbits;
             self.nbits += 8;
             self.pos += 1;
@@ -610,7 +612,9 @@ impl PrefixCode {
             }
             let lu = usize::from(l);
             let sym = u32::try_from(sym_i).unwrap_or(0);
-            let Some(slot) = next_code.get_mut(lu) else { continue };
+            let Some(slot) = next_code.get_mut(lu) else {
+                continue;
+            };
             let c = *slot;
             *slot += 1;
             let rev = c.reverse_bits() >> (32 - u32::from(l));

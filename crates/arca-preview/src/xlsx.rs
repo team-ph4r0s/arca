@@ -740,7 +740,9 @@ impl Handler for CommentsHandler {
 // ---------------------------------------------------------------------------
 
 fn read_xml(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 

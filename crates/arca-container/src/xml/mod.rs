@@ -560,7 +560,9 @@ pub fn attr_ns(e: &StartTag<'_>, prefix: Option<&str>, local: &str) -> AttrLooku
 /// returned unchanged.
 #[must_use]
 pub fn declare_utf8(src: &str) -> Cow<'_, str> {
-    let Some(span) = declared_encoding_span(src) else { return Cow::Borrowed(src) };
+    let Some(span) = declared_encoding_span(src) else {
+        return Cow::Borrowed(src);
+    };
     match (src.get(span.clone()), src.get(..span.start), src.get(span.end..)) {
         (Some(enc), Some(head), Some(tail)) if !enc.eq_ignore_ascii_case("utf-8") => {
             Cow::Owned(format!("{head}UTF-8{tail}"))

@@ -196,7 +196,9 @@ fn emit_connections(
 
 /// Writes one page into the reading view.
 pub(crate) fn emit_page(page: &PageDef, title: &str, sink: &mut Sink<'_>) -> bool {
-    let Some(sec) = sink.open_section(SectionKind::Page, title, false) else { return false };
+    let Some(sec) = sink.open_section(SectionKind::Page, title, false) else {
+        return false;
+    };
     let mut labels = BTreeMap::new();
     collect_labels(&page.shapes, &mut labels, 0);
     // The page lists its shapes in the order of the file when it has no positions to sort by.

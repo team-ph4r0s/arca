@@ -163,7 +163,9 @@ impl Visitor for VisioVisitor {
                         &self.loc,
                     );
                 }
-                let Some(formula) = xml::attr(e, "F") else { return };
+                let Some(formula) = xml::attr(e, "F") else {
+                    return;
+                };
                 for label in visio_active_functions(&formula) {
                     let sev = if VISIO_EVENTS.iter().any(|ev| ev.eq_ignore_ascii_case(&cell)) {
                         Severity::High

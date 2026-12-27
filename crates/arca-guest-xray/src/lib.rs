@@ -398,7 +398,9 @@ fn preview(document: &[u8], request_flags: u32) -> (i32, Vec<u8>) {
 /// ABI: allocate the input buffer. Returns its address, or 0 on failure.
 #[must_use]
 pub fn input_reserve(len: i32) -> i32 {
-    let Ok(len) = usize::try_from(len) else { return 0 };
+    let Ok(len) = usize::try_from(len) else {
+        return 0;
+    };
     STATE.with(|s| {
         let mut st = s.borrow_mut();
         let mut buf = Vec::new();
@@ -417,7 +419,9 @@ pub fn input_reserve(len: i32) -> i32 {
 pub fn run(len: i32) -> i32 {
     STATE.with(|s| {
         let mut st = s.borrow_mut();
-        let Ok(len) = usize::try_from(len) else { return status::LENGTH_MISMATCH };
+        let Ok(len) = usize::try_from(len) else {
+            return status::LENGTH_MISMATCH;
+        };
         if len != st.input.len() {
             st.output = error_envelope("input length differs from the reserved length");
             return status::LENGTH_MISMATCH;

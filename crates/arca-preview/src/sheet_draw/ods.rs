@@ -243,7 +243,9 @@ impl OdsH {
         let mut out = RawStyle::default();
         let mut cur = name.to_owned();
         for _ in 0..MAX_CHAIN {
-            let Some(s) = self.styles.get(&(fam, cur.clone())) else { break };
+            let Some(s) = self.styles.get(&(fam, cur.clone())) else {
+                break;
+            };
             out.inherit(s);
             if s.parent.is_empty() {
                 break;
@@ -813,7 +815,9 @@ impl OdsH {
 }
 
 fn read_part(pkg: &mut Package<'_>, name: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(name)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(name)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(name, &bytes)?.into_owned()))
 }
 

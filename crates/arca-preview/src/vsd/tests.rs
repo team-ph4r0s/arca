@@ -367,7 +367,9 @@ fn damaged_drawings_never_panic() {
 /// LibreOffice reads from them with libvisio. Set `ARCA_VSD_DIR` to a directory that holds them.
 #[test]
 fn real_files_read_like_libvisio() {
-    let Ok(dir) = std::env::var("ARCA_VSD_DIR") else { return };
+    let Ok(dir) = std::env::var("ARCA_VSD_DIR") else {
+        return;
+    };
     let expected: [(&str, &[&str]); 4] = [
         ("testVISIO.vsd", &["Test View", "I am a test view", "Some random text, on a page"]),
         (
@@ -379,7 +381,9 @@ fn real_files_read_like_libvisio() {
     ];
     for (name, want) in expected {
         let path = std::path::Path::new(&dir).join(name);
-        let Ok(data) = std::fs::read(&path) else { continue };
+        let Ok(data) = std::fs::read(&path) else {
+            continue;
+        };
         let p = run(&data).unwrap();
         let got: Vec<String> =
             (0..p.sections.len()).flat_map(|i| paragraphs(&p, i)).map(|(_, t)| t).collect();

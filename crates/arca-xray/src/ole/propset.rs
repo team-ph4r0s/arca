@@ -139,10 +139,14 @@ fn parse_section(data: &[u8], offset: usize) -> Option<SectionData> {
             let mut d = LeReader::at(section, off);
             let n = d.u32().unwrap_or(0).min(1024);
             for _ in 0..n {
-                let (Some(pid), Some(len)) = (d.u32(), d.u32()) else { break };
+                let (Some(pid), Some(len)) = (d.u32(), d.u32()) else {
+                    break;
+                };
                 let Ok(len) = usize::try_from(len) else { break };
                 if cp == CodePage::Utf16Le {
-                    let Some(raw) = len.checked_mul(2).and_then(|l| d.bytes(l)) else { break };
+                    let Some(raw) = len.checked_mul(2).and_then(|l| d.bytes(l)) else {
+                        break;
+                    };
                     dictionary.push((pid, utf16le_until_nul(raw)));
                     // Entries are padded to 4 bytes in Unicode dictionaries.
                     let pad = (4 - (len * 2) % 4) % 4;

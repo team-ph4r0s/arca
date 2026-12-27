@@ -363,7 +363,9 @@ fn lzw(input: &[u8], limit: usize, early_change: bool) -> (Vec<u8>, bool, bool) 
     let mut bytes = input.iter();
     loop {
         while nbits < width {
-            let Some(&b) = bytes.next() else { return (out, true, false) };
+            let Some(&b) = bytes.next() else {
+                return (out, true, false);
+            };
             bits = bits << 8 | u32::from(b);
             nbits += 8;
         }
@@ -391,7 +393,9 @@ fn lzw(input: &[u8], limit: usize, early_change: bool) -> (Vec<u8>, bool, bool) 
             }
         } else if code == next_code {
             // The "KwKwK" case: previous string followed by its own first byte.
-            let Some(p) = prev else { return (out, true, false) };
+            let Some(p) = prev else {
+                return (out, true, false);
+            };
             if out.len().saturating_add(table.string_len(p)).saturating_add(1) > limit {
                 return (out, false, true);
             }
@@ -427,7 +431,9 @@ fn clamp_params(spec: &FilterSpec) -> Option<(usize, usize, usize)> {
 /// Undoes the PNG (10..=15) or TIFF (2) predictor. Unsupported combinations return the
 /// data unchanged.
 fn predict(data: Vec<u8>, spec: &FilterSpec) -> Vec<u8> {
-    let Some((colors, bpc, columns)) = clamp_params(spec) else { return data };
+    let Some((colors, bpc, columns)) = clamp_params(spec) else {
+        return data;
+    };
     let row_bytes = (colors * bpc * columns).div_ceil(8);
     let bpp = (colors * bpc).div_ceil(8).max(1);
     if spec.predictor == 2 {
@@ -453,7 +459,9 @@ fn predict(data: Vec<u8>, spec: &FilterSpec) -> Vec<u8> {
     // never needs to be padded to `row_bytes`, which a file may declare as tens of megabytes.
     let mut prev: Vec<u8> = Vec::new();
     for chunk in data.chunks(row_bytes + 1) {
-        let Some((&filter, body)) = chunk.split_first() else { break };
+        let Some((&filter, body)) = chunk.split_first() else {
+            break;
+        };
         let mut cur: Vec<u8> = body.to_vec();
         for i in 0..cur.len() {
             let a = if i >= bpp { cur.get(i - bpp).copied().unwrap_or(0) } else { 0 };

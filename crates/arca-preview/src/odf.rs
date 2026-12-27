@@ -1043,7 +1043,9 @@ impl<'a, 'p> Odf<'a, 'p> {
     fn add_text(&mut self, text: &str) {
         let extra = self.extra_flags();
         let ruby = self.ruby_text > 0;
-        let Some(ctx) = self.paras.last_mut() else { return };
+        let Some(ctx) = self.paras.last_mut() else {
+            return;
+        };
         if ctx.is_skipped() {
             return;
         }
@@ -1080,7 +1082,9 @@ impl<'a, 'p> Odf<'a, 'p> {
     /// Text that is taken literally (`text:s`, `text:tab`, line breaks).
     fn add_literal(&mut self, text: &str) {
         let extra = self.extra_flags();
-        let Some(ctx) = self.paras.last_mut() else { return };
+        let Some(ctx) = self.paras.last_mut() else {
+            return;
+        };
         if ctx.is_skipped() {
             return;
         }
@@ -1095,7 +1099,9 @@ impl<'a, 'p> Odf<'a, 'p> {
 
     fn add_flagged(&mut self, text: &str, bits: u16) {
         let extra = self.extra_flags() | bits;
-        let Some(ctx) = self.paras.last_mut() else { return };
+        let Some(ctx) = self.paras.last_mut() else {
+            return;
+        };
         if ctx.is_skipped() {
             return;
         }
@@ -1176,7 +1182,11 @@ impl<'a, 'p> Odf<'a, 'p> {
             Mode::Text | Mode::Slides => {
                 let Some(t) = self.tables.pop() else { return };
                 if !t.rows.is_empty() {
-                    self.route(Block::Table(Table { rows: t.rows }));
+                    self.route(Block::Table(Table {
+                        rows: t.rows,
+                        col_widths: Vec::new(),
+                        border: 0,
+                    }));
                 }
             }
             _ => {}
@@ -1784,7 +1794,9 @@ impl Handler for Odf<'_, '_> {
 }
 
 fn read_part(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 

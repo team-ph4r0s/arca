@@ -307,8 +307,13 @@ wire_struct!(Row { cells });
 pub struct Table {
     /// Rows in order.
     pub rows: Vec<Row>,
+    /// Column widths in tenths of a point (capped at 256 entries when parsing); empty for auto.
+    pub col_widths: Vec<u16>,
+    /// Table border: `0` = default, `0xFFRRGGBB` = border colour, `0x0100_0000` = explicit
+    /// borderless.
+    pub border: u32,
 }
-wire_struct!(Table { rows });
+wire_struct!(Table { rows, col_widths, border });
 
 /// What a spreadsheet cell holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -669,6 +674,8 @@ mod tests {
                                 ..Cell::default()
                             }],
                         }],
+                        col_widths: Vec::new(),
+                        border: 0,
                     }),
                     Block::Grid(Grid {
                         cols: 3,

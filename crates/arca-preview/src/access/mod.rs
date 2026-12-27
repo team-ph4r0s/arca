@@ -113,7 +113,9 @@ pub(crate) fn extract(
             sink.skipped(&format!("table {}", o.name));
             continue;
         };
-        let Some(sec) = sink.open_section(SectionKind::Sheet, &o.name, hidden) else { break };
+        let Some(sec) = sink.open_section(SectionKind::Sheet, &o.name, hidden) else {
+            break;
+        };
         calculated |= table.columns.iter().any(db::Column::is_calculated);
         // The values of the complex columns, read once for the whole table.
         let complex: Vec<Option<ComplexData>> = table
@@ -145,7 +147,9 @@ pub(crate) fn extract(
                     }
                     other => cell(other),
                 };
-                let Some((kind, text, href)) = shown else { continue };
+                let Some((kind, text, href)) = shown else {
+                    continue;
+                };
                 let col = u32::try_from(i).unwrap_or(u32::MAX);
                 if !grid.linked_cell(col, kind, text, href) {
                     return false;
@@ -252,7 +256,9 @@ fn read_query_rows(
             limit_hit = true;
             return false;
         }
-        let Some(object_id) = c_obj.and_then(|i| int_of(vals.get(i))) else { return true };
+        let Some(object_id) = c_obj.and_then(|i| int_of(vals.get(i))) else {
+            return true;
+        };
         if !wanted.contains(&object_id) {
             return true;
         }
@@ -476,7 +482,9 @@ fn schema_section(sink: &mut Sink<'_>, db: &Db<'_>, tables: &[(&Object, Option<T
     if !tables.iter().any(|(_, t)| t.is_some()) {
         return;
     }
-    let Some(sec) = sink.open_section(SectionKind::Sheet, "Schema", false) else { return };
+    let Some(sec) = sink.open_section(SectionKind::Sheet, "Schema", false) else {
+        return;
+    };
     let mut grid =
         GridBuilder::new(sink.policy, sink.items_left()).with_char_budget(sink.chars_left());
     let mut line = 1u32;
@@ -560,7 +568,9 @@ fn indexes_section(sink: &mut Sink<'_>, tables: &[(&Object, Option<Table>)]) {
     if !tables.iter().any(|(_, t)| t.as_ref().is_some_and(|t| !t.indexes.is_empty())) {
         return;
     }
-    let Some(sec) = sink.open_section(SectionKind::Sheet, "Indexes", false) else { return };
+    let Some(sec) = sink.open_section(SectionKind::Sheet, "Indexes", false) else {
+        return;
+    };
     let mut grid =
         GridBuilder::new(sink.policy, sink.items_left()).with_char_budget(sink.chars_left());
     let mut line = 1u32;
@@ -687,11 +697,15 @@ pub(crate) fn read_relationships(
 
 /// A list of the relationships between tables.
 fn relationships_section(sink: &mut Sink<'_>, db: &Db<'_>, objects: &[Object]) {
-    let Some((rels, stopped)) = read_relationships(db, objects) else { return };
+    let Some((rels, stopped)) = read_relationships(db, objects) else {
+        return;
+    };
     if rels.is_empty() {
         return;
     }
-    let Some(sec) = sink.open_section(SectionKind::Sheet, "Relationships", false) else { return };
+    let Some(sec) = sink.open_section(SectionKind::Sheet, "Relationships", false) else {
+        return;
+    };
     let mut grid =
         GridBuilder::new(sink.policy, sink.items_left()).with_char_budget(sink.chars_left());
     let mut line = 1u32;
@@ -727,9 +741,13 @@ fn relationships_section(sink: &mut Sink<'_>, db: &Db<'_>, objects: &[Object]) {
 
 /// Reports what the database says should happen when it opens. Nothing of it is done.
 fn startup_notes(sink: &mut Sink<'_>, db: &Db<'_>) {
-    let Some(props) = db.properties_of("MSysDb") else { return };
+    let Some(props) = db.properties_of("MSysDb") else {
+        return;
+    };
     for p in props.iter().filter(|p| p.map_kind == 0 && p.scope.is_empty()) {
-        let PropValue::Text(value) = &p.value else { continue };
+        let PropValue::Text(value) = &p.value else {
+            continue;
+        };
         if value.is_empty() {
             continue;
         }
@@ -798,7 +816,9 @@ fn without_passwords(connect: &str) -> String {
 
 /// Lists the objects of the database.
 fn overview(sink: &mut Sink<'_>, objects: &[&Object], tables: &[(&Object, Option<Table>)]) {
-    let Some(sec) = sink.open_section(SectionKind::Body, "Database", false) else { return };
+    let Some(sec) = sink.open_section(SectionKind::Body, "Database", false) else {
+        return;
+    };
     let mut grid =
         GridBuilder::new(sink.policy, sink.items_left()).with_char_budget(sink.chars_left());
     let mut row = 1u32;
@@ -958,7 +978,9 @@ fn date_parts(v: f64) -> Option<(i64, u32, u32, i64)> {
 
 /// A date and time from days since 1899-12-30: the date, the time, or both.
 fn date(v: f64) -> String {
-    let Some((y, m, d, ms)) = date_parts(v) else { return "#NUM!".to_owned() };
+    let Some((y, m, d, ms)) = date_parts(v) else {
+        return "#NUM!".to_owned();
+    };
     let (h, mi, s) = (ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60);
     if ms == 0 {
         format!("{y:04}-{m:02}-{d:02}")

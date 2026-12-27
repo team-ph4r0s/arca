@@ -400,7 +400,9 @@ struct Fraction {
 /// to placeholders that way and stays a plain literal.
 fn detect_fraction(toks: &[Tok]) -> Option<Fraction> {
     let k = toks.iter().position(|t| matches!(t, Tok::Lit(l) if l.starts_with('/')))?;
-    let Some(Tok::Lit(slash)) = toks.get(k) else { return None };
+    let Some(Tok::Lit(slash)) = toks.get(k) else {
+        return None;
+    };
     if k == 0 || !matches!(toks.get(k - 1), Some(Tok::Digit(_))) {
         return None;
     }
@@ -411,7 +413,9 @@ fn detect_fraction(toks: &[Tok]) -> Option<Fraction> {
     {
         return None;
     }
-    let digit_of = |t: &Tok| if let Tok::Digit(c) = t { Some(*c) } else { None };
+    let digit_of = |t: &Tok| {
+        if let Tok::Digit(c) = t { Some(*c) } else { None }
+    };
     let mut num_start = k;
     while num_start > 0 && toks.get(num_start - 1).and_then(digit_of).is_some() {
         num_start -= 1;
@@ -935,7 +939,9 @@ impl Format {
             (3.., _) if v == 0.0 => (self.sections.get(2), false),
             _ => (self.sections.first(), false),
         };
-        let Some(sec) = sec else { return (general(v), CellKind::Number) };
+        let Some(sec) = sec else {
+            return (general(v), CellKind::Number);
+        };
         if sec.general {
             return (general(v), CellKind::Number);
         }

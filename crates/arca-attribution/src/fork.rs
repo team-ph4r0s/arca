@@ -130,7 +130,9 @@ fn syntax(line: usize, message: &str) -> ForkConfigError {
 
 fn parse_string(raw: &str, line: usize) -> Result<(String, &str), ForkConfigError> {
     let mut chars = raw.char_indices();
-    let Some((_, quote)) = chars.next() else { return Err(syntax(line, "expected a string")) };
+    let Some((_, quote)) = chars.next() else {
+        return Err(syntax(line, "expected a string"));
+    };
     if quote == '\'' {
         let body = raw.get(1..).unwrap_or("");
         let end = body.find('\'').ok_or_else(|| syntax(line, "unterminated literal string"))?;
@@ -202,7 +204,9 @@ fn parse_raw(src: &str) -> Result<Raw, ForkConfigError> {
                     raw.donations.push(Table::new());
                     Section::Donation
                 }
-                other => return Err(ForkConfigError::Unknown { line, key: other.to_owned() }),
+                other => {
+                    return Err(ForkConfigError::Unknown { line, key: other.to_owned() });
+                }
             });
             continue;
         }
@@ -214,7 +218,9 @@ fn parse_raw(src: &str) -> Result<Raw, ForkConfigError> {
                     section = Some(Section::Fork);
                 }
                 "fork" => return Err(syntax(line, "duplicate [fork] table")),
-                other => return Err(ForkConfigError::Unknown { line, key: other.to_owned() }),
+                other => {
+                    return Err(ForkConfigError::Unknown { line, key: other.to_owned() });
+                }
             }
             continue;
         }

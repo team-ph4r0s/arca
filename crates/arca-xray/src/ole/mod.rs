@@ -760,8 +760,12 @@ fn ole_link(ctx: &mut Ctx<'_>, data: &[u8], loc: &str) {
 }
 
 fn encryption_info(cf: &CompoundFile<'_>) -> String {
-    let Some(i) = cf.find("EncryptionInfo") else { return String::from("unknown scheme") };
-    let Ok(data) = cf.read_stream(i) else { return String::from("unknown scheme") };
+    let Some(i) = cf.find("EncryptionInfo") else {
+        return String::from("unknown scheme");
+    };
+    let Ok(data) = cf.read_stream(i) else {
+        return String::from("unknown scheme");
+    };
     match (u16_le(&data, 0), u16_le(&data, 2)) {
         (Some(4), Some(4)) => String::from("Agile encryption"),
         (Some(3 | 4), Some(2)) => String::from("Standard encryption"),

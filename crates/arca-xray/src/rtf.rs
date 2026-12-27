@@ -199,7 +199,9 @@ impl<'d> Parser<'d> {
         // Fields whose instruction group just closed. A nested field contributes to the
         // instruction of the one that encloses it (see `fields::nest`).
         while self.flds.last().is_some_and(|(d, _, _)| *d > depth) {
-            let Some((_, s, computed)) = self.flds.pop() else { break };
+            let Some((_, s, computed)) = self.flds.pop() else {
+                break;
+            };
             let mut keep = true;
             if let Some(parent) = self.flds.last_mut() {
                 match fields::nest(&mut parent.1, &s) {
@@ -343,7 +345,9 @@ impl<'d> Parser<'d> {
     }
 
     fn escape(&mut self) {
-        let Some(&c) = self.data.get(self.pos) else { return };
+        let Some(&c) = self.data.get(self.pos) else {
+            return;
+        };
         if c.is_ascii_alphabetic() {
             let start = self.pos;
             while self.data.get(self.pos).is_some_and(u8::is_ascii_alphabetic) {

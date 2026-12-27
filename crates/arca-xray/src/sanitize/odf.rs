@@ -525,7 +525,9 @@ pub(super) fn rebuild(
         let src = xml::declare_utf8(&decoded);
         let mut r = xml::SecureXmlReader::new(&src, limits).map_err(err)?;
         while let Some(item) = r.next_item().map_err(err)? {
-            let Some((e, _)) = start_of(&item) else { continue };
+            let Some((e, _)) = start_of(&item) else {
+                continue;
+            };
             match xml::local_name(e) {
                 "encryption-data" => {
                     return Err(err("the document is encrypted and cannot be rebuilt"));

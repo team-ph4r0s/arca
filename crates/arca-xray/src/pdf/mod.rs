@@ -503,7 +503,9 @@ fn resolve_indirect_file_urls(
     let objects = find_indirect_objects(data, refs);
     for pos in objects.into_values() {
         let window_end = pos.saturating_add(8 << 10).min(data.len());
-        let Some(slice) = data.get(pos..window_end) else { continue };
+        let Some(slice) = data.get(pos..window_end) else {
+            continue;
+        };
         let body = memfind(slice, b"endobj").and_then(|e| slice.get(..e)).unwrap_or(slice);
         for u in values_after(body, "F", 4, max_len) {
             if urls.len() < max_urls && !urls.contains(&u) {

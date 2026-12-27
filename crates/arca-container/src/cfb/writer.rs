@@ -358,7 +358,9 @@ fn balance(ids: &[u32], dir: &mut [FlatEntry]) -> u32 {
     }
     let mid = ids.len() / 2;
     let (left, rest) = ids.split_at(mid);
-    let Some((&root, right)) = rest.split_first() else { return NOSTREAM };
+    let Some((&root, right)) = rest.split_first() else {
+        return NOSTREAM;
+    };
     let l = balance(left, dir);
     let r = balance(right, dir);
     if let Some(e) = dir.get_mut(root as usize) {

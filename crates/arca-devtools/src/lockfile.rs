@@ -49,7 +49,9 @@ pub fn check(text: &str) -> Result<LockInfo, Vec<String>> {
         if !seen.insert((name, version)) {
             errors.push(format!("{name} {version}: listed twice"));
         }
-        let Some(source) = field(block, "source") else { continue };
+        let Some(source) = field(block, "source") else {
+            continue;
+        };
         external += 1;
         if source != CRATES_IO && source != SPARSE {
             errors.push(format!("{name} {version}: source {source:?} is not crates.io"));

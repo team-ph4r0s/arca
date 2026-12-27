@@ -227,7 +227,9 @@ impl Cells {
     /// Judges one cell. `line` is only used for the example in the report.
     fn cell(&mut self, ctx: &mut Ctx<'_>, line: usize, raw: &str, loc: &str) {
         let c = raw.trim();
-        let Some(first) = c.chars().next() else { return };
+        let Some(first) = c.chars().next() else {
+            return;
+        };
         if !matches!(first, '=' | '+' | '-' | '@') {
             return;
         }
@@ -652,7 +654,9 @@ fn flat_xml(ctx: &mut Ctx<'_>, text: &str, loc: &str) -> Result<(), Abort> {
     if !xmlwalk::walk(ctx, text.as_bytes(), loc, &mut probe)? {
         return Ok(());
     }
-    let Some(name) = probe.name else { return Ok(()) };
+    let Some(name) = probe.name else {
+        return Ok(());
+    };
     let (prefix, local) = xml::split_qname(&name);
     let has_ns = |needle: &str| probe.namespaces.iter().any(|n| n.contains(needle));
     let bytes = text.as_bytes();

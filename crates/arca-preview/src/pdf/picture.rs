@@ -252,7 +252,9 @@ pub(crate) fn picture(
     let limits = Limits::default();
     let mut pdf = PdfFile::open(data, policy).map_err(from_preview)?;
     let obj = pdf.object(num);
-    let Some(stream) = obj.as_stream().cloned() else { return Err(PictureError::Missing) };
+    let Some(stream) = obj.as_stream().cloned() else {
+        return Err(PictureError::Missing);
+    };
     if pdf.get(&stream.dict, "Subtype").as_name() != Some("Image") {
         return Err(PictureError::Missing);
     }
@@ -303,7 +305,9 @@ pub(crate) fn picture(
     let stride = (wu * comps * bpc).div_ceil(8);
     let mut out = vec![0u8; wu * 4];
     for y in 0..hu {
-        let Some(row) = decoded.data.get(y * stride..(y + 1) * stride) else { break };
+        let Some(row) = decoded.data.get(y * stride..(y + 1) * stride) else {
+            break;
+        };
         for (x, px) in out.chunks_exact_mut(4).enumerate() {
             let rgb: [u8; 3];
             let mut a = 255u8;

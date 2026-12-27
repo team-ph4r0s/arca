@@ -784,7 +784,9 @@ impl Host {
     pub fn doc_append(&self, doc: Handle, chunk: &[u8]) -> Result<(), Status> {
         let d = self.docs.get(doc).ok_or(Status::BadHandle)?;
         let mut state = d.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let DocState::Loading(buf) = &mut *state else { return Err(Status::BadArgument) };
+        let DocState::Loading(buf) = &mut *state else {
+            return Err(Status::BadArgument);
+        };
         if buf.len().saturating_add(chunk.len()) > d.limit {
             return Err(Status::TooLarge);
         }

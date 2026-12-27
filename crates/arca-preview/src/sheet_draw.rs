@@ -335,8 +335,12 @@ pub fn render_workbook_page(
         WorkbookReader::Xlsx { mut pkg, ctx } => {
             let limit = ctx.shown_indices.len().min(MAX_FLAT_SHEETS);
             for shown in 0..limit {
-                let Some(&meta_idx) = ctx.shown_indices.get(shown) else { continue };
-                let Ok(layout) = ctx.read_sheet(&mut pkg, shown) else { continue };
+                let Some(&meta_idx) = ctx.shown_indices.get(shown) else {
+                    continue;
+                };
+                let Ok(layout) = ctx.read_sheet(&mut pkg, shown) else {
+                    continue;
+                };
                 pass.visit(&ctx.metas, meta_idx, layout, &ctx.styles);
             }
         }
@@ -348,8 +352,12 @@ pub fn render_workbook_page(
         WorkbookReader::Xls { ctx } => {
             let limit = ctx.shown_indices.len().min(MAX_FLAT_SHEETS);
             for shown in 0..limit {
-                let Some(&meta_idx) = ctx.shown_indices.get(shown) else { continue };
-                let Some(layout) = ctx.read_sheet(shown) else { continue };
+                let Some(&meta_idx) = ctx.shown_indices.get(shown) else {
+                    continue;
+                };
+                let Some(layout) = ctx.read_sheet(shown) else {
+                    continue;
+                };
                 pass.visit(&ctx.metas, meta_idx, layout, &ctx.styles);
             }
         }

@@ -69,7 +69,9 @@ fn main() -> ExitCode {
                 Op::Scan | Op::Render | Op::Image => 0,
             };
             let password = std::env::var("ARCA_PASSWORD").unwrap_or_default();
-            let Some(head) = prefix(op, op_flags, password.as_bytes()) else { continue };
+            let Some(head) = prefix(op, op_flags, password.as_bytes()) else {
+                continue;
+            };
             match sandbox.run_request(&module, &head, &data, &RunOptions::new()) {
                 Ok(out) => {
                     let per_byte =

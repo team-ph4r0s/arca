@@ -29,7 +29,8 @@ use arca_container::text::{CodePage, decode_codepage};
 
 use crate::PreviewError;
 use crate::model::{
-    Align, Block, Cell, ImageInfo, NoticeKind, ParaStyle, Paragraph, Row, SectionKind, Table, style,
+    Align, Block, Cell, IMAGE_NONE, ImageInfo, NoticeKind, ParaStyle, Paragraph, Row, SectionKind,
+    Table, style,
 };
 use crate::sink::{ParaBuilder, Sink};
 
@@ -323,7 +324,9 @@ fn parse_cf(data: &[u8], mut pos: usize, text_units: usize) -> Vec<CfRun> {
         let mut run = CfRun::default();
         // The style bits themselves, present if any of the style masks is.
         if mask & 0x3EB7 != 0 {
-            let Some(style) = u16_le(data, pos) else { break };
+            let Some(style) = u16_le(data, pos) else {
+                break;
+            };
             pos = pos.saturating_add(2);
             let flag = |bit: u32| (mask & bit != 0).then_some(u32::from(style) & bit != 0);
             run.bold = flag(0x1);
@@ -559,12 +562,76 @@ fn read_text_list(rec: &Rec<'_>) -> TextList {
 // ---------------------------------------------------------------------------------------------
 // Slides
 
+/// Most Escher BLIP records indexed from the `Pictures` stream.
+const MAX_BLIPS: usize = 4_096;
+
+/// Metadata of one Escher BLIP record found in the `Pictures` stream.
+struct BlipMeta {
+    media: &'static str,
+    bytes: u64,
+}
+
+fn blip_media(rec_type: u16) -> Option<&'static str> {
+    match rec_type {
+        0xF01A => Some("emf"),
+        0xF01B => Some("wmf"),
+        0xF01C => Some("pict"),
+        0xF01D | 0xF02A => Some("jpeg"),
+        0xF01E => Some("png"),
+        0xF01F => Some("bmp"),
+        0xF029 => Some("tiff"),
+        _ => None,
+    }
+}
+
+fn scan_picture_blips(data: &[u8], depth: usize, out: &mut Vec<BlipMeta>) {
+    if depth > MAX_DEPTH || out.len() >= MAX_BLIPS {
+        return;
+    }
+    for r in (Recs { buf: data, pos: 0 }) {
+        if out.len() >= MAX_BLIPS {
+            break;
+        }
+        if let Some(media) = blip_media(r.typ) {
+            if !r.data.is_empty() {
+                out.push(BlipMeta {
+                    media,
+                    bytes: u64::try_from(r.data.len()).unwrap_or(u64::MAX),
+                });
+            }
+        } else if r.typ == 0xF007 {
+            if let Some(&cb_name) = r.data.get(33) {
+                let skip = 36usize.saturating_add(usize::from(cb_name));
+                if let Some(inner) = r.data.get(skip..) {
+                    scan_picture_blips(inner, depth.saturating_add(1), out);
+                }
+            }
+        } else if r.ver == 0xF {
+            scan_picture_blips(r.data, depth.saturating_add(1), out);
+        }
+    }
+}
+
+fn collect_picture_blips(cf: &CompoundFile<'_>) -> Vec<BlipMeta> {
+    let Some(idx) = cf.find("Pictures") else {
+        return Vec::new();
+    };
+    let Ok(stream) = cf.read_stream(idx) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    scan_picture_blips(&stream, 0, &mut out);
+    out
+}
+
 /// A shape's text with the shape's flags.
 #[derive(Debug, Default)]
 struct Shape {
     hidden: bool,
     deleted: bool,
     picture: bool,
+    /// 1-based picture index (`pib`, property `0x0104`).
+    pib: u32,
     /// The shape stands for a group (it has no content of its own).
     is_group: bool,
     /// Shape type (`msosptRectangle` 1, `msosptLine` 20, `msosptTextBox` 202, …).
@@ -651,8 +718,11 @@ fn read_shape(sp: &Rec<'_>) -> Shape {
                     match opid & 0x3FFF {
                         // Group-shape booleans: fHidden with its "use" bit.
                         0x03BF => shape.hidden |= op & 0x0002_0002 == 0x0002_0002,
-                        // pib: the shape shows a picture.
-                        0x0104 => shape.picture = true,
+                        // pib: the shape shows a picture (1-based BLIP index).
+                        0x0104 => {
+                            shape.picture = true;
+                            shape.pib = op;
+                        }
                         _ => {}
                     }
                 }
@@ -1003,6 +1073,7 @@ fn shape_blocks(
     outline: &[Item],
     notes: bool,
     links: &BTreeMap<u32, String>,
+    blips: &[BlipMeta],
     images: &mut u64,
 ) -> Vec<(bool, Block)> {
     let mut out: Vec<(bool, Block)> = Vec::new();
@@ -1043,16 +1114,20 @@ fn shape_blocks(
         }
         if shape.picture && !notes {
             *images = images.saturating_add(1);
-            out.push((
-                false,
-                Block::Image(ImageInfo {
-                    alt: String::new(),
-                    media: String::new(),
-                    bytes: 0,
-                    external: false,
+            let info = if shape.pib >= 1
+                && let Some(idx) = usize::try_from(shape.pib - 1).ok()
+                && let Some(meta) = blips.get(idx)
+            {
+                ImageInfo {
+                    media: meta.media.to_owned(),
+                    bytes: meta.bytes,
+                    id: shape.pib,
                     ..ImageInfo::default()
-                }),
-            ));
+                }
+            } else {
+                ImageInfo { id: IMAGE_NONE, ..ImageInfo::default() }
+            };
+            out.push((false, Block::Image(info)));
         }
     }
     for (item, u) in outline.iter().zip(&used) {
@@ -1078,7 +1153,9 @@ fn read_edits(stream: &[u8], current_edit: usize) -> Result<Option<Edits>, Previ
     let mut seen = BTreeSet::new();
     let mut offset = current_edit;
     while chain.len() < MAX_EDITS && seen.insert(offset) {
-        let Some(r) = record_at(stream, offset) else { break };
+        let Some(r) = record_at(stream, offset) else {
+            break;
+        };
         if r.typ != RT_USER_EDIT {
             break;
         }
@@ -1097,11 +1174,15 @@ fn read_edits(stream: &[u8], current_edit: usize) -> Result<Option<Edits>, Previ
         }
         offset = usz(last);
     }
-    let Some(&(_, doc_ref)) = chain.first() else { return Ok(None) };
+    let Some(&(_, doc_ref)) = chain.first() else {
+        return Ok(None);
+    };
     let mut persist = BTreeMap::new();
     // Oldest first, so that newer revisions replace older ones.
     for &(dir, _) in chain.iter().rev() {
-        let Some(r) = record_at(stream, dir) else { continue };
+        let Some(r) = record_at(stream, dir) else {
+            continue;
+        };
         if r.typ != RT_PERSIST_DIRECTORY {
             continue;
         }
@@ -1111,7 +1192,9 @@ fn read_edits(stream: &[u8], current_edit: usize) -> Result<Option<Edits>, Previ
             let first = head & 0x000F_FFFF;
             let count = usz(head >> 20);
             for i in 0..count {
-                let Some(off) = u32_le(r.data, pos + i * 4) else { break };
+                let Some(off) = u32_le(r.data, pos + i * 4) else {
+                    break;
+                };
                 if persist.len() >= MAX_PERSIST {
                     break;
                 }
@@ -1213,8 +1296,12 @@ fn read_document(doc: &Rec<'_>) -> DocInfo {
 fn plan_from_edits<'a>(stream: &'a [u8], edits: &Edits, info: &DocInfo) -> Vec<Plan<'a>> {
     let mut out = Vec::new();
     for group in info.slide_list.iter().take(MAX_SLIDES) {
-        let Some(&offset) = edits.persist.get(&group.persist) else { continue };
-        let Some(slide) = record_at(stream, offset).filter(|r| r.typ == RT_SLIDE) else { continue };
+        let Some(&offset) = edits.persist.get(&group.persist) else {
+            continue;
+        };
+        let Some(slide) = record_at(stream, offset).filter(|r| r.typ == RT_SLIDE) else {
+            continue;
+        };
         let notes_ref = slide
             .children()
             .find(|r| r.typ == RT_SLIDE_ATOM)
@@ -1352,6 +1439,7 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
         sink.note(NoticeKind::BestEffort, "damaged presentation structure");
     }
 
+    let blips = collect_picture_blips(cf);
     let mut budget = MAX_RECORDS;
     let mut images = 0u64;
     for plan in &plans {
@@ -1359,12 +1447,18 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
             break;
         }
         let slide = read_slide(&plan.slide, &mut budget);
-        let mut blocks =
-            shape_blocks(&slide.shapes, &plan.outline, false, &info.link_targets, &mut images);
+        let mut blocks = shape_blocks(
+            &slide.shapes,
+            &plan.outline,
+            false,
+            &info.link_targets,
+            &blips,
+            &mut images,
+        );
         if let Some((notes_rec, notes_items)) = &plan.notes {
             let shapes = read_notes(notes_rec, &mut budget);
             let notes: Vec<(bool, Block)> =
-                shape_blocks(&shapes, notes_items, true, &info.link_targets, &mut images)
+                shape_blocks(&shapes, notes_items, true, &info.link_targets, &blips, &mut images)
                     .into_iter()
                     .filter(|(_, b)| !matches!(b, Block::Image(_)))
                     .collect();
@@ -1392,7 +1486,9 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
                 })
             })
             .unwrap_or_default();
-        let Some(sec) = sink.open_section(SectionKind::Slide, &name, slide.hidden) else { break };
+        let Some(sec) = sink.open_section(SectionKind::Slide, &name, slide.hidden) else {
+            break;
+        };
         for (_, b) in blocks {
             let pushed = match b {
                 Block::Image(i) => sink.image(sec, i),
@@ -2444,7 +2540,9 @@ mod tests {
 
     #[test]
     fn real_presentations_from_the_corpus() {
-        let Ok(dir) = std::env::var("ARCA_CORPUS_DIR") else { return };
+        let Ok(dir) = std::env::var("ARCA_CORPUS_DIR") else {
+            return;
+        };
         let dir = std::path::Path::new(&dir);
         let (Ok(ppt), Ok(pptx)) =
             (std::fs::read(dir.join("slides.ppt")), std::fs::read(dir.join("slides.pptx")))

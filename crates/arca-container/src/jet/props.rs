@@ -72,8 +72,12 @@ pub(super) fn parse(data: &[u8], text: &dyn Fn(&[u8]) -> String) -> Vec<Property
         if len < 6 {
             break;
         }
-        let Some(end) = at.checked_add(len) else { break };
-        let Some(block) = data.get(at + 6..end.min(data.len())) else { break };
+        let Some(end) = at.checked_add(len) else {
+            break;
+        };
+        let Some(block) = data.get(at + 6..end.min(data.len())) else {
+            break;
+        };
         if kind == 0x80 {
             names = read_names(block, text);
         } else if read_values(block, kind, &names, text, &mut out) {
@@ -96,7 +100,9 @@ fn read_names(block: &[u8], text: &dyn Fn(&[u8]) -> String) -> Vec<String> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while out.len() < MAX_NAMES {
-        let Some((name, next)) = counted(block, at, text) else { break };
+        let Some((name, next)) = counted(block, at, text) else {
+            break;
+        };
         out.push(name);
         at = next;
     }
@@ -114,7 +120,9 @@ fn read_values(
     let mut scope = String::new();
     let mut at = 0usize;
     if let Some(name_block) = u32_le(block, 0) {
-        let Ok(name_block) = usize::try_from(name_block) else { return false };
+        let Ok(name_block) = usize::try_from(name_block) else {
+            return false;
+        };
         if name_block > 6
             && let Some((name, _)) = counted(block, 4, text)
         {
@@ -129,15 +137,21 @@ fn read_values(
         if len < 8 {
             break;
         }
-        let Some(entry) = at.checked_add(len).and_then(|e| block.get(at..e)) else { break };
+        let Some(entry) = at.checked_add(len).and_then(|e| block.get(at..e)) else {
+            break;
+        };
         at += len;
         let (Some(&dtype), Some(idx), Some(size)) =
             (entry.get(3), u16_le(entry, 4), u16_le(entry, 6))
         else {
             break;
         };
-        let Some(data) = entry.get(8..8 + usize::from(size)) else { continue };
-        let Some(name) = names.get(usize::from(idx)) else { continue };
+        let Some(data) = entry.get(8..8 + usize::from(size)) else {
+            continue;
+        };
+        let Some(name) = names.get(usize::from(idx)) else {
+            continue;
+        };
         let value = match dtype {
             T_BOOL => PropValue::Bool(data.first().is_some_and(|b| *b != 0)),
             T_BYTE => {

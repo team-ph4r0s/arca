@@ -965,7 +965,9 @@ fn parse_transform(raw: &str) -> [f32; 6] {
     let mut rest = raw;
     for _ in 0..128 {
         let Some(open) = rest.find('(') else { break };
-        let Some(close_rel) = rest.get(open + 1..).and_then(|s| s.find(')')) else { break };
+        let Some(close_rel) = rest.get(open + 1..).and_then(|s| s.find(')')) else {
+            break;
+        };
         let name = rest.get(..open).unwrap_or("").trim().trim_start_matches(',').trim();
         let args_str = rest.get(open + 1..open + 1 + close_rel).unwrap_or("");
         rest = rest.get(open + 1 + close_rel + 1..).unwrap_or("");
@@ -1493,7 +1495,9 @@ fn build_path(tag: &Tag<'_>, m: [f32; 6]) -> (Vec<f32>, bool) {
         }
         match cmd {
             b'M' | b'm' => {
-                let (Some(x), Some(y)) = (it.next_num(), it.next_num()) else { break };
+                let (Some(x), Some(y)) = (it.next_num(), it.next_num()) else {
+                    break;
+                };
                 let (nx, ny) = if cmd == b'm' { (cx + x, cy + y) } else { (x, y) };
                 if !push_move(&mut ops, m, nx, ny) {
                     truncated = true;
@@ -1507,7 +1511,9 @@ fn build_path(tag: &Tag<'_>, m: [f32; 6]) -> (Vec<f32>, bool) {
                 cmd = if cmd == b'm' { b'l' } else { b'L' };
             }
             b'L' | b'l' => {
-                let (Some(x), Some(y)) = (it.next_num(), it.next_num()) else { break };
+                let (Some(x), Some(y)) = (it.next_num(), it.next_num()) else {
+                    break;
+                };
                 let (nx, ny) = if cmd == b'l' { (cx + x, cy + y) } else { (x, y) };
                 if !push_line(&mut ops, m, nx, ny) {
                     truncated = true;
@@ -1605,7 +1611,9 @@ fn build_path(tag: &Tag<'_>, m: [f32; 6]) -> (Vec<f32>, bool) {
                 prev_cmd = cmd;
             }
             b'T' | b't' => {
-                let (Some(x), Some(y)) = (it.next_num(), it.next_num()) else { break };
+                let (Some(x), Some(y)) = (it.next_num(), it.next_num()) else {
+                    break;
+                };
                 let (aqx, aqy) = if matches!(prev_cmd, b'Q' | b'q' | b'T' | b't') {
                     (2.0 * cx - lq_x, 2.0 * cy - lq_y)
                 } else {

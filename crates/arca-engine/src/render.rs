@@ -559,7 +559,9 @@ fn grid_widths(g: &Grid, budget: &mut usize) -> Vec<u8> {
     let mut widths = vec![MIN_COL_CHARS; used];
     for row in &g.rows {
         for cell in &row.cells {
-            let Ok(col) = usize::try_from(cell.col) else { continue };
+            let Ok(col) = usize::try_from(cell.col) else {
+                continue;
+            };
             if let Some(slot) = widths.get_mut(col) {
                 let n = cell.text.chars().take(MAX_COL_CHARS).count();
                 *slot = (*slot).max(n);
@@ -693,7 +695,9 @@ impl PreviewIndex {
             let (Some(&start), Some(&next)) = (idx.starts.get(b), idx.starts.get(b + 1)) else {
                 break;
             };
-            let Some(block) = sec.blocks.get(b) else { break };
+            let Some(block) = sec.blocks.get(b) else {
+                break;
+            };
             let offset = pos - start;
             let take = (end - pos).min((next - start).saturating_sub(offset));
             if take == 0 {

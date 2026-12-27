@@ -220,7 +220,9 @@ impl<'a> Styles<'a> {
         let mut chain: Vec<&Props> = Vec::new();
         let mut cur = name.to_owned();
         for _ in 0..MAX_STYLE_DEPTH {
-            let Some((parent, props)) = self.by.get(&(fam.to_owned(), cur.clone())) else { break };
+            let Some((parent, props)) = self.by.get(&(fam.to_owned(), cur.clone())) else {
+                break;
+            };
             chain.push(props);
             if parent.is_empty() || *parent == cur {
                 break;
@@ -574,7 +576,9 @@ impl Draw<'_, '_> {
 
     /// The transform of `draw:transform`, applied first function first.
     fn transform(n: &Node) -> Mat {
-        let Some(t) = n.attr("draw:transform") else { return Mat::ID };
+        let Some(t) = n.attr("draw:transform") else {
+            return Mat::ID;
+        };
         let mut m = Mat::ID;
         let mut rest = t;
         for _ in 0..16 {
@@ -729,7 +733,9 @@ impl Draw<'_, '_> {
         if !self.cv.take_shape() {
             return;
         }
-        let Some([x, y, w, h]) = self.frame_rect(f) else { return };
+        let Some([x, y, w, h]) = self.frame_rect(f) else {
+            return;
+        };
         let m = Mat::translate(x, y).then(Self::transform(f)).then(*parent);
         let props = self.props_of(f);
         let opacity = self.hidden_opacity();
@@ -772,7 +778,9 @@ impl Draw<'_, '_> {
     }
 
     fn text(&mut self, container: &Node, props: &Props, m: &Mat, w: f64, h: f64) {
-        let Some(tb) = self.text_body(container, props) else { return };
+        let Some(tb) = self.text_body(container, props) else {
+            return;
+        };
         let (mt, tw, th) = text_frame(m, w, h, m.text_angle(), tb.flow);
         let laid = layout(&tb, tw, self.cv);
         draw_laid(self.cv, &tb, &laid, tw, th, &mt);
@@ -825,12 +833,16 @@ impl Draw<'_, '_> {
                 vec![Seg::M(x1 - x, y1 - y), Seg::L(x2 - x, y2 - y)]
             }
             "polyline" | "polygon" => {
-                let Some(pts) = polyline_points(n, w, h) else { return };
+                let Some(pts) = polyline_points(n, w, h) else {
+                    return;
+                };
                 line_only = kind == "polyline";
                 presets::poly(&pts, !line_only)
             }
             "path" => {
-                let Some((segs, approx)) = path_data(n, w, h) else { return };
+                let Some((segs, approx)) = path_data(n, w, h) else {
+                    return;
+                };
                 if approx {
                     self.cv.approximated("a path uses commands that are only approximated");
                 }
@@ -1348,7 +1360,9 @@ fn path_data(n: &Node, w: f64, h: f64) -> Option<(Vec<Seg>, bool)> {
 /// A custom shape's `draw:enhanced-path` when it is plain numbers (no formulas): `M L C Z N`.
 fn enhanced_path(p: &str, view_box: Option<&str>, w: f64, h: f64) -> Option<Vec<Seg>> {
     let vb = numbers(view_box?);
-    let [vx, vy, vw, vh] = vb[..] else { return None };
+    let [vx, vy, vw, vh] = vb[..] else {
+        return None;
+    };
     if vw <= 0.0 || vh <= 0.0 {
         return None;
     }
@@ -1413,7 +1427,9 @@ fn enhanced_path(p: &str, view_box: Option<&str>, w: f64, h: f64) -> Option<Vec<
 // ---- the deck ------------------------------------------------------------------------------------
 
 fn read_part(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 
@@ -1456,7 +1472,9 @@ pub(super) fn run(pkg: &mut Package<'_>, want: Option<usize>, policy: &PreviewPo
         .filter(|p| policy.reveal_hidden || !is_hidden(p))
         .collect();
     let count = pages.len();
-    let Some(index) = want else { return Ok((count, None)) };
+    let Some(index) = want else {
+        return Ok((count, None));
+    };
     let page = pages
         .get(index)
         .copied()

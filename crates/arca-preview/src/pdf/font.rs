@@ -635,7 +635,9 @@ fn load_cid(pdf: &mut PdfFile<'_>, font: &Dict, cid: &Dict) -> Kind {
     let w = pdf.get_array(cid, "W");
     let mut i = 0usize;
     while let Some(first) = w.get(i).and_then(Obj::as_int) {
-        let Ok(first) = u32::try_from(first) else { break };
+        let Ok(first) = u32::try_from(first) else {
+            break;
+        };
         match w.get(i + 1) {
             Some(Obj::Arr(list)) => {
                 for (k, v) in list.iter().enumerate() {
@@ -649,8 +651,12 @@ fn load_cid(pdf: &mut PdfFile<'_>, font: &Dict, cid: &Dict) -> Kind {
                 i += 2;
             }
             Some(o) => {
-                let Some(last) = o.as_int().and_then(|v| u32::try_from(v).ok()) else { break };
-                let Some(v) = w.get(i + 2).and_then(Obj::as_f64) else { break };
+                let Some(last) = o.as_int().and_then(|v| u32::try_from(v).ok()) else {
+                    break;
+                };
+                let Some(v) = w.get(i + 2).and_then(Obj::as_f64) else {
+                    break;
+                };
                 widths.push((first, last.max(first), v));
                 i += 3;
             }

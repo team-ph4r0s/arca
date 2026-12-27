@@ -18,7 +18,7 @@ use arca_container::cfb::{CfbError, CompoundFile, EntryKind};
 use arca_container::text::{CodePage, decode_codepage, utf16le_until_nul};
 
 use crate::PreviewError;
-use crate::model::{NoticeKind, ParaStyle, SectionKind, style};
+use crate::model::{ImageInfo, NoticeKind, ParaStyle, SectionKind, style};
 use crate::sink::{ParaBuilder, Sink};
 
 thread_local! {
@@ -49,6 +49,10 @@ const MAX_LINKS: usize = 2_048;
 const MAX_NESTING: usize = 3;
 /// Messages inside messages: how many in all.
 const MAX_ATTACHED_MESSAGES: usize = 32;
+/// Most bytes of a single attachment read while sniffing image magic bytes.
+const MAX_IMAGE_SNIFF_BYTES: u64 = 16 << 20;
+/// Total attachment bytes read for image magic sniffing per message.
+const MAX_IMAGE_SNIFF_BUDGET: u64 = 64 << 20;
 
 const PT_UNICODE: u16 = 0x001F;
 const PT_ANSI: u16 = 0x001E;
@@ -78,6 +82,7 @@ mod tag {
     pub(super) const ATTACH_NAME: u16 = 0x3704;
     pub(super) const ATTACH_DATA: u16 = 0x3701;
     pub(super) const ATTACH_METHOD: u16 = 0x3705;
+    pub(super) const ATTACH_MIME_TAG: u16 = 0x370E;
 }
 
 fn malformed(why: &str) -> PreviewError {
@@ -100,7 +105,9 @@ fn props_of(cf: &CompoundFile<'_>, storage: Option<usize>, header: usize) -> Vec
         Some(s) => cf.child(s, name),
         None => cf.find(name),
     };
-    let Some(data) = idx.and_then(|i| read(cf, i)) else { return Vec::new() };
+    let Some(data) = idx.and_then(|i| read(cf, i)) else {
+        return Vec::new();
+    };
     data.get(header..)
         .unwrap_or(&[])
         .chunks_exact(16)
@@ -233,7 +240,9 @@ fn decompress_rtf(data: &[u8], limit: usize) -> Option<Vec<u8>> {
                 break 'outer;
             }
             if control >> bit & 1 == 0 {
-                let Some(&b) = body.get(pos) else { break 'outer };
+                let Some(&b) = body.get(pos) else {
+                    break 'outer;
+                };
                 pos += 1;
                 out.push(b);
                 *dict.get_mut(write)? = b;
@@ -468,6 +477,68 @@ fn address(name: Option<&str>, email: Option<&str>) -> String {
     }
 }
 
+fn image_media_from_mime(mime: &str) -> Option<&'static str> {
+    let m = mime.trim().to_ascii_lowercase();
+    let sub = m.strip_prefix("image/")?;
+    let sub = sub.split(';').next().unwrap_or(sub).trim();
+    match sub {
+        "png" => Some("png"),
+        "jpeg" | "jpg" | "pjpeg" => Some("jpeg"),
+        "gif" => Some("gif"),
+        "bmp" | "x-ms-bmp" | "x-bmp" => Some("bmp"),
+        "tiff" | "tif" => Some("tiff"),
+        "webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+fn image_media_from_name(name: &str) -> Option<&'static str> {
+    let (_, ext) = name.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("png"),
+        "jpg" | "jpeg" => Some("jpeg"),
+        "gif" => Some("gif"),
+        "bmp" => Some("bmp"),
+        "tif" | "tiff" => Some("tiff"),
+        "webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+fn image_media_for_attachment(
+    cf: &CompoundFile<'_>,
+    store: usize,
+    name: &str,
+    cp: CodePage,
+    method: Option<u32>,
+    sniff_left: &mut u64,
+) -> Option<(&'static str, u64)> {
+    if method == Some(5) {
+        return None;
+    }
+    let idx = cf.child(store, &format!("__substg1.0_{:04X}{PT_BINARY:04X}", tag::ATTACH_DATA))?;
+    let entry = cf.entries().get(idx)?;
+    if entry.kind != EntryKind::Stream || entry.size == 0 {
+        return None;
+    }
+    let size = entry.size;
+    if size <= MAX_IMAGE_SNIFF_BYTES
+        && size <= *sniff_left
+        && let Ok(bytes) = cf.read_stream(idx)
+    {
+        *sniff_left = sniff_left.saturating_sub(size);
+        if let Some(fmt) = arca_image::sniff(&bytes) {
+            return Some((fmt.name(), size));
+        }
+    }
+    if let Some(mime) = text_prop(cf, Some(store), tag::ATTACH_MIME_TAG, cp)
+        && let Some(media) = image_media_from_mime(&mime)
+    {
+        return Some((media, size));
+    }
+    image_media_from_name(name).map(|media| (media, size))
+}
+
 /// What the walk over a message and the messages inside it has used.
 #[derive(Default)]
 struct Walk {
@@ -480,7 +551,9 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
     if cf.find("__properties_version1.0").is_none() {
         return Err(malformed("the property stream is missing"));
     }
-    let Some(sec) = sink.open_section(SectionKind::Body, "", false) else { return Ok(()) };
+    let Some(sec) = sink.open_section(SectionKind::Body, "", false) else {
+        return Ok(());
+    };
     BUDGET_SPENT.with(|b| b.set(false));
     let res = message(cf, None, 32, 0, &mut Walk::default(), sink, sec);
     if BUDGET_SPENT.with(Cell::take) {
@@ -527,6 +600,11 @@ fn message(
             attachments.push(i);
         }
     }
+    attachments.sort_by(|&a, &b| {
+        let na = cf.entries().get(a).map_or("", |e| e.name.as_str());
+        let nb = cf.entries().get(b).map_or("", |e| e.name.as_str());
+        na.cmp(nb)
+    });
 
     if let Some(subject) = get(tag::SUBJECT) {
         let mut b = ParaBuilder::new();
@@ -623,6 +701,8 @@ fn message(
             sink.open_section(SectionKind::Notes, "Attachments", false)
         };
         if let Some(asec) = target {
+            let mut next_image_id = 0u32;
+            let mut sniff_left = MAX_IMAGE_SNIFF_BUDGET;
             for &a in &attachments {
                 let ap = props_of(cf, Some(a), 8);
                 let name = text_prop(cf, Some(a), tag::ATTACH_LONG_NAME, cp)
@@ -665,6 +745,24 @@ fn message(
                 if !sink.para(asec, b.take(ParaStyle::Body)) {
                     break;
                 }
+                if !nested
+                    && let Some((media, img_bytes)) =
+                        image_media_for_attachment(cf, a, &name, cp, method, &mut sniff_left)
+                {
+                    next_image_id = next_image_id.saturating_add(1);
+                    let info = ImageInfo {
+                        alt: name,
+                        media: media.to_owned(),
+                        bytes: img_bytes,
+                        external: false,
+                        id: next_image_id,
+                        width: 0,
+                        height: 0,
+                    };
+                    if !sink.image(asec, info) {
+                        break;
+                    }
+                }
             }
             if !nested {
                 sink.note(NoticeKind::Unsupported, "attachments are listed, not opened");
@@ -681,7 +779,9 @@ fn message(
         let nested_cp = codepage_of(None);
         let name = text_prop(cf, Some(store), tag::SUBJECT, nested_cp)
             .map_or_else(|| "Attached message".to_owned(), |s| format!("Attached message: {s}"));
-        let Some(nsec) = sink.open_section(SectionKind::Notes, &name, false) else { break };
+        let Some(nsec) = sink.open_section(SectionKind::Notes, &name, false) else {
+            break;
+        };
         message(cf, Some(store), 24, depth + 1, walk, sink, nsec)?;
     }
     Ok(())

@@ -285,7 +285,9 @@ fn strip_attrs(
         rebuild_tag(
             e,
             empty,
-            |p, l, v| if drop(p, l, v) { AttrAction::Drop } else { AttrAction::Keep },
+            |p, l, v| {
+                if drop(p, l, v) { AttrAction::Drop } else { AttrAction::Keep }
+            },
         )
     })
 }
@@ -340,7 +342,9 @@ pub(super) fn rebuild(
         if !name.to_ascii_lowercase().ends_with(".rels") {
             continue;
         }
-        let Some(source) = rels_source(name) else { continue };
+        let Some(source) = rels_source(name) else {
+            continue;
+        };
         let text = text_of(parts.get(name).ok_or_else(|| err("missing part"))?, &limits)?;
         all_rels.insert(source.to_ascii_lowercase(), parse_rels(&text, limits).map_err(err)?);
     }
@@ -436,7 +440,9 @@ pub(super) fn rebuild(
         if !lname.ends_with(".rels") || dropped_parts.contains(&lname) {
             continue;
         }
-        let Some(source) = rels_source(name) else { continue };
+        let Some(source) = rels_source(name) else {
+            continue;
+        };
         let src = text_of(parts.get(name).ok_or_else(|| err("missing part"))?, &limits)?;
         let rels = parse_rels(&src, limits).map_err(err)?;
         let mut ids = BTreeSet::new();
@@ -564,7 +570,9 @@ fn rewrite_content_types(
 ) -> Result<(String, Option<(String, String)>), SanitizeError> {
     let mut converted = None;
     let out = rewrite(src, limits, |item, _| {
-        let Some((e, empty)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, empty)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         match xml::local_name(e) {
             "Override" => {
                 let part = xml::attr(e, "PartName")
@@ -610,7 +618,9 @@ fn generic(src: &str, ids: &BTreeSet<String>, limits: XmlLimits) -> Result<Strin
 }
 
 fn generic_action(item: &XmlItem<'_>, ids: &BTreeSet<String>) -> Action {
-    let Some((e, empty)) = start_of(item) else { return Action::Keep };
+    let Some((e, empty)) = start_of(item) else {
+        return Action::Keep;
+    };
     if refers(e, ids) {
         if DROP_IF_REFS.contains(&xml::local_name(e)) {
             return Action::Drop;
@@ -805,7 +815,9 @@ fn word_body(
     let in_dangerous_instr = |frames: &[Frame]| frames.iter().any(|f| f.dangerous && f.in_instr);
     let mut simple_neutralized: Vec<String> = Vec::new();
     let pass_a = rewrite(src, limits, |item, _| {
-        let Some((e, _)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, _)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         match xml::local_name(e) {
             "fldChar" => {
                 let outer = in_dangerous_instr(&frames);
@@ -864,7 +876,9 @@ fn word_body(
     let mut comments = 0usize;
     let mut removed: Vec<&'static str> = Vec::new();
     let out = rewrite(&pass_a, limits, |item, _ctx: &Context<'_>| {
-        let Some((e, empty)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, empty)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         let local = xml::local_name(e);
         if opts.accept_revisions {
             match local {
@@ -951,7 +965,9 @@ fn word_settings(
 ) -> Result<String, SanitizeError> {
     let mut removed: Vec<String> = Vec::new();
     let out = rewrite(src, limits, |item, _| {
-        let Some((e, empty)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, empty)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         let local = xml::local_name(e);
         match local {
             "attachedTemplate" | "docVars" | "mailMerge" => {
@@ -1071,7 +1087,9 @@ fn workbook(
     let mut name_idx = 0usize;
     let mut removed: Vec<String> = Vec::new();
     let out = rewrite(src, limits, |item, _| {
-        let Some((e, _)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, _)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         let local = xml::local_name(e);
         match local {
             "sheet" if refers(e, ids) => {
@@ -1157,7 +1175,9 @@ fn worksheet(
     let mut idx = 0usize;
     let mut removed: Vec<&'static str> = Vec::new();
     let out = rewrite(src, limits, |item, _| {
-        let Some((e, _)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, _)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         match xml::local_name(e) {
             "f" => {
                 let d = flags.get(idx).is_some_and(|(d, _, _)| *d);
@@ -1227,7 +1247,9 @@ fn slide(
     let mut idx = 0usize;
     let mut removed: Vec<String> = Vec::new();
     let out = rewrite(src, limits, |item, _| {
-        let Some((e, empty)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, empty)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         let local = xml::local_name(e);
         match local {
             "graphicFrame" => {
@@ -1279,7 +1301,9 @@ fn visio(
 ) -> Result<String, SanitizeError> {
     let mut removed: Vec<String> = Vec::new();
     let out = rewrite(src, limits, |item, _| {
-        let Some((e, empty)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, empty)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         match xml::local_name(e) {
             "EventItem" => {
                 removed.push("document event".to_owned());
@@ -1322,7 +1346,9 @@ fn core_props(
 ) -> Result<String, SanitizeError> {
     let mut removed: Vec<String> = Vec::new();
     let out = rewrite(src, limits, |item, ctx| {
-        let Some((e, _)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, _)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         let local = xml::local_name(e);
         if ctx.ancestors.len() == 1
             && matches!(
@@ -1349,7 +1375,9 @@ fn app_props(
 ) -> Result<String, SanitizeError> {
     let mut removed: Vec<String> = Vec::new();
     let out = rewrite(src, limits, |item, ctx| {
-        let Some((e, _)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, _)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         let local = xml::local_name(e);
         if ctx.ancestors.len() == 1
             && matches!(
@@ -1388,7 +1416,9 @@ fn vml(
             ns_stack.pop();
             return Ok(Action::Keep);
         }
-        let Some((e, empty)) = start_of(item) else { return Ok(Action::Keep) };
+        let Some((e, empty)) = start_of(item) else {
+            return Ok(Action::Keep);
+        };
         if xml::local_name(e) == "OLEObject" {
             return Ok(Action::Drop);
         }

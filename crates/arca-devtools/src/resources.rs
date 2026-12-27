@@ -226,9 +226,13 @@ fn read_values(
                 continue;
             }
             // A malformed file is reported once, by the well-formedness pass of `check_inner`.
-            let Ok(root) = dom::parse(&read_file(&path)?) else { continue };
+            let Ok(root) = dom::parse(&read_file(&path)?) else {
+                continue;
+            };
             for el in &root.children {
-                let Some(name) = el.attr("name") else { continue };
+                let Some(name) = el.attr("name") else {
+                    continue;
+                };
                 let translatable = el.attr("translatable") != Some("false");
                 match el.name.as_str() {
                     "string" => {
@@ -284,7 +288,9 @@ fn resource_names(res_dir: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, 
                 if !fname.ends_with(".xml") {
                     continue;
                 }
-                let Ok(root) = dom::parse(&read_file(&fpath)?) else { continue };
+                let Ok(root) = dom::parse(&read_file(&fpath)?) else {
+                    continue;
+                };
                 for el in &root.children {
                     let Some(n) = el.attr("name") else { continue };
                     let (t, n) = match el.name.as_str() {

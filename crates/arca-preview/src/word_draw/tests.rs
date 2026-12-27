@@ -1,4 +1,6 @@
 use super::*;
+use crate::model::{Cell, Row, Run, Table, style};
+use crate::page::op;
 use crate::testkit::{docx, docx_with, rels};
 
 fn texts(page: &PageModel) -> String {
@@ -101,7 +103,7 @@ fn a_table_is_drawn_as_cells_with_their_text() {
     let cells = page
         .prims
         .iter()
-        .filter(|p| matches!(p, Prim::Path { stroke, .. } if *stroke == 0xFF99_9999))
+        .filter(|p| matches!(p, Prim::Path { stroke, .. } if *stroke == DEFAULT_TABLE_BORDER))
         .count();
     assert_eq!(cells, 2);
 }
@@ -290,5 +292,339 @@ fn a_picture_is_drawn_at_the_size_the_document_gives_it() {
     });
     let (w, h, id) = img.expect("a picture");
     assert!((w - 200.0).abs() < 0.5 && (h - 100.0).abs() < 0.5, "{w}x{h}");
-    assert_ne!(id, crate::model::IMAGE_NONE, "it can be asked for");
+    assert_ne!(id, IMAGE_NONE, "it can be asked for");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Wave 8 tests: column widths, borders, fills, vmerge, cell images, multi-section, footnotes,
+// page & primitive caps.
+// ---------------------------------------------------------------------------------------------
+
+fn preview_of(sections: Vec<Section>) -> Preview {
+    Preview {
+        format: crate::model::FileFormat::Docx,
+        sections,
+        notices: Vec::new(),
+        stats: crate::model::PreviewStats::default(),
+    }
+}
+
+fn horizontal_segments(ops: &[f32]) -> Vec<(f32, f32, f32)> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i + 5 < ops.len() {
+        if (ops[i] - op::MOVE).abs() < 0.01 && (ops[i + 3] - op::LINE).abs() < 0.01 {
+            let (x0, y0, x1, y1) = (ops[i + 1], ops[i + 2], ops[i + 4], ops[i + 5]);
+            if (y0 - y1).abs() < 0.01 && (x1 - x0).abs() > 0.1 {
+                out.push((y0, x0, x1));
+            }
+            i += 6;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+#[test]
+fn table_col_widths_honor_tenths_of_pt_and_scale_when_too_wide() {
+    let mk = |widths: Vec<u16>| Table {
+        rows: vec![Row {
+            cells: vec![
+                Cell { span: 1, paras: vec![Paragraph::plain("A")], ..Cell::default() },
+                Cell { span: 1, paras: vec![Paragraph::plain("B")], ..Cell::default() },
+            ],
+        }],
+        col_widths: widths,
+        border: 0,
+    };
+    let content_w = A4.0 - 2.0 * MARGIN;
+    assert_eq!(table::resolve_col_widths(&mk(vec![]), content_w), vec![content_w / 2.0; 2]);
+
+    let exact = table::resolve_col_widths(&mk(vec![1000, 2000]), content_w);
+    assert!((exact[0] - 100.0).abs() < 0.01 && (exact[1] - 200.0).abs() < 0.01, "{exact:?}");
+
+    let scaled = table::resolve_col_widths(&mk(vec![4000, 4000]), content_w);
+    assert!(
+        (scaled[0] - content_w / 2.0).abs() < 0.01 && (scaled[1] - content_w / 2.0).abs() < 0.01,
+        "{scaled:?}"
+    );
+}
+
+#[test]
+fn table_border_supports_default_custom_rgb_and_borderless() {
+    let make = |border: u32| {
+        let p = preview_of(vec![Section {
+            kind: SectionKind::Body,
+            blocks: vec![Block::Table(Table {
+                rows: vec![Row {
+                    cells: vec![Cell {
+                        span: 1,
+                        paras: vec![Paragraph::plain("cell")],
+                        ..Cell::default()
+                    }],
+                }],
+                col_widths: vec![1200],
+                border,
+            })],
+            ..Section::default()
+        }]);
+        let (pages, _) = text_pages(&p, HashMap::new());
+        pages[0].0.clone()
+    };
+
+    let def = make(0);
+    assert!(
+        def.iter()
+            .any(|p| matches!(p, Prim::Path { stroke, .. } if *stroke == DEFAULT_TABLE_BORDER))
+    );
+
+    let custom = make(0xFF11_2233);
+    assert!(
+        custom.iter().any(|p| matches!(p, Prim::Path { stroke, .. } if *stroke == 0xFF11_2233))
+    );
+
+    let borderless = make(TABLE_BORDERLESS);
+    assert!(
+        !borderless.iter().any(|p| matches!(p, Prim::Path { stroke, .. } if *stroke != 0)),
+        "layout table must not draw cell borders"
+    );
+}
+
+#[test]
+fn table_cell_fill_and_vmerge_render_cleanly() {
+    let p = preview_of(vec![Section {
+        kind: SectionKind::Body,
+        blocks: vec![Block::Table(Table {
+            rows: vec![
+                Row {
+                    cells: vec![
+                        Cell {
+                            span: 1,
+                            fill: 0xFFDD_EEFF,
+                            vmerge: 1,
+                            paras: vec![Paragraph::plain("Merged")],
+                            ..Cell::default()
+                        },
+                        Cell { span: 1, paras: vec![Paragraph::plain("Row 1")], ..Cell::default() },
+                    ],
+                },
+                Row {
+                    cells: vec![
+                        Cell { span: 1, fill: 0xFFDD_EEFF, vmerge: 2, ..Cell::default() },
+                        Cell { span: 1, paras: vec![Paragraph::plain("Row 2")], ..Cell::default() },
+                    ],
+                },
+            ],
+            col_widths: vec![1500, 1500],
+            border: 0,
+        })],
+        ..Section::default()
+    }]);
+    let (pages, _) = text_pages(&p, HashMap::new());
+    let prims = &pages[0].0;
+
+    let fills = prims
+        .iter()
+        .filter(|p| matches!(p, Prim::Path { fill, .. } if *fill == 0xFFDD_EEFF))
+        .count();
+    assert_eq!(fills, 2, "both merged cells carry their fill");
+
+    let col0_strokes: Vec<&[f32]> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Path { stroke, ops, .. }
+                if *stroke == DEFAULT_TABLE_BORDER
+                    && ops.get(1).is_some_and(|x| (*x - MARGIN).abs() < 0.5) =>
+            {
+                Some(ops.as_slice())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(col0_strokes.len(), 2);
+    let h0 = horizontal_segments(col0_strokes[0]);
+    let h1 = horizontal_segments(col0_strokes[1]);
+    assert_eq!(h0.len(), 1, "vmerge restart omits bottom edge: {h0:?}");
+    assert_eq!(h1.len(), 1, "vmerge continue omits top edge: {h1:?}");
+    assert!(h0[0].0 < h1[0].0, "only outer top and outer bottom edges remain");
+    assert!(
+        !col0_strokes[0].iter().any(|&v| (v - op::CLOSE).abs() < 0.01),
+        "partial border is not a closed rect"
+    );
+}
+
+#[test]
+fn table_cell_renders_inline_image_placeholder() {
+    let p = preview_of(vec![Section {
+        kind: SectionKind::Body,
+        blocks: vec![Block::Table(Table {
+            rows: vec![Row {
+                cells: vec![Cell {
+                    span: 1,
+                    paras: vec![Paragraph {
+                        runs: vec![Run {
+                            text: "▣ logo.png".into(),
+                            style: style::ITALIC,
+                            ..Run::default()
+                        }],
+                        ..Paragraph::default()
+                    }],
+                    ..Cell::default()
+                }],
+            }],
+            col_widths: vec![1600],
+            border: 0,
+        })],
+        ..Section::default()
+    }]);
+    let (pages, _) = text_pages(&p, HashMap::new());
+    let img = pages[0].0.iter().find_map(|pr| match pr {
+        Prim::Image { m, label, id } => Some((m[0], m[3], label.as_str(), *id)),
+        _ => None,
+    });
+    let (w, h, label, id) = img.expect("inline cell image placeholder");
+    assert!(w > 10.0 && h > 10.0, "{w}x{h}");
+    assert_eq!(label, "logo.png");
+    assert_eq!(id, IMAGE_NONE);
+}
+
+#[test]
+fn multi_section_page_setup_preserves_each_section_size_and_orientation() {
+    let p = preview_of(vec![
+        Section {
+            kind: SectionKind::Body,
+            page: PageSetup { width: 595, height: 842, ..PageSetup::default() },
+            blocks: vec![Block::Para(Paragraph::plain("Portrait section"))],
+            ..Section::default()
+        },
+        Section {
+            kind: SectionKind::Body,
+            page: PageSetup { width: 792, height: 612, ..PageSetup::default() },
+            blocks: vec![Block::Para(Paragraph::plain("Landscape section"))],
+            ..Section::default()
+        },
+    ]);
+    let (pages, cut) = text_pages(&p, HashMap::new());
+    assert!(!cut);
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].1, (595.0, 842.0));
+    assert_eq!(pages[1].1, (792.0, 612.0));
+}
+
+#[test]
+fn footnotes_render_between_body_and_footer_without_overlap() {
+    let p = preview_of(vec![
+        Section {
+            kind: SectionKind::Body,
+            blocks: vec![Block::Para(Paragraph::plain("See note [1] for details."))],
+            ..Section::default()
+        },
+        Section {
+            kind: SectionKind::Notes,
+            name: "Footnotes".into(),
+            blocks: vec![Block::Para(Paragraph {
+                style: ParaStyle::Footnote,
+                marker: "[1]".into(),
+                runs: vec![Run { text: "Footnote explanation.".into(), ..Run::default() }],
+                ..Paragraph::default()
+            })],
+            ..Section::default()
+        },
+    ]);
+    let (pages, _) = text_pages(&p, HashMap::new());
+    let prims = &pages[0].0;
+    let body_y = prims
+        .iter()
+        .find_map(|pr| match pr {
+            Prim::Text { text, y, .. } if text.contains("See note") => Some(*y),
+            _ => None,
+        })
+        .expect("body text");
+    let fn_y = prims
+        .iter()
+        .find_map(|pr| match pr {
+            Prim::Text { text, y, .. } if text.contains("Footnote explanation") => Some(*y),
+            _ => None,
+        })
+        .expect("footnote text");
+    assert!(fn_y > body_y, "footnote ({fn_y}) must sit below body ({body_y})");
+    assert!(fn_y < A4.1 - MARGIN, "footnote ({fn_y}) must stay above bottom margin");
+}
+
+#[test]
+fn tall_header_and_footer_never_overlap_body_text() {
+    let header: Vec<Paragraph> =
+        (0..4).map(|i| Paragraph::plain(&format!("Header line {i}"))).collect();
+    let footer: Vec<Paragraph> =
+        (0..4).map(|i| Paragraph::plain(&format!("Footer line {i}"))).collect();
+    let p = preview_of(vec![Section {
+        kind: SectionKind::Body,
+        page: PageSetup {
+            width: 595,
+            height: 842,
+            top: 20,
+            bottom: 20,
+            left: 56,
+            right: 56,
+            header,
+            footer,
+            ..PageSetup::default()
+        },
+        blocks: vec![Block::Para(Paragraph::plain("Main body content"))],
+        ..Section::default()
+    }]);
+    let (pages, _) = text_pages(&p, HashMap::new());
+    let prims = &pages[0].0;
+    let body_y = prims
+        .iter()
+        .find_map(|pr| match pr {
+            Prim::Text { text, y, .. } if text.contains("Main body content") => Some(*y),
+            _ => None,
+        })
+        .expect("body");
+    let max_hy = prims
+        .iter()
+        .filter_map(|pr| match pr {
+            Prim::Text { text, y, .. } if text.starts_with("Header line") => Some(*y),
+            _ => None,
+        })
+        .fold(0.0f32, f32::max);
+    let min_fy = prims
+        .iter()
+        .filter_map(|pr| match pr {
+            Prim::Text { text, y, .. } if text.starts_with("Footer line") => Some(*y),
+            _ => None,
+        })
+        .fold(f32::MAX, f32::min);
+    assert!(max_hy < body_y, "header ({max_hy}) overlaps body ({body_y})");
+    assert!(min_fy > body_y, "footer ({min_fy}) overlaps body ({body_y})");
+}
+
+#[test]
+fn max_pages_limit_is_2000_and_enforces_truncation() {
+    assert_eq!(MAX_PAGES, 2_000);
+    let mut pager = Pager::new(A4, MARGIN, false);
+    for _ in 0..2_050 {
+        pager.page_break();
+        if pager.full() {
+            break;
+        }
+    }
+    let (pages, cut) = pager.finish();
+    assert!(cut);
+    assert_eq!(pages.len(), MAX_PAGES + 1);
+}
+
+#[test]
+fn per_page_max_prims_limit_is_enforced() {
+    let mut pager = Pager::new(A4, MARGIN, false);
+    pager.cur = vec![Prim::Save; MAX_PRIMS];
+    pager.emit_deco(
+        Deco::Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0, fill: 0, stroke: INK },
+        0.0,
+        0.0,
+    );
+    assert!(pager.truncated);
+    assert_eq!(pager.cur.len(), MAX_PRIMS);
 }

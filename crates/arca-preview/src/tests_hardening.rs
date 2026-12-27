@@ -164,13 +164,13 @@ mod pdf_tests {
         // U+202E, "A", U+E0041 (a tag letter) and a tab.
         let data = page_with_map("202E0041DB40DC410009").build();
         let m = crate::pdf::render(&data, 0, &PreviewPolicy::default()).expect("page");
-        let texts: Vec<&str> = m
-            .prims
-            .iter()
-            .filter_map(
-                |p| if let Prim::Text { text, .. } = p { Some(text.as_str()) } else { None },
-            )
-            .collect();
+        let texts: Vec<&str> =
+            m.prims
+                .iter()
+                .filter_map(|p| {
+                    if let Prim::Text { text, .. } = p { Some(text.as_str()) } else { None }
+                })
+                .collect();
         assert_eq!(texts, ["A "], "{texts:?}");
         assert!(m.approximate, "text was changed on the way, and the page says so");
     }
@@ -352,7 +352,8 @@ mod sink_tests {
                 ..Default::default()
             }],
         };
-        let table = Table { rows: (0..10).map(|_| row()).collect() };
+        let table =
+            Table { rows: (0..10).map(|_| row()).collect(), col_widths: Vec::new(), border: 0 };
         assert!(!sink.push(sec, Block::Table(table)));
         let p = sink.finish(FileFormat::Docx);
         let Block::Table(t) = &p.sections[0].blocks[0] else { panic!("table") };

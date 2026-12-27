@@ -571,7 +571,9 @@ pub(super) fn assemble(layout: Layout, styles: &Styles, grid: Option<Grid>, reve
     if let Some(mut g) = grid {
         truncated |= g.truncated;
         'grid: for row in std::mem::take(&mut g.rows) {
-            let Some(r) = row.index.checked_sub(1) else { continue };
+            let Some(r) = row.index.checked_sub(1) else {
+                continue;
+            };
             for c in row.cells {
                 if texts.len() >= MAX_RECS {
                     truncated = true;
@@ -713,7 +715,9 @@ pub(super) fn assemble(layout: Layout, styles: &Styles, grid: Option<Grid>, reve
                 break;
             }
             si += 1;
-            let Some(slice) = recs.get(span.from..span.to) else { continue };
+            let Some(slice) = recs.get(span.from..span.to) else {
+                continue;
+            };
             let first = slice.partition_point(|r| r.col < m.c1);
             work = work.saturating_add(1);
             for (off, r) in slice.iter().enumerate().skip(first) {

@@ -73,7 +73,9 @@ fn utf16(bytes: &[u8], f: fn([u8; 2]) -> u16) -> Option<String> {
 
 /// Extracts a text file.
 pub(crate) fn plain(sink: &mut Sink<'_>, text: &str) {
-    let Some(sec) = sink.open_section(SectionKind::Body, "", false) else { return };
+    let Some(sec) = sink.open_section(SectionKind::Body, "", false) else {
+        return;
+    };
     let mut chunk = String::new();
     let mut lines = 0usize;
     for line in lines_of(text) {
@@ -203,7 +205,9 @@ fn looks_numeric(s: &str) -> bool {
 
 /// Extracts a CSV / TSV file as a grid.
 pub(crate) fn delimited(sink: &mut Sink<'_>, text: &str, delim: char) {
-    let Some(sec) = sink.open_section(SectionKind::Sheet, "", false) else { return };
+    let Some(sec) = sink.open_section(SectionKind::Sheet, "", false) else {
+        return;
+    };
     let mut grid =
         GridBuilder::new(sink.policy, sink.items_left()).with_char_budget(sink.chars_left());
     let mut row_no = 0u32;
@@ -240,7 +244,9 @@ pub(crate) fn delimited(sink: &mut Sink<'_>, text: &str, delim: char) {
 
 /// Extracts a Markdown file. HTML in the source is shown literally.
 pub(crate) fn markdown(sink: &mut Sink<'_>, text: &str) {
-    let Some(sec) = sink.open_section(SectionKind::Body, "", false) else { return };
+    let Some(sec) = sink.open_section(SectionKind::Body, "", false) else {
+        return;
+    };
     let lines: Vec<&str> = lines_of(text).collect();
     let cut = Flag::new(false);
     markdown_lines(sink, sec, &lines, &cut);
@@ -353,7 +359,7 @@ fn markdown_lines(
                 j += 1;
             }
             i = j;
-            if !sink.push(sec, Block::Table(Table { rows })) {
+            if !sink.push(sec, Block::Table(Table { rows, col_widths: Vec::new(), border: 0 })) {
                 return;
             }
             continue;

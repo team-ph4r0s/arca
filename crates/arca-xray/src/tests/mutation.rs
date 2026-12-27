@@ -366,7 +366,9 @@ fn check(data: &[u8], what: &str, deep: bool) {
         assert_eq!(scan_default(data), r, "{what}: scan is not deterministic");
     }
 
-    let Ok(doc) = sanitize(data, &policy, &SanitizeOptions::default()) else { return };
+    let Ok(doc) = sanitize(data, &policy, &SanitizeOptions::default()) else {
+        return;
+    };
 
     // A sterile copy is verified by an independent scan of the produced bytes.
     assert_eq!(doc.verification, scan_default(&doc.bytes), "{what}: stale verification");
@@ -387,7 +389,9 @@ fn check(data: &[u8], what: &str, deep: bool) {
 
 /// Runs [`check`]; on failure saves the input and re-raises with its path.
 fn check_or_save(data: &[u8], what: &str, deep: bool) {
-    let Err(payload) = catch_unwind(AssertUnwindSafe(|| check(data, what, deep))) else { return };
+    let Err(payload) = catch_unwind(AssertUnwindSafe(|| check(data, what, deep))) else {
+        return;
+    };
     let digest: String = arca_digest::sha256(data).to_string().chars().take(16).collect();
     let path = std::env::temp_dir().join(format!("arca-fuzz-failure-{digest}.bin"));
     let saved = match std::fs::write(&path, data) {
@@ -403,7 +407,9 @@ fn check_or_save(data: &[u8], what: &str, deep: bool) {
 }
 
 fn env_u64(name: &str, default: u64) -> u64 {
-    let Ok(text) = std::env::var(name) else { return default };
+    let Ok(text) = std::env::var(name) else {
+        return default;
+    };
     let parsed = match text.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16),
         None => text.parse(),

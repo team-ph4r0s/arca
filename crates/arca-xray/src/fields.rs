@@ -218,7 +218,9 @@ impl Tracker {
         if self.overflow > 0 {
             return;
         }
-        let Some(f) = self.stack.last_mut() else { return };
+        let Some(f) = self.stack.last_mut() else {
+            return;
+        };
         if !f.in_instr || f.truncated {
             return;
         }

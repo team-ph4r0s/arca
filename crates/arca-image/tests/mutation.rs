@@ -105,7 +105,9 @@ const INTERESTING: &[u64] = &[
 
 /// Writes `value` (big- or little-endian, `width` bytes) at `at`, if it fits.
 fn put(buf: &mut [u8], at: usize, width: usize, big: bool, value: u64) {
-    let Some(slot) = buf.get_mut(at..at.saturating_add(width)) else { return };
+    let Some(slot) = buf.get_mut(at..at.saturating_add(width)) else {
+        return;
+    };
     let le = value.to_le_bytes();
     for (i, b) in slot.iter_mut().enumerate() {
         let k = if big { width - 1 - i } else { i };
@@ -209,7 +211,9 @@ fn png_chunks(d: &[u8]) -> Vec<(usize, usize)> {
 
 fn fix_png_crc(d: &mut [u8], chunk: (usize, usize)) {
     let (at, len) = chunk;
-    let Some(body) = d.get(at + 4..at + 8 + len) else { return };
+    let Some(body) = d.get(at + 4..at + 8 + len) else {
+        return;
+    };
     let crc = arca_digest::crc32(body);
     put(d, at + 8 + len, 4, true, u64::from(crc));
 }
@@ -502,7 +506,9 @@ fn check(data: &[u8], what: &str) {
 
 /// Runs [`check`]; on failure saves the input and re-raises with its path.
 fn check_or_save(data: &[u8], what: &str) {
-    let Err(payload) = catch_unwind(AssertUnwindSafe(|| check(data, what))) else { return };
+    let Err(payload) = catch_unwind(AssertUnwindSafe(|| check(data, what))) else {
+        return;
+    };
     let digest: String = arca_digest::sha256(data).to_string().chars().take(16).collect();
     let path = std::env::temp_dir().join(format!("arca-fuzz-failure-{digest}.bin"));
     let saved = match std::fs::write(&path, data) {
@@ -518,7 +524,9 @@ fn check_or_save(data: &[u8], what: &str) {
 }
 
 fn env_u64(name: &str, default: u64) -> u64 {
-    let Ok(text) = std::env::var(name) else { return default };
+    let Ok(text) = std::env::var(name) else {
+        return default;
+    };
     let parsed = match text.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16),
         None => text.parse(),
@@ -616,7 +624,9 @@ fn exif_mutants_reach_the_exif_reader() {
     let (mut tried, mut with_exif) = (0, 0);
     for (name, body) in seeds().iter().filter(|(n, _)| n.ends_with(".jpg")) {
         for _ in 0..6 {
-            let Some(m) = mutate_exif(body, &mut rng) else { continue };
+            let Some(m) = mutate_exif(body, &mut rng) else {
+                continue;
+            };
             tried += 1;
             with_exif += usize::from(inspect(&m, &LIMITS).is_ok_and(|f| f.exif.is_some()));
         }

@@ -798,7 +798,9 @@ impl Interp<'_, '_> {
     }
 
     fn set_dash(&mut self, arr: Option<&Obj>, phase: Option<&Obj>) {
-        let Some(items) = arr.and_then(Obj::as_arr) else { return };
+        let Some(items) = arr.and_then(Obj::as_arr) else {
+            return;
+        };
         let mut dash = Vec::with_capacity(items.len().min(MAX_DASH_LEN));
         let mut any_pos = false;
         for item in items.iter().take(MAX_DASH_LEN) {
@@ -1005,10 +1007,14 @@ impl Interp<'_, '_> {
     }
 
     fn ext_gstate(&mut self, a: &[Obj], res: &Rc<Dict>) {
-        let Some(name) = a.first().and_then(Obj::as_name) else { return };
+        let Some(name) = a.first().and_then(Obj::as_name) else {
+            return;
+        };
         let raw = self.resource("ExtGState", name, res);
         let d = self.pdf.resolve(&raw);
-        let Some(d) = d.as_dict().cloned() else { return };
+        let Some(d) = d.as_dict().cloned() else {
+            return;
+        };
         if let Some(ca) = self.pdf.get(&d, "CA").as_f64().filter(|v| v.is_finite()) {
             self.gs.stroke_alpha = ca.clamp(0.0, 1.0);
         }
@@ -1050,7 +1056,9 @@ impl Interp<'_, '_> {
                 return f.clone();
             }
             let obj = self.pdf.object(n);
-            let Some(dict) = obj.as_dict().cloned() else { return self.shared.fallback.clone() };
+            let Some(dict) = obj.as_dict().cloned() else {
+                return self.shared.fallback.clone();
+            };
             let f = Rc::new(Font::load(self.pdf, &dict));
             if self.shared.fonts.len() < MAX_FONTS {
                 self.shared.fonts.insert(n, f.clone());
@@ -1346,7 +1354,9 @@ impl Interp<'_, '_> {
         let raw = self.resource("XObject", name, res);
         let num = raw.ref_num();
         let obj = self.pdf.resolve(&raw);
-        let Some(stream) = obj.as_stream().cloned() else { return };
+        let Some(stream) = obj.as_stream().cloned() else {
+            return;
+        };
         let subtype = self.pdf.get(&stream.dict, "Subtype").as_name().unwrap_or("").to_owned();
         let oc = stream.dict.get("OC").cloned().unwrap_or(Obj::Null);
         let oc_hidden = self.oc_hidden(&oc);
@@ -1448,7 +1458,9 @@ impl Interp<'_, '_> {
     }
 
     fn membership_hidden(&mut self, d: &Obj) -> bool {
-        let Some(dict) = d.as_dict() else { return false };
+        let Some(dict) = d.as_dict() else {
+            return false;
+        };
         if dict.get("Type").and_then(Obj::as_name) != Some("OCMD") {
             return false;
         }
@@ -1809,7 +1821,9 @@ pub(super) fn draw_annots(
             break;
         }
         let resolved = pdf.resolve(raw);
-        let Some(dict) = resolved.as_dict().cloned() else { continue };
+        let Some(dict) = resolved.as_dict().cloned() else {
+            continue;
+        };
         let flags = pdf.get(&dict, "F").as_int().unwrap_or(0);
         if (flags & (ANNOT_FLAG_HIDDEN | ANNOT_FLAG_NO_VIEW)) != 0 {
             continue;
@@ -2067,13 +2081,17 @@ fn draw_annot_fallback(pdf: &mut PdfFile<'_>, dict: &Dict, rect: Option<[f64; 4]
             }
         }
         "FreeText" | "Text" => {
-            let Some([rx0, ry0, rx1, ry1]) = rect else { return };
+            let Some([rx0, ry0, rx1, ry1]) = rect else {
+                return;
+            };
             let (rw, rh) = (rx1 - rx0, ry1 - ry0);
             if rw <= 1.0 || rh <= 1.0 {
                 return;
             }
             let contents = pdf.get(dict, "Contents");
-            let Some(bytes) = contents.as_str() else { return };
+            let Some(bytes) = contents.as_str() else {
+                return;
+            };
             let flat: String = decode_annot_text(bytes)
                 .chars()
                 .map(|c| if c.is_control() { ' ' } else { c })

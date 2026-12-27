@@ -585,7 +585,9 @@ fn build_styles(h: StyleH, pal: &Palette) -> Styles {
         st.borders.push([Edge::default(); 4]);
     }
     let (nf, nl, nb) = (st.fonts.len(), st.fills.len(), st.borders.len());
-    let valid = |v: u32, n: usize| if usize::try_from(v).is_ok_and(|v| v < n) { v } else { 0 };
+    let valid = |v: u32, n: usize| {
+        if usize::try_from(v).is_ok_and(|v| v < n) { v } else { 0 }
+    };
     for x in h.xfs {
         st.push_xf(Xf {
             font: valid(x.font, nf),
@@ -898,7 +900,9 @@ impl Handler for SheetH {
 // ---------------------------------------------------------------------------
 
 fn read_xml(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 
@@ -930,7 +934,9 @@ fn load_metas(pkg: &mut Package<'_>, reveal: bool) -> Result<LoadedMetas, Previe
     let mut parts: Vec<String> = Vec::new();
     let mut shown_indices: Vec<usize> = Vec::new();
     for sheet in &wb.sheets {
-        let Some((part, external)) = pkg.rel_by_id(&main, &sheet.rid)? else { continue };
+        let Some((part, external)) = pkg.rel_by_id(&main, &sheet.rid)? else {
+            continue;
+        };
         if external || pkg.size_of(&part).is_none() {
             continue;
         }

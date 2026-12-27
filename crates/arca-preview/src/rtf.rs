@@ -26,6 +26,52 @@ const MAX_FONTS: usize = 4_096;
 const MAX_LINKS: usize = 4_096;
 /// Longest field instruction / object class / font name kept.
 const MAX_SMALL: usize = 2_048;
+/// Most table columns whose widths / cell definitions are retained.
+const MAX_TABLE_COLS: usize = 256;
+/// Deepest nested-table stack (`\itap2` .. `\itap9`).
+const MAX_NEST_DEPTH: usize = 8;
+/// Default border colour when a border is enabled without `\brdrcfN`.
+const DEFAULT_BORDER: u32 = 0xFF80_8080;
+/// Explicit borderless marker for `Table::border`.
+const BORDER_NONE: u32 = 0x0100_0000;
+
+/// Bitmasks for paragraph border sides.
+const SIDE_TOP: u8 = 1;
+const SIDE_BOTTOM: u8 = 2;
+const SIDE_LEFT: u8 = 4;
+const SIDE_RIGHT: u8 = 8;
+const SIDE_ALL: u8 = 0x0F;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BorderTarget {
+    None,
+    Para,
+    Table,
+    Cell,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct BorderStats {
+    any_visible: bool,
+    any_none: bool,
+    color: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct CellDef {
+    fill: u32,
+    /// `0` = none, `1` = restart (`\clvmgf`), `2` = continue (`\clvmrg`).
+    vmerge: u8,
+    has_cbpat: bool,
+    cfpat: u32,
+    shdng: i32,
+}
+
+#[derive(Debug, Default)]
+struct NestLevel {
+    paras: Vec<Paragraph>,
+    cells: Vec<Vec<Paragraph>>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dest {
@@ -79,6 +125,8 @@ struct G {
     fs: u16,
     /// Where this group started (for sizing pictures).
     start: usize,
+    /// Inside `{\*\nesttableprops ...}` so nested row properties never overwrite the outer row.
+    in_nest_props: bool,
 }
 
 impl G {
@@ -101,6 +149,7 @@ impl G {
             cb: 0,
             fs: 0,
             start: 0,
+            in_nest_props: false,
         }
     }
 
@@ -198,6 +247,10 @@ struct Parser<'a, 's, 'p> {
     line_pct: u16,
     border: u32,
     boxed: bool,
+    para_sides: u8,
+    para_side: u8,
+    brdr_target: BorderTarget,
+    brdr_cur_none: bool,
 
     // Paragraph state.
     para: ParaBuilder,
@@ -214,6 +267,13 @@ struct Parser<'a, 's, 'p> {
     cell_paras: Vec<Paragraph>,
     row_cells: Vec<Cell>,
     rows: Vec<Row>,
+    table_col_widths: Vec<u16>,
+    row_col_widths: Vec<u16>,
+    row_cell_defs: Vec<CellDef>,
+    pending_cell: CellDef,
+    prev_cellx: i32,
+    table_tr_brdr: BorderStats,
+    table_cl_brdr: BorderStats,
 
     // Small captures.
     inst: String,
@@ -250,10 +310,8 @@ struct Parser<'a, 's, 'p> {
     pstyle: i32,
     /// Table nesting depth of the current paragraph (`\itapN`).
     itap: u8,
-    /// Finished paragraphs of the nested cell being written.
-    nest_paras: Vec<Paragraph>,
-    /// Cells of the nested row being written.
-    nest_cells: Vec<Vec<Paragraph>>,
+    /// Nested-table stack (capped at [`MAX_NEST_DEPTH`]).
+    nest_stack: Vec<NestLevel>,
 
     // Findings.
     objects: u64,
@@ -288,6 +346,10 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             line_pct: 0,
             border: 0,
             boxed: false,
+            para_sides: 0,
+            para_side: 0,
+            brdr_target: BorderTarget::None,
+            brdr_cur_none: false,
             para: ParaBuilder::new(),
             align: Align::Start,
             outline: None,
@@ -300,6 +362,13 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             cell_paras: Vec::new(),
             row_cells: Vec::new(),
             rows: Vec::new(),
+            table_col_widths: Vec::new(),
+            row_col_widths: Vec::new(),
+            row_cell_defs: Vec::new(),
+            pending_cell: CellDef::default(),
+            prev_cellx: 0,
+            table_tr_brdr: BorderStats::default(),
+            table_cl_brdr: BorderStats::default(),
             inst: String::new(),
             objclass: String::new(),
             note_b: ParaBuilder::new(),
@@ -322,8 +391,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             style_level: None,
             pstyle: -1,
             itap: 0,
-            nest_paras: Vec::new(),
-            nest_cells: Vec::new(),
+            nest_stack: Vec::new(),
             objects: 0,
             lossy_codepage: false,
         }
@@ -660,6 +728,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                     uc: keep.uc,
                     href: keep.href,
                     start: keep.start,
+                    in_nest_props: keep.in_nest_props,
                     ..G::new()
                 };
             }
@@ -744,16 +813,26 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                     self.line_pct = 0;
                 }
             }
-            "brdrl" => self.border = 0xFF80_8080,
-            "box" => self.boxed = true,
-            "brdrcf" => {
-                if self.border != 0 {
-                    let c = self.color_of(color_index(param));
-                    if c != 0 {
-                        self.border = c;
-                    }
-                }
+            "brdrl" => self.set_para_border(SIDE_LEFT),
+            "brdrt" => self.set_para_border(SIDE_TOP),
+            "brdrb" => self.set_para_border(SIDE_BOTTOM),
+            "brdrr" => self.set_para_border(SIDE_RIGHT),
+            "box" => self.set_para_border(SIDE_ALL),
+            "trbrdrt" | "trbrdrb" | "trbrdrl" | "trbrdrr" | "trbrdrh" | "trbrdrv" => {
+                self.set_table_border_target(BorderTarget::Table);
             }
+            "clbrdrt" | "clbrdrb" | "clbrdrl" | "clbrdrr" => {
+                self.set_table_border_target(BorderTarget::Cell);
+            }
+            "brdrnone" => self.apply_brdr_none(),
+            "brdrs" | "brdrth" | "brdrsh" | "brdrdb" | "brdrdot" | "brdrdash" | "brdrhair"
+            | "brdrdashsm" | "brdrdashd" | "brdrdashdd" | "brdrtriple" | "brdrtnthsg"
+            | "brdrthtnsg" | "brdrtnthtnsg" | "brdrtnthmg" | "brdrthtnmg" | "brdrtnthtnmg"
+            | "brdrtnthlg" | "brdrthtnlg" | "brdrtnthtnlg" | "brdrwavy" | "brdrwavydb"
+            | "brdrdashdotstr" | "brdremboss" | "brdrengrave" | "brdroutset" | "brdrinset" => {
+                self.apply_brdr_visible();
+            }
+            "brdrcf" => self.apply_brdr_color(param),
             "pard" => {
                 self.left = 0;
                 self.tabs.clear();
@@ -763,6 +842,10 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 self.line_pct = 0;
                 self.border = 0;
                 self.boxed = false;
+                self.para_sides = 0;
+                self.para_side = 0;
+                self.brdr_target = BorderTarget::None;
+                self.brdr_cur_none = false;
                 self.align = Align::Start;
                 self.outline = None;
                 self.ilvl = 0;
@@ -789,8 +872,63 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             "row" => self.end_row(),
             "nestcell" => self.end_nested_cell(),
             "nestrow" => self.end_nested_row(),
+            "trleft" => {
+                if !self.g().in_nest_props {
+                    self.prev_cellx = param.unwrap_or(0);
+                }
+            }
+            "cellx" => {
+                if !self.g().in_nest_props {
+                    self.push_cellx(param.unwrap_or(0));
+                }
+            }
+            "clcbpat" => {
+                if !self.g().in_nest_props {
+                    let c = self.color_of(color_index(param));
+                    if c != 0 {
+                        self.pending_cell.fill = c;
+                        self.pending_cell.has_cbpat = true;
+                    }
+                }
+            }
+            "clcfpat" => {
+                if !self.g().in_nest_props {
+                    let c = self.color_of(color_index(param));
+                    self.pending_cell.cfpat = c;
+                    if self.pending_cell.shdng > 0 && !self.pending_cell.has_cbpat && c != 0 {
+                        self.pending_cell.fill = c;
+                    }
+                }
+            }
+            "clshdng" => {
+                if !self.g().in_nest_props {
+                    let s = param.unwrap_or(0);
+                    self.pending_cell.shdng = s;
+                    if s > 0 && !self.pending_cell.has_cbpat && self.pending_cell.cfpat != 0 {
+                        self.pending_cell.fill = self.pending_cell.cfpat;
+                    }
+                }
+            }
+            "clvmgf" => {
+                if !self.g().in_nest_props {
+                    self.pending_cell.vmerge = 1;
+                }
+            }
+            "clvmrg" => {
+                if !self.g().in_nest_props {
+                    self.pending_cell.vmerge = 2;
+                }
+            }
             "trowd" => {
-                self.in_table = true;
+                if !self.g().in_nest_props {
+                    self.in_table = true;
+                    self.row_col_widths.clear();
+                    self.row_cell_defs.clear();
+                    self.pending_cell = CellDef::default();
+                    self.prev_cellx = 0;
+                    self.brdr_target = BorderTarget::None;
+                    self.brdr_cur_none = false;
+                }
             }
 
             // -- symbols --
@@ -833,6 +971,8 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
                 if name == "fldrslt" {
                     let href = std::mem::take(&mut self.pending_href);
                     self.g_mut().href = href;
+                } else if name == "nesttableprops" {
+                    self.g_mut().in_nest_props = true;
                 }
                 return true;
             }
@@ -845,9 +985,8 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             | "listpicture" | "docvar" | "sp" | "sn" | "sv" | "shprslt" | "nonshppict"
             | "bkmkstart" | "bkmkend" | "xe" | "tc" | "txe" | "ftnsep" | "ftnsepc" | "aftnsep"
             | "aftnsepc" | "datafield" | "mmath" | "wgrffmtfilter" | "fontemb" | "rsidroot"
-            | "protusertbl" | "userprops" | "falt" | "panose" | "factoidname" | "objtime" => {
-                Dest::Skip
-            }
+            | "protusertbl" | "userprops" | "falt" | "panose" | "factoidname" | "objtime"
+            | "nonesttables" => Dest::Skip,
             // Any other `\*` destination is optional by definition.
             _ if ignorable => Dest::Skip,
             _ => return false,
@@ -1111,12 +1250,165 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         if p.runs.is_empty() && p.marker.is_empty() { None } else { Some(p) }
     }
 
+    fn set_para_border(&mut self, side: u8) {
+        if self.g().in_nest_props {
+            return;
+        }
+        self.brdr_target = BorderTarget::Para;
+        self.brdr_cur_none = false;
+        self.para_side = side;
+        self.para_sides |= side;
+        if self.border == 0 {
+            self.border = DEFAULT_BORDER;
+        }
+        if side == SIDE_ALL || self.para_sides == SIDE_ALL {
+            self.boxed = true;
+        }
+    }
+
+    fn set_table_border_target(&mut self, target: BorderTarget) {
+        if self.g().in_nest_props {
+            return;
+        }
+        self.brdr_target = target;
+        self.brdr_cur_none = false;
+    }
+
+    fn apply_brdr_none(&mut self) {
+        if self.g().in_nest_props {
+            return;
+        }
+        self.brdr_cur_none = true;
+        match self.brdr_target {
+            BorderTarget::Table => self.table_tr_brdr.any_none = true,
+            BorderTarget::Cell => self.table_cl_brdr.any_none = true,
+            BorderTarget::Para => {
+                self.para_sides &= !self.para_side;
+                if self.para_sides == 0 {
+                    self.border = 0;
+                    self.boxed = false;
+                } else if self.para_sides != SIDE_ALL {
+                    self.boxed = false;
+                }
+            }
+            BorderTarget::None => {}
+        }
+    }
+
+    fn apply_brdr_visible(&mut self) {
+        if self.g().in_nest_props {
+            return;
+        }
+        self.brdr_cur_none = false;
+        match self.brdr_target {
+            BorderTarget::Table => self.table_tr_brdr.any_visible = true,
+            BorderTarget::Cell => self.table_cl_brdr.any_visible = true,
+            BorderTarget::Para => {
+                if self.border == 0 {
+                    self.border = DEFAULT_BORDER;
+                }
+            }
+            BorderTarget::None => {}
+        }
+    }
+
+    fn apply_brdr_color(&mut self, param: Option<i32>) {
+        if self.g().in_nest_props || self.brdr_cur_none {
+            return;
+        }
+        let c = self.color_of(color_index(param));
+        if c == 0 {
+            return;
+        }
+        match self.brdr_target {
+            BorderTarget::Table => {
+                self.table_tr_brdr.any_visible = true;
+                self.table_tr_brdr.color = c;
+            }
+            BorderTarget::Cell => {
+                self.table_cl_brdr.any_visible = true;
+                if self.table_cl_brdr.color == 0 {
+                    self.table_cl_brdr.color = c;
+                }
+            }
+            BorderTarget::Para => {
+                if self.border != 0 {
+                    self.border = c;
+                }
+            }
+            BorderTarget::None => {}
+        }
+    }
+
+    fn push_cellx(&mut self, boundary: i32) {
+        let delta_twips = i64::from(boundary).saturating_sub(i64::from(self.prev_cellx)).max(0);
+        self.prev_cellx = boundary;
+        if self.row_col_widths.len() < MAX_TABLE_COLS {
+            let tenths =
+                u16::try_from((delta_twips / 2).min(i64::from(u16::MAX))).unwrap_or(u16::MAX);
+            self.row_col_widths.push(tenths);
+        }
+        if self.row_cell_defs.len() < MAX_TABLE_COLS {
+            self.row_cell_defs.push(std::mem::take(&mut self.pending_cell));
+        } else {
+            self.pending_cell = CellDef::default();
+        }
+        self.brdr_target = BorderTarget::None;
+        self.brdr_cur_none = false;
+    }
+
+    fn resolve_table_border(&self) -> u32 {
+        let any_visible = self.table_tr_brdr.any_visible || self.table_cl_brdr.any_visible;
+        let any_none = self.table_tr_brdr.any_none || self.table_cl_brdr.any_none;
+        if self.table_tr_brdr.color != 0 {
+            self.table_tr_brdr.color
+        } else if self.table_cl_brdr.color != 0 {
+            self.table_cl_brdr.color
+        } else if any_none && !any_visible {
+            BORDER_NONE
+        } else {
+            0
+        }
+    }
+
+    fn reset_table_props(&mut self) {
+        self.table_col_widths.clear();
+        self.row_col_widths.clear();
+        self.row_cell_defs.clear();
+        self.pending_cell = CellDef::default();
+        self.prev_cellx = 0;
+        self.table_tr_brdr = BorderStats::default();
+        self.table_cl_brdr = BorderStats::default();
+        self.brdr_target = BorderTarget::None;
+        self.brdr_cur_none = false;
+    }
+
+    fn ensure_nest_depth(&mut self, depth: usize) -> Option<&mut NestLevel> {
+        let target = depth.clamp(1, MAX_NEST_DEPTH);
+        while self.nest_stack.len() < target {
+            self.nest_stack.push(NestLevel::default());
+        }
+        self.nest_stack.get_mut(target.saturating_sub(1))
+    }
+
+    fn push_cell(&mut self, paras: Vec<Paragraph>) {
+        if self.row_cells.len() >= 4_096 {
+            return;
+        }
+        let def = self.row_cell_defs.get(self.row_cells.len()).copied().unwrap_or_default();
+        let cell = Cell { span: 1, header: false, paras, fill: def.fill, vmerge: def.vmerge };
+        self.row_cells.push(cell);
+    }
+
     fn end_paragraph(&mut self) {
         let p = self.take_paragraph();
         if let Some(p) = p {
             if self.in_table && self.itap >= 2 {
-                if self.nest_paras.len() < 4_096 {
-                    self.nest_paras.push(p);
+                let depth = usize::from(self.itap - 1).min(MAX_NEST_DEPTH);
+                if let Some(level) = self.ensure_nest_depth(depth)
+                    && level.paras.len() < 4_096
+                {
+                    level.paras.push(p);
                 }
             } else if self.in_table {
                 self.cell_paras.push(p);
@@ -1139,9 +1431,7 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             self.cell_paras.push(p);
         }
         let paras = std::mem::take(&mut self.cell_paras);
-        if self.row_cells.len() < 4_096 {
-            self.row_cells.push(Cell { span: 1, header: false, paras, ..Cell::default() });
-        }
+        self.push_cell(paras);
     }
 
     fn end_row(&mut self) {
@@ -1151,12 +1441,22 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
         }
         if !self.cell_paras.is_empty() {
             let paras = std::mem::take(&mut self.cell_paras);
-            self.row_cells.push(Cell { span: 1, header: false, paras, ..Cell::default() });
+            self.push_cell(paras);
         }
         let cells = std::mem::take(&mut self.row_cells);
         if !cells.is_empty() {
             self.rows.push(Row { cells });
         }
+        if self.row_col_widths.len() > self.table_col_widths.len() {
+            self.table_col_widths = std::mem::take(&mut self.row_col_widths);
+        } else {
+            self.row_col_widths.clear();
+        }
+        self.row_cell_defs.clear();
+        self.pending_cell = CellDef::default();
+        self.prev_cellx = 0;
+        self.brdr_target = BorderTarget::None;
+        self.brdr_cur_none = false;
         self.in_table = false;
         for n in std::mem::take(&mut self.pending_notes) {
             self.push_block(Block::Para(n));
@@ -1165,27 +1465,48 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
 
     /// A cell of a nested table ended (`\nestcell`).
     fn end_nested_cell(&mut self) {
-        let mut paras = std::mem::take(&mut self.nest_paras);
-        if let Some(p) = self.take_paragraph() {
-            paras.push(p);
-        }
-        if self.nest_cells.len() < 4_096 {
-            self.nest_cells.push(paras);
+        let pending = self.take_paragraph();
+        let target = if self.itap >= 2 {
+            usize::from(self.itap - 1).min(MAX_NEST_DEPTH)
+        } else {
+            self.nest_stack.len().max(1)
+        };
+        if let Some(top) = self.ensure_nest_depth(target) {
+            let mut paras = std::mem::take(&mut top.paras);
+            if let Some(p) = pending
+                && paras.len() < 4_096
+            {
+                paras.push(p);
+            }
+            if top.cells.len() < 4_096 {
+                top.cells.push(paras);
+            }
         }
     }
 
     /// A row of a nested table ended (`\nestrow`): like in DOCX, it becomes one paragraph of
-    /// the cell that contains the table, its cells separated by `│`.
+    /// the enclosing cell, its cells separated by `│`.
     fn end_nested_row(&mut self) {
-        if !self.nest_paras.is_empty() {
-            self.end_nested_cell();
+        if self.nest_stack.is_empty() {
+            return;
         }
-        let cells = std::mem::take(&mut self.nest_cells);
-        if cells.is_empty() {
+        let pending = self.take_paragraph();
+        let Some(mut top) = self.nest_stack.pop() else {
+            return;
+        };
+        if let Some(p) = pending
+            && top.paras.len() < 4_096
+        {
+            top.paras.push(p);
+        }
+        if !top.paras.is_empty() && top.cells.len() < 4_096 {
+            top.cells.push(std::mem::take(&mut top.paras));
+        }
+        if top.cells.is_empty() {
             return;
         }
         let mut b = ParaBuilder::new();
-        for (i, cell) in cells.iter().enumerate() {
+        for (i, cell) in top.cells.iter().enumerate() {
             if i > 0 {
                 b.text(" │ ", 0, "");
             }
@@ -1199,24 +1520,38 @@ impl<'a, 's, 'p> Parser<'a, 's, 'p> {
             }
         }
         let p = b.take(ParaStyle::Body);
-        if !p.is_blank() {
+        if p.is_blank() {
+            return;
+        }
+        if let Some(parent) = self.nest_stack.last_mut() {
+            if parent.paras.len() < 4_096 {
+                parent.paras.push(p);
+            }
+        } else {
             self.cell_paras.push(p);
         }
     }
 
     /// Nested cells that never got their `\nestrow` (a damaged file) still keep their text.
     fn flush_nested(&mut self) {
-        if !self.nest_paras.is_empty() || !self.nest_cells.is_empty() {
+        for _ in 0..MAX_NEST_DEPTH {
+            if self.nest_stack.is_empty() {
+                break;
+            }
             self.end_nested_row();
         }
     }
 
     fn flush_table(&mut self) {
         if self.rows.is_empty() {
+            self.reset_table_props();
             return;
         }
         let rows = std::mem::take(&mut self.rows);
-        self.push_block(Block::Table(Table { rows }));
+        let col_widths = std::mem::take(&mut self.table_col_widths);
+        let border = self.resolve_table_border();
+        self.reset_table_props();
+        self.push_block(Block::Table(Table { rows, col_widths, border }));
     }
 
     fn push_block(&mut self, b: Block) {
@@ -1631,6 +1966,7 @@ mod tests {
             .find_map(|b| if let Block::Table(t) = b { Some(t) } else { None })
             .expect("table");
         assert_eq!(table.rows.len(), 1);
+        assert_eq!(table.col_widths, [1500, 1500]);
         let row = table.rows.first().expect("row");
         assert_eq!(row.cells.len(), 2, "the nested cells stay inside the outer cell");
         let second: Vec<String> =
@@ -1640,6 +1976,68 @@ mod tests {
         // A nested row that never ends keeps its text.
         let p = rtf(r"\trowd\cellx3000\pard\intbl\itap2 Lost\nestcell\pard\intbl\itap1\cell\row");
         assert!(text_of(p.sections.first().expect("s")).contains("Lost"));
+    }
+
+    #[test]
+    fn table_widths_fills_vmerge_borders_and_nonesttables() {
+        let body = concat!(
+            r"{\colortbl;\red255\green238\blue204;\red51\green102\blue153;\red17\green34\blue51;}",
+            r"\trowd\trbrdrt\brdrs\brdrcf3\clcbpat1\clvmgf\cellx2000\clcfpat2\clshdng5000\cellx5000",
+            r"\pard\intbl H1\cell H2\cell\row",
+            r"\trowd\clvmrg\cellx2000\cellx5000",
+            r"\pard\intbl \cell D2\cell\row",
+            r"\pard After\par",
+        );
+        let p = rtf(body);
+        let sec = p.sections.first().expect("s");
+        let table = sec
+            .blocks
+            .iter()
+            .find_map(|b| if let Block::Table(t) = b { Some(t) } else { None })
+            .expect("table");
+        assert_eq!(table.col_widths, [1000, 1500]);
+        assert_eq!(table.border, 0xFF11_2233);
+        assert_eq!(table.rows[0].cells[0].fill, 0xFFFF_EECC);
+        assert_eq!(table.rows[0].cells[0].vmerge, 1);
+        assert_eq!(table.rows[0].cells[1].fill, 0xFF33_6699);
+        assert_eq!(table.rows[0].cells[1].vmerge, 0);
+        assert_eq!(table.rows[1].cells[0].vmerge, 2);
+
+        // Explicit borderless table and paragraph borders.
+        let borderless = concat!(
+            r"{\colortbl;\red10\green20\blue30;}",
+            r"\trowd\trbrdrt\brdrnone\brdrcf1\trbrdrb\brdrnone\cellx4000",
+            r"\pard\intbl X\cell\row",
+            r"\pard\brdrt\brdrb\brdrl\brdrr\brdrcf1 Framed\par",
+        );
+        let p = rtf(borderless);
+        let sec = p.sections.first().expect("s");
+        let table = sec
+            .blocks
+            .iter()
+            .find_map(|b| if let Block::Table(t) = b { Some(t) } else { None })
+            .expect("table");
+        assert_eq!(table.border, BORDER_NONE);
+        let framed = paragraphs(sec).into_iter().find(|p| p.text() == "Framed").expect("framed");
+        assert_eq!((framed.border, framed.boxed), (0xFF0A_141E, true));
+
+        // Legacy `\nonesttables` fallback is skipped so nested text is not duplicated.
+        let nested = concat!(
+            r"\trowd\cellx3000\pard\intbl\itap2 In1\nestcell\pard\intbl\itap2 In2\nestcell",
+            r"{\*\nesttableprops\trowd\cellx1000\cellx2000\nestrow}",
+            r"{\nonesttables\par In1\par In2\par}",
+            r"\pard\intbl\itap1\cell\row",
+        );
+        let p = rtf(nested);
+        let t = text_of(p.sections.first().expect("s"));
+        assert_eq!(t.matches("In1").count(), 1, "{t}");
+        assert_eq!(t.matches("In2").count(), 1, "{t}");
+
+        // Deep `\itap` nesting stays bounded and keeps text.
+        let deep = r"\trowd\cellx3000\pard\intbl\itap2 L2\par\pard\intbl\itap3 L3\nestcell\nestrow\pard\intbl\itap2\nestcell{\*\nesttableprops\trowd\cellx1500\nestrow}\pard\intbl\itap1\cell\row";
+        let p = rtf(deep);
+        let t = text_of(p.sections.first().expect("s"));
+        assert!(t.contains("L2") && t.contains("L3"), "{t}");
     }
 
     #[test]

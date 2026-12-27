@@ -574,7 +574,9 @@ pub(crate) fn round_corners(segs: &[Seg], radius: f64) -> Vec<Seg> {
     let mut i = 0;
     while i < segs.len() {
         // A run of `M L L ... L [Z]` is one polyline; anything else is copied.
-        let Some(first) = segs.get(i).copied() else { break };
+        let Some(first) = segs.get(i).copied() else {
+            break;
+        };
         let Seg::M(x0, y0) = first else {
             out.push(first);
             i += 1;

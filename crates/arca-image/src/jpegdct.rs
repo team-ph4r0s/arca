@@ -167,7 +167,9 @@ fn small<const N: usize>(coefs: &[i16], q: &[u16; 64], t: &[[i64; N]; N], out: &
 /// them, row by row. `dc_only` may be set when the caller knows that every AC term is zero.
 pub(crate) fn idct_block(shift: u32, coefs: &[i16], q: &[u16; 64], dc_only: bool, out: &mut [u8]) {
     let side = 8usize >> shift;
-    let Some(out) = out.get_mut(..side * side) else { return };
+    let Some(out) = out.get_mut(..side * side) else {
+        return;
+    };
     let flat = dc_only || coefs.get(1..).is_none_or(|ac| ac.iter().all(|&c| c == 0));
     if flat || shift >= 3 {
         // The average of the block: DC / 8.

@@ -190,7 +190,9 @@ impl Cleaner<'_, '_> {
             if self.overflow {
                 return;
             }
-            let Some(new) = self.map.get(&old).copied() else { continue };
+            let Some(new) = self.map.get(&old).copied() else {
+                continue;
+            };
             let obj = self.pdf.object(old);
             let mut out = Vec::new();
             match &obj {
@@ -615,12 +617,16 @@ fn annotation_forms(
 ) -> Vec<(u32, [f64; 6])> {
     let mut out = Vec::new();
     let annots = pdf.get(page, "Annots");
-    let Some(list) = annots.as_arr() else { return out };
+    let Some(list) = annots.as_arr() else {
+        return out;
+    };
     for (i, a) in list.iter().enumerate() {
         if i >= MAX_ANNOTS {
             break;
         }
-        let Obj::Dict(d) = pdf.resolve(a) else { continue };
+        let Obj::Dict(d) = pdf.resolve(a) else {
+            continue;
+        };
         let subtype = pdf.get(&d, "Subtype").as_name().unwrap_or("").to_owned();
         // Where a link or action leads is reported, then dropped with the annotation.
         let act = pdf.get(&d, "A");
@@ -649,7 +655,9 @@ fn annotation_forms(
             stats.comments += 1;
             continue;
         }
-        let Some(rect) = d.get("Rect").and_then(|r| numbers4(pdf, r)) else { continue };
+        let Some(rect) = d.get("Rect").and_then(|r| numbers4(pdf, r)) else {
+            continue;
+        };
         // The normal appearance; for a field with states (a check box) the current one.
         let ap = pdf.get(&d, "AP");
         let Some(ap) = ap.as_dict() else {
@@ -1312,15 +1320,15 @@ mod tests {
             String::from_utf8_lossy(&out)
         );
         let p = preview(&out, &PreviewPolicy::default()).expect("preview");
-        let text: String = p
-            .sections
-            .iter()
-            .flat_map(|s| &s.blocks)
-            .filter_map(
-                |b| if let crate::model::Block::Para(q) = b { Some(q.text()) } else { None },
-            )
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text: String =
+            p.sections
+                .iter()
+                .flat_map(|s| &s.blocks)
+                .filter_map(|b| {
+                    if let crate::model::Block::Para(q) = b { Some(q.text()) } else { None }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
         assert!(text.contains("Visible one") && text.contains("Visible two"), "{text}");
         assert!(!text.contains('\u{FFFD}'), "{text}");
     }

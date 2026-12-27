@@ -714,7 +714,9 @@ fn layout_para(p: &Para, avail: f64, wrap: bool, scale: f64, room: &mut usize) -
         let mut x = 0.0;
         let mut size = 0.0_f64;
         for it in cur.drain(..) {
-            let Some(piece) = p.pieces.get(it.piece) else { continue };
+            let Some(piece) = p.pieces.get(it.piece) else {
+                continue;
+            };
             if !it.space {
                 size = size.max(piece.st.size * scale);
             }
@@ -767,7 +769,9 @@ fn layout_para(p: &Para, avail: f64, wrap: bool, scale: f64, room: &mut usize) -
                 let line_avail = if wrap { (avail - x0).max(1.0) } else { f64::INFINITY };
                 if wrap && tok.w > line_avail + 0.01 {
                     // A word longer than a line is cut where the line ends.
-                    let Some(piece) = p.pieces.get(tok.piece) else { continue };
+                    let Some(piece) = p.pieces.get(tok.piece) else {
+                        continue;
+                    };
                     for c in tok.text.chars() {
                         let w = advance(c, &piece.st) * piece.st.size * scale;
                         let line_avail = (avail - x0).max(1.0);
@@ -813,7 +817,9 @@ pub(super) fn layout(tb: &TextBody, w: f64, cv: &mut Canvas) -> Laid {
         }
         let lines = layout_para(p, inner, tb.wrap, scale, &mut room);
         let size = p.end_size * scale;
-        let spc = |v: f64| if v.is_finite() { v.clamp(0.0, 1_000.0) } else { 0.0 };
+        let spc = |v: f64| {
+            if v.is_finite() { v.clamp(0.0, 1_000.0) } else { 0.0 }
+        };
         let before = if i == 0 { 0.0 } else { spc(p.before) };
         let after = spc(p.after);
         let bullet = p.bullet.as_ref().map(|b| {

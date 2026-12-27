@@ -264,7 +264,9 @@ pub(crate) fn extract(
 ) -> Result<(), Abort> {
     let base = cf.entries().get(vba_index).map(|e| e.path.clone()).unwrap_or_default();
     let loc = Ctx::join(location, &base);
-    let Some(dir_idx) = cf.child(vba_index, "dir") else { return Ok(()) };
+    let Some(dir_idx) = cf.child(vba_index, "dir") else {
+        return Ok(());
+    };
     let dir_raw = match cf.read_stream(dir_idx) {
         Ok(d) => d,
         Err(e) => {

@@ -186,8 +186,12 @@ fn lzw(min_code: u8, data: &[u8], want: usize, store: bool) -> Lzw {
         let before = consumed!();
         match code!() {
             Some(c) if c == clear => size = u32::from(min_code) + 1,
-            Some(c) if c == eoi => return Lzw { out, short: false, used: consumed!() },
-            Some(_) => return Lzw { out, short: false, used: before },
+            Some(c) if c == eoi => {
+                return Lzw { out, short: false, used: consumed!() };
+            }
+            Some(_) => {
+                return Lzw { out, short: false, used: before };
+            }
             None => break,
         }
     }

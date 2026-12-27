@@ -257,7 +257,9 @@ impl CMap {
                 Tok::Kw(b"begincidrange") => {
                     while let Tok::Str(lo) = lx.next_tok() {
                         let Tok::Str(hi) = lx.next_tok() else { break };
-                        let Tok::Int(start_cid) = lx.next_tok() else { break };
+                        let Tok::Int(start_cid) = lx.next_tok() else {
+                            break;
+                        };
                         entries = entries.saturating_add(1);
                         if entries > max_entries {
                             break 'outer;
@@ -348,7 +350,9 @@ impl CMap {
             let mut found = None;
             if !self.codespaces.is_empty() {
                 for n in 1..=4usize {
-                    let Some(chunk) = bytes.get(i..i + n) else { break };
+                    let Some(chunk) = bytes.get(i..i + n) else {
+                        break;
+                    };
                     let Some(code) = code_of(chunk) else { break };
                     if self
                         .codespaces

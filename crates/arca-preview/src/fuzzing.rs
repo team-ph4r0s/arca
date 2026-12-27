@@ -42,7 +42,9 @@ pub fn number_format(code: &str, value: f64, text: &str) {
 
 /// Reads `data` as each kind of plain text (text, CSV, TSV, Markdown).
 pub fn plain_text(data: &[u8]) {
-    let Some(decoded) = plain::decode(data) else { return };
+    let Some(decoded) = plain::decode(data) else {
+        return;
+    };
     let policy = PreviewPolicy::default();
     for format in [FileFormat::PlainText, FileFormat::Csv, FileFormat::Tsv, FileFormat::Markdown] {
         let mut sink = Sink::new(&policy);

@@ -45,7 +45,9 @@ pub fn api_classes(source: &str) -> Vec<ApiClass> {
     let lines: Vec<&str> = source.split('\n').collect();
     let mut out = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let Some(name) = api_class_name(line) else { continue };
+        let Some(name) = api_class_name(line) else {
+            continue;
+        };
         let mut depth = 0i64;
         let mut started = false;
         for (j, l) in lines.iter().enumerate().skip(i) {

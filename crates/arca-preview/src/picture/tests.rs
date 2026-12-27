@@ -216,3 +216,339 @@ fn what_is_not_a_picture_is_refused() {
     assert_eq!(arca_image::sniff(&copy), Some(ImageFormat::Png));
     assert!(targets(&actions, ActionKind::RemovedElement).iter().any(|t| t.contains("damaged")));
 }
+
+// ---------------------------------------------------------------------------------------------
+// OLE2 legacy embedded picture extraction tests
+// ---------------------------------------------------------------------------------------------
+
+mod ole_tests {
+    use arca_container::cfb::writer::CfbBuilder;
+    use arca_image::{ImageFormat, Limits};
+
+    use super::{fixture, same_pixels};
+    use crate::PreviewPolicy;
+    use crate::picture::ole_blips::{
+        OlePicture, decode_blip_payload, dib_to_bmp, extract_escher_blip_by_id, find_doc_blip,
+        reassemble_biff_drawing_group,
+    };
+    use crate::picture::{PictureError, picture};
+
+    fn escher_rec(ver: u8, inst: u16, rec_type: u16, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + body.len());
+        let ver_inst = (inst << 4) | u16::from(ver & 0x0F);
+        out.extend_from_slice(&ver_inst.to_le_bytes());
+        out.extend_from_slice(&rec_type.to_le_bytes());
+        out.extend_from_slice(&u32::try_from(body.len()).unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn blip_rec(rec_type: u16, inst: u16, two_uids: bool, payload: &[u8]) -> Vec<u8> {
+        let uid_len = if two_uids { 32 } else { 16 };
+        let mut body = vec![0xAA; uid_len];
+        body.push(0xFF); // tag byte
+        body.extend_from_slice(payload);
+        escher_rec(0, inst, rec_type, &body)
+    }
+
+    fn fbse_rec(name_bytes: &[u8], size_override: Option<u32>, embedded: &[u8]) -> Vec<u8> {
+        let mut body = vec![0u8; 36];
+        let size = size_override.unwrap_or_else(|| u32::try_from(embedded.len()).unwrap_or(0));
+        body[20..24].copy_from_slice(&size.to_le_bytes());
+        body[33] = u8::try_from(name_bytes.len()).unwrap_or(0);
+        body.extend_from_slice(name_bytes);
+        body.extend_from_slice(embedded);
+        escher_rec(0x2, 0x005, 0xF007, &body)
+    }
+
+    fn biff_rec(id: u16, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + body.len());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&u16::try_from(body.len()).unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// Minimal valid 2×2 24-bit bottom-up Windows DIB (no 14-byte BMP file header).
+    fn sample_dib_2x2() -> Vec<u8> {
+        let mut dib = Vec::with_capacity(56);
+        dib.extend_from_slice(&40u32.to_le_bytes()); // biSize
+        dib.extend_from_slice(&2i32.to_le_bytes()); // biWidth
+        dib.extend_from_slice(&2i32.to_le_bytes()); // biHeight (bottom-up)
+        dib.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+        dib.extend_from_slice(&24u16.to_le_bytes()); // biBitCount
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
+        dib.extend_from_slice(&16u32.to_le_bytes()); // biSizeImage (2 rows * 8 bytes)
+        dib.extend_from_slice(&[0u8; 16]); // pels/m + clrUsed + clrImportant
+        // Bottom row: red, green + 2 pad bytes.
+        dib.extend_from_slice(&[0, 0, 255, 0, 255, 0, 0, 0]);
+        // Top row: blue, white + 2 pad bytes.
+        dib.extend_from_slice(&[255, 0, 0, 255, 255, 255, 0, 0]);
+        dib
+    }
+
+    #[test]
+    fn escher_blip_headers_png_jpeg_dib_and_uid_variants() {
+        let png = fixture("img-420.ref.png");
+        let jpeg = fixture("img-444.jpg");
+        let dib = sample_dib_2x2();
+
+        let mut stream = Vec::new();
+        // #1: EMF metafile (1-UID) -> counted, reported unsupported.
+        stream.extend(blip_rec(0xF01A, 0x3D4, false, &[1, 2, 3, 4]));
+        // #2: PNG 1-UID (0x6E0)
+        stream.extend(blip_rec(0xF01E, 0x6E0, false, &png));
+        // #3: PNG 2-UID (0x6E1)
+        stream.extend(blip_rec(0xF01E, 0x6E1, true, &png));
+        // #4: JPEG 1-UID (0x46A)
+        stream.extend(blip_rec(0xF01D, 0x46A, false, &jpeg));
+        // #5: JPEG 2-UID (0x46B)
+        stream.extend(blip_rec(0xF01D, 0x46B, true, &jpeg));
+        // #6: JPEG2 2-UID (0x6E3)
+        stream.extend(blip_rec(0xF02A, 0x6E3, true, &jpeg));
+        // #7: DIB 1-UID (0x7A8)
+        stream.extend(blip_rec(0xF01F, 0x7A8, false, &dib));
+        // #8: DIB 2-UID (0x7A9)
+        stream.extend(blip_rec(0xF01F, 0x7A9, true, &dib));
+        // #9: TIFF 2-UID (0x6E5) — header round-trip only.
+        stream.extend(blip_rec(0xF029, 0x6E5, true, b"II*\0"));
+
+        assert_eq!(extract_escher_blip_by_id(&stream, 0), Err(PictureError::Missing));
+        assert!(matches!(
+            extract_escher_blip_by_id(&stream, 1),
+            Ok(OlePicture::UnsupportedMetafile(_))
+        ));
+        assert_eq!(extract_escher_blip_by_id(&stream, 2), Ok(OlePicture::Raster(png.clone())));
+        assert_eq!(extract_escher_blip_by_id(&stream, 3), Ok(OlePicture::Raster(png)));
+        assert_eq!(extract_escher_blip_by_id(&stream, 4), Ok(OlePicture::Raster(jpeg.clone())));
+        assert_eq!(extract_escher_blip_by_id(&stream, 5), Ok(OlePicture::Raster(jpeg.clone())));
+        assert_eq!(extract_escher_blip_by_id(&stream, 6), Ok(OlePicture::Raster(jpeg)));
+
+        let expected_bmp = dib_to_bmp(&dib).unwrap();
+        assert_eq!(
+            extract_escher_blip_by_id(&stream, 7),
+            Ok(OlePicture::Raster(expected_bmp.clone()))
+        );
+        assert_eq!(
+            extract_escher_blip_by_id(&stream, 8),
+            Ok(OlePicture::Raster(expected_bmp.clone()))
+        );
+        assert_eq!(
+            extract_escher_blip_by_id(&stream, 9),
+            Ok(OlePicture::Raster(b"II*\0".to_vec()))
+        );
+        assert_eq!(extract_escher_blip_by_id(&stream, 10), Err(PictureError::Missing));
+
+        // Verify the synthesized BMP decodes cleanly via arca-image.
+        let decoded = arca_image::decode(&expected_bmp, &Limits::default()).unwrap();
+        assert_eq!((decoded.width, decoded.height), (2, 2));
+        assert_eq!(arca_image::sniff(&expected_bmp), Some(ImageFormat::Bmp));
+        assert_eq!(&decoded.rgba[0..4], &[0, 0, 255, 255]); // top-left blue
+        assert_eq!(&decoded.rgba[8..12], &[255, 0, 0, 255]); // bottom-left red
+    }
+
+    #[test]
+    fn escher_truncated_and_oversized_bounds_fail_safely() {
+        // Truncated record header (< 8 bytes).
+        assert_eq!(extract_escher_blip_by_id(&[0xE0, 0x6E, 0x1E], 1), Err(PictureError::Missing));
+
+        // Declared length exceeds buffer.
+        let mut bad_len = vec![0x00, 0x6E, 0x1E, 0xF0];
+        bad_len.extend_from_slice(&100u32.to_le_bytes());
+        bad_len.extend_from_slice(&[0u8; 8]);
+        assert_eq!(extract_escher_blip_by_id(&bad_len, 1), Err(PictureError::Missing));
+
+        // Maximum u32 record length does not overflow.
+        let mut max_len = vec![0x00, 0x6E, 0x1E, 0xF0];
+        max_len.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(extract_escher_blip_by_id(&max_len, 1), Err(PictureError::Missing));
+
+        // Truncated raster BLIP payload (shorter than 16-byte UID + 1-byte tag).
+        assert!(matches!(
+            decode_blip_payload(0xF01E, 0x6E0, &[0u8; 17]),
+            Err(PictureError::Malformed(_))
+        ));
+        assert!(matches!(
+            decode_blip_payload(0xF01E, 0x6E1, &[0u8; 32]),
+            Err(PictureError::Malformed(_))
+        ));
+
+        // Invalid DIB header fails cleanly.
+        assert!(dib_to_bmp(&[99, 0, 0, 0]).is_none());
+        assert!(dib_to_bmp(&[40, 0, 0, 0]).is_none());
+
+        // Deeply nested containers beyond MAX_ESCHER_DEPTH stop without recursing forever.
+        let png = fixture("img-420.ref.png");
+        let mut nested = blip_rec(0xF01E, 0x6E0, false, &png);
+        for _ in 0..24 {
+            nested = escher_rec(0xF, 0, 0xF004, &nested);
+        }
+        assert_eq!(extract_escher_blip_by_id(&nested, 1), Err(PictureError::Missing));
+
+        // FBSE with size == 0 is skipped; FBSE with cbName + embedded BLIP is extracted.
+        let empty_fbse = fbse_rec(b"ab", Some(0), &blip_rec(0xF01E, 0x6E0, false, &png));
+        assert_eq!(extract_escher_blip_by_id(&empty_fbse, 1), Err(PictureError::Missing));
+        let named_fbse = fbse_rec(b"a\0b\0", None, &blip_rec(0xF01E, 0x6E0, false, &png));
+        let bstore = escher_rec(0xF, 1, 0xF001, &[empty_fbse, named_fbse].concat());
+        assert_eq!(extract_escher_blip_by_id(&bstore, 1), Ok(OlePicture::Raster(png)));
+    }
+
+    #[test]
+    fn doc_stream_order_and_table_fallback() {
+        let png = fixture("img-420.ref.png");
+        let jpeg = fixture("img-444.jpg");
+        let policy = PreviewPolicy::default();
+
+        // Data stream with non-Escher PICF-like padding between BLIPs.
+        let mut data_stream = vec![0x44u8; 68];
+        data_stream.extend(blip_rec(0xF01E, 0x6E0, false, &png));
+        data_stream.extend(vec![0x55u8; 32]);
+        data_stream.extend(blip_rec(0xF01D, 0x46B, true, &jpeg));
+
+        let (count, first) = find_doc_blip(&data_stream, 1);
+        assert_eq!(count, 1);
+        assert_eq!(first, Ok(OlePicture::Raster(png.clone())));
+
+        let mut b = CfbBuilder::new();
+        b.add_stream("WordDocument", vec![0xEC, 0xA5]).unwrap();
+        b.add_stream("Data", data_stream).unwrap();
+        let doc = b.finish().unwrap();
+
+        let p1 = picture(&doc, 1, &policy).unwrap();
+        let p2 = picture(&doc, 2, &policy).unwrap();
+        assert!(same_pixels(&p1, &arca_image::decode(&png, &Limits::default()).unwrap()));
+        assert!(same_pixels(&p2, &arca_image::decode(&jpeg, &Limits::default()).unwrap()));
+        assert_eq!(picture(&doc, 0, &policy), Err(PictureError::Missing));
+        assert_eq!(picture(&doc, 3, &policy), Err(PictureError::Missing));
+
+        // Empty Data stream falls back to 1Table.
+        let mut b = CfbBuilder::new();
+        b.add_stream("WordDocument", vec![0xEC, 0xA5]).unwrap();
+        b.add_stream("Data", vec![0u8; 64]).unwrap();
+        b.add_stream("1Table", blip_rec(0xF01E, 0x6E0, false, &png)).unwrap();
+        let doc_t1 = b.finish().unwrap();
+        let decoded_t1 = picture(&doc_t1, 1, &policy).unwrap();
+        assert!(same_pixels(&decoded_t1, &arca_image::decode(&png, &Limits::default()).unwrap()));
+
+        // Missing Data and 1Table falls back to 0Table.
+        let mut b = CfbBuilder::new();
+        b.add_stream("WordDocument", vec![0xEC, 0xA5]).unwrap();
+        b.add_stream("0Table", blip_rec(0xF01D, 0x46A, false, &jpeg)).unwrap();
+        let doc_t0 = b.finish().unwrap();
+        let decoded_t0 = picture(&doc_t0, 1, &policy).unwrap();
+        assert!(same_pixels(&decoded_t0, &arca_image::decode(&jpeg, &Limits::default()).unwrap()));
+    }
+
+    #[test]
+    fn xls_biff8_mso_drawing_group_continue_reassembly() {
+        let png = fixture("img-420.ref.png");
+        let policy = PreviewPolicy::default();
+
+        let blip = blip_rec(0xF01E, 0x6E0, false, &png);
+        let fbse = fbse_rec(b"i\0m\0", None, &blip);
+        let bstore = escher_rec(0xF, 1, 0xF001, &fbse);
+        let dgg = escher_rec(0xF, 0, 0xF000, &bstore);
+
+        // Split dgg across MsoDrawingGroup (0x00EB) + two CONTINUE (0x003C) records.
+        let split1 = dgg.len() / 3;
+        let split2 = (dgg.len() * 2) / 3;
+        let mut wb = Vec::new();
+        wb.extend(biff_rec(0x00FC, b"sst-bytes"));
+        wb.extend(biff_rec(0x003C, b"ignored-sst-continue"));
+        wb.extend(biff_rec(0x00EB, &dgg[..split1]));
+        wb.extend(biff_rec(0x003C, &dgg[split1..split2]));
+        wb.extend(biff_rec(0x003C, &dgg[split2..]));
+        wb.extend(biff_rec(0x000A, &[])); // EOF
+        wb.extend(biff_rec(0x003C, b"ignored-after-eof"));
+
+        assert_eq!(reassemble_biff_drawing_group(&wb), dgg);
+
+        let mut b = CfbBuilder::new();
+        b.add_stream("Workbook", wb.clone()).unwrap();
+        let xls = b.finish().unwrap();
+        let decoded = picture(&xls, 1, &policy).unwrap();
+        assert!(same_pixels(&decoded, &arca_image::decode(&png, &Limits::default()).unwrap()));
+        assert_eq!(picture(&xls, 0, &policy), Err(PictureError::Missing));
+        assert_eq!(picture(&xls, 2, &policy), Err(PictureError::Missing));
+
+        // Legacy `Book` stream name fallback works too.
+        let mut b_book = CfbBuilder::new();
+        b_book.add_stream("Book", wb).unwrap();
+        let xls_book = b_book.finish().unwrap();
+        let decoded_book = picture(&xls_book, 1, &policy).unwrap();
+        assert!(same_pixels(&decoded_book, &arca_image::decode(&png, &Limits::default()).unwrap()));
+    }
+
+    #[test]
+    fn ppt_pictures_stream_sequential_order() {
+        let png = fixture("img-420.ref.png");
+        let jpeg = fixture("img-444.jpg");
+        let dib = sample_dib_2x2();
+        let policy = PreviewPolicy::default();
+
+        let mut pictures = Vec::new();
+        pictures.extend(blip_rec(0xF01A, 0x3D4, false, &[0u8; 34])); // #1 EMF
+        pictures.extend(blip_rec(0xF01E, 0x6E0, false, &png)); // #2 PNG 1-UID
+        pictures.extend(blip_rec(0xF02A, 0x6E3, true, &jpeg)); // #3 JPEG2 2-UID
+        pictures.extend(blip_rec(0xF01F, 0x7A9, true, &dib)); // #4 DIB 2-UID
+
+        let mut b = CfbBuilder::new();
+        b.add_stream("PowerPoint Document", vec![0u8; 16]).unwrap();
+        b.add_stream("Pictures", pictures).unwrap();
+        let ppt = b.finish().unwrap();
+
+        assert_eq!(picture(&ppt, 0, &policy), Err(PictureError::Missing));
+        assert!(matches!(picture(&ppt, 1, &policy), Err(PictureError::Unsupported(_))));
+        assert!(same_pixels(
+            &picture(&ppt, 2, &policy).unwrap(),
+            &arca_image::decode(&png, &Limits::default()).unwrap()
+        ));
+        assert!(same_pixels(
+            &picture(&ppt, 3, &policy).unwrap(),
+            &arca_image::decode(&jpeg, &Limits::default()).unwrap()
+        ));
+        let p4 = picture(&ppt, 4, &policy).unwrap();
+        assert_eq!((p4.width, p4.height), (2, 2));
+        assert_eq!(picture(&ppt, 5, &policy), Err(PictureError::Missing));
+    }
+
+    #[test]
+    fn msg_image_attachments_sorted_by_storage_name() {
+        let png = fixture("img-420.ref.png");
+        let jpeg = fixture("img-444.jpg");
+        let ico = vec![0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 16, 16, 0, 0, 1, 0, 32, 0];
+        let policy = PreviewPolicy::default();
+
+        // Add attachments out of sorted storage-name order.
+        let mut b = CfbBuilder::new();
+        b.add_stream("__substg1.0_0037001F", b"H\0i\0\0\0".to_vec()).unwrap();
+        b.add_stream("__attach_version1.0_#00000003/__substg1.0_37010102", jpeg.clone()).unwrap();
+        b.add_stream(
+            "__attach_version1.0_#00000001/__substg1.0_37010102",
+            b"plain text note".to_vec(),
+        )
+        .unwrap();
+        b.add_stream("__attach_version1.0_#00000004/__substg1.0_37010102", ico).unwrap();
+        b.add_stream("__attach_version1.0_#00000002/__substg1.0_37010102", png.clone()).unwrap();
+        let msg = b.finish().unwrap();
+
+        assert_eq!(picture(&msg, 0, &policy), Err(PictureError::Missing));
+        // #00000001 is non-image text (skipped).
+        // #00000002 is PNG -> id 1.
+        assert!(same_pixels(
+            &picture(&msg, 1, &policy).unwrap(),
+            &arca_image::decode(&png, &Limits::default()).unwrap()
+        ));
+        // #00000003 is JPEG -> id 2.
+        assert!(same_pixels(
+            &picture(&msg, 2, &policy).unwrap(),
+            &arca_image::decode(&jpeg, &Limits::default()).unwrap()
+        ));
+        // #00000004 is ICO -> id 3 (unsupported format).
+        match picture(&msg, 3, &policy) {
+            Err(PictureError::Unsupported(m)) => assert!(m.contains("ICO"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(picture(&msg, 4, &policy), Err(PictureError::Missing));
+    }
+}

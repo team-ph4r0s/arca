@@ -225,7 +225,9 @@ pub(crate) fn scan(
             );
             continue;
         };
-        let Some(bytes) = ctx.read_member(zip, entry, &loc)? else { continue };
+        let Some(bytes) = ctx.read_member(zip, entry, &loc)? else {
+            continue;
+        };
         let mut v = RelsVisitor { rels: Vec::new() };
         xmlwalk::walk(ctx, &bytes, &loc, &mut v)?;
         if rels.insert(source.to_ascii_lowercase(), v.rels).is_some() {
@@ -687,7 +689,9 @@ fn scan_activex(
     loc: &str,
     content_type: &str,
 ) -> Result<(), Abort> {
-    let Some(bytes) = ctx.read_member(zip, entry, loc)? else { return Ok(()) };
+    let Some(bytes) = ctx.read_member(zip, entry, loc)? else {
+        return Ok(());
+    };
     if entry.name().to_ascii_lowercase().ends_with(".xml") {
         let mut v = ActiveXVisitor::default();
         xmlwalk::walk(ctx, &bytes, loc, &mut v)?;
@@ -722,7 +726,9 @@ fn scan_embedding(
     entry: &ZipEntry,
     loc: &str,
 ) -> Result<(), Abort> {
-    let Some(bytes) = ctx.read_member(zip, entry, loc)? else { return Ok(()) };
+    let Some(bytes) = ctx.read_member(zip, entry, loc)? else {
+        return Ok(());
+    };
     let sha = arca_digest::sha256(&bytes).to_string();
     let magic = crate::format::sniff(&bytes);
     let kind = match magic {

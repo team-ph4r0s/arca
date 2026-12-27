@@ -147,7 +147,7 @@ pub(crate) fn extract(data: &[u8], sink: &mut Sink<'_>) -> Result<(), PreviewErr
                 ],
             });
         }
-        sink.push(asec, Block::Table(Table { rows }));
+        sink.push(asec, Block::Table(Table { rows, col_widths: Vec::new(), border: 0 }));
         sink.note(NoticeKind::Unsupported, "attachments are listed, not opened");
     }
     if !state.links.is_empty()
@@ -228,7 +228,7 @@ fn emit_header_table(headers: &[(String, String)], sink: &mut Sink<'_>, sec: Sec
         }
     }
     if !rows.is_empty() {
-        sink.push(sec, Block::Table(Table { rows }));
+        sink.push(sec, Block::Table(Table { rows, col_widths: Vec::new(), border: 0 }));
     }
 }
 

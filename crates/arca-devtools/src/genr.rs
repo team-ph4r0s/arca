@@ -53,7 +53,9 @@ pub fn resource_names(res_dir: &Path) -> Result<Types, String> {
                 let root = dom::parse(&read_file(&fpath)?)
                     .map_err(|e| format!("{}: {e}", fpath.display()))?;
                 for el in &root.children {
-                    let Some(name) = el.attr("name") else { continue };
+                    let Some(name) = el.attr("name") else {
+                        continue;
+                    };
                     match el.name.as_str() {
                         "item" => {
                             if let Some(t) = el.attr("type") {

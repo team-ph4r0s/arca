@@ -141,7 +141,9 @@ fn parse_ifd(data: &[u8], o: Order, off: usize) -> Result<Ifd, DecodeError> {
             return Ok(Ifd { entries, next: 0, table_end: eo.min(data.len()), truncated: true });
         };
         let n = to_usize(rn);
-        let Some(size) = type_size(typ).checked_mul(n) else { continue };
+        let Some(size) = type_size(typ).checked_mul(n) else {
+            continue;
+        };
         let inline = size <= 4;
         let at = if inline {
             eo + 8
@@ -421,7 +423,9 @@ fn decompress_packbits(src: &[u8], max_out: usize) -> (Vec<u8>, bool) {
             pos += n;
         } else if ctrl >= 129 {
             let count = 257usize.saturating_sub(usize::from(ctrl));
-            let Some(&val) = src.get(pos) else { return (out, true) };
+            let Some(&val) = src.get(pos) else {
+                return (out, true);
+            };
             pos += 1;
             out.resize(out.len() + count.min(max_out - out.len()), val);
         }
@@ -558,7 +562,9 @@ fn decompress_lzw(src: &[u8], max_out: usize) -> (Vec<u8>, bool) {
             bits += 8;
         }
         bits -= tbl.width;
-        let Ok(code) = u16::try_from(buf >> bits) else { return (out, true) };
+        let Ok(code) = u16::try_from(buf >> bits) else {
+            return (out, true);
+        };
         buf = if bits == 0 { 0 } else { buf & ((1u64 << bits) - 1) };
         if code == LZW_CLEAR {
             tbl.reset();
@@ -619,7 +625,9 @@ fn apply_predictor(buf: &mut [u8], spec: &Spec, width_px: usize, o: Order) {
         } else if spec.bps == 16 {
             for s in spec.spp..samples {
                 let (po, co) = ((s - spec.spp) * 2, s * 2);
-                let (Some(pv), Some(cv)) = (o.u16(row, po), o.u16(row, co)) else { break };
+                let (Some(pv), Some(cv)) = (o.u16(row, po), o.u16(row, co)) else {
+                    break;
+                };
                 if let Some(dst) = row.get_mut(co..co + 2) {
                     o.put_u16(dst, cv.wrapping_add(pv));
                 }

@@ -155,9 +155,13 @@ fn png_transparency_keys_and_palette_alpha() {
         trns: vec![0, 1, 0, 2, 0, 3],
         ..PngSpec::default()
     };
-    let img =
-        decode(&png(&spec, &|x, _| if x == 0 { vec![1, 2, 3] } else { vec![1, 2, 4] }), &lim())
-            .unwrap();
+    let img = decode(
+        &png(&spec, &|x, _| {
+            if x == 0 { vec![1, 2, 3] } else { vec![1, 2, 4] }
+        }),
+        &lim(),
+    )
+    .unwrap();
     assert_eq!((pix(&img, 0, 0)[3], pix(&img, 1, 0)[3]), (0, 255));
 }
 

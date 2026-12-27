@@ -169,7 +169,9 @@ impl Db<'_> {
         let mut total = 0usize;
         let mut capped = false;
         let stats = self.rows(&flat, |v| {
-            let Some(Value::Int(k)) = v.get(key) else { return true };
+            let Some(Value::Int(k)) = v.get(key) else {
+                return true;
+            };
             let item = match kind {
                 ComplexKind::Attachment => ComplexItem::Attachment {
                     name: match name_col.and_then(|i| v.get(i)) {

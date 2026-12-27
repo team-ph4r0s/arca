@@ -240,7 +240,9 @@ impl<'a> Look<'a> {
                 break;
             }
             seen.push(id);
-            let Some(st) = self.doc.styles.get(&id) else { break };
+            let Some(st) = self.doc.styles.get(&id) else {
+                break;
+            };
             out.push(st);
             next = match grp {
                 Grp::Line => st.line_style,
@@ -462,7 +464,9 @@ fn dash_path(ops: &[f32], pattern: &[f64], width: f32, limit: usize) -> Option<V
 
 /// The start, unit direction and length of the segment between the first two points of `w`.
 fn segment(w: &[(f64, f64)]) -> ((f64, f64), (f64, f64), f64) {
-    let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else { return ((0.0, 0.0), (0.0, 0.0), 0.0) };
+    let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else {
+        return ((0.0, 0.0), (0.0, 0.0), 0.0);
+    };
     let len = (b.0 - a.0).hypot(b.1 - a.1);
     if len < 1e-12 {
         (a, (0.0, 0.0), 0.0)

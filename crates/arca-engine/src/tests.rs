@@ -97,6 +97,8 @@ fn sample_preview() -> Preview {
                 ],
             })
             .collect(),
+        col_widths: Vec::new(),
+        border: 0,
     };
     let grid = Grid {
         cols: 4,

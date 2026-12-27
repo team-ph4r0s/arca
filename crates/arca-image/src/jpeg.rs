@@ -225,7 +225,9 @@ impl<'a> Bits<'a> {
         let mut p = self.pos;
         // Skip entropy bytes that were not consumed (a damaged interval), up to a marker.
         for _ in 0..(1 << 20) {
-            let (Some(&a), Some(&b)) = (self.d.get(p), self.d.get(p + 1)) else { return false };
+            let (Some(&a), Some(&b)) = (self.d.get(p), self.d.get(p + 1)) else {
+                return false;
+            };
             if a != 0xFF {
                 p += 1;
                 continue;
@@ -339,7 +341,9 @@ fn decode_block_seq(
 ) -> bool {
     out.iter_mut().for_each(|c| *c = 0);
     *dc_only = false;
-    let Some(t) = dc.decode(bits) else { return false };
+    let Some(t) = dc.decode(bits) else {
+        return false;
+    };
     if t > 16 {
         return false;
     }
@@ -349,7 +353,9 @@ fn decode_block_seq(
     }
     let mut k = 1usize;
     while k < 64 {
-        let Some(rs) = ac.decode(bits) else { return false };
+        let Some(rs) = ac.decode(bits) else {
+            return false;
+        };
         let (r, s) = (usize::from(rs >> 4), u32::from(rs & 15));
         if s == 0 {
             if r == 15 {
@@ -381,15 +387,25 @@ impl Decoder<'_> {
         ci: usize,
         at: usize,
     ) -> bool {
-        let Some(frame) = self.frame.as_mut() else { return false };
-        let Some(comp) = frame.comps.get_mut(ci) else { return false };
+        let Some(frame) = self.frame.as_mut() else {
+            return false;
+        };
+        let Some(comp) = frame.comps.get_mut(ci) else {
+            return false;
+        };
         let (td, ta) = (comp.td, comp.ta);
-        let Some(block) = comp.coefs.get_mut(at..at + 64) else { return false };
+        let Some(block) = comp.coefs.get_mut(at..at + 64) else {
+            return false;
+        };
         if scan.ss == 0 {
             // DC scan.
             if scan.ah == 0 {
-                let Some(Some(dc)) = self.dc.get(td) else { return false };
-                let Some(t) = dc.decode(bits) else { return false };
+                let Some(Some(dc)) = self.dc.get(td) else {
+                    return false;
+                };
+                let Some(t) = dc.decode(bits) else {
+                    return false;
+                };
                 if t > 16 {
                     return false;
                 }
@@ -404,7 +420,9 @@ impl Decoder<'_> {
             }
             return !bits.overrun();
         }
-        let Some(Some(ac)) = self.ac.get(ta) else { return false };
+        let Some(Some(ac)) = self.ac.get(ta) else {
+            return false;
+        };
         if scan.ah == 0 {
             // AC first pass.
             if self.eobrun > 0 {
@@ -413,7 +431,9 @@ impl Decoder<'_> {
             }
             let mut k = scan.ss;
             while k <= scan.se {
-                let Some(rs) = ac.decode(bits) else { return false };
+                let Some(rs) = ac.decode(bits) else {
+                    return false;
+                };
                 let (r, s) = (usize::from(rs >> 4), u32::from(rs & 15));
                 if s != 0 {
                     k += r;
@@ -449,7 +469,9 @@ impl Decoder<'_> {
         };
         if self.eobrun == 0 {
             while k <= scan.se {
-                let Some(rs) = ac.decode(bits) else { return false };
+                let Some(rs) = ac.decode(bits) else {
+                    return false;
+                };
                 let (mut r, s) = (i32::from(rs >> 4), rs & 15);
                 let mut value = 0i16;
                 if s != 0 {
@@ -462,7 +484,9 @@ impl Decoder<'_> {
                     break;
                 }
                 loop {
-                    let Some(c) = block.get_mut(natural(k)) else { return false };
+                    let Some(c) = block.get_mut(natural(k)) else {
+                        return false;
+                    };
                     if *c != 0 {
                         refine(bits, c);
                     } else {
@@ -1084,7 +1108,9 @@ impl<'a> Decoder<'a> {
                         let by = my * c.v + vy;
                         for bx in 0..c.bw {
                             let at = (by * c.bw + bx) * 64;
-                            let Some(block) = c.coefs.get(at..at + 64) else { continue };
+                            let Some(block) = c.coefs.get(at..at + 64) else {
+                                continue;
+                            };
                             idct_block(shift, block, q, false, &mut samples);
                             for (r, line) in samples.chunks_exact(bs).take(bs).enumerate() {
                                 let o = (vy * bs + r) * stride + bx * bs;
@@ -1201,7 +1227,9 @@ pub(crate) fn decode(data: &[u8], limits: &Limits, pixels: bool) -> Result<Raw, 
         let (found, gap) = find_marker(data, pos);
         dec.facts.unaccounted += gap;
         let Some(m_at) = found else { break };
-        let Some(&marker) = data.get(m_at + 1) else { break };
+        let Some(&marker) = data.get(m_at + 1) else {
+            break;
+        };
         pos = m_at + 2;
         match marker {
             0xD9 => {
@@ -1218,7 +1246,9 @@ pub(crate) fn decode(data: &[u8], limits: &Limits, pixels: bool) -> Result<Raw, 
             _ => {}
         }
         let mut c = Cursor::at(data, pos);
-        let Some(len) = c.u16_be().map(usize::from) else { break };
+        let Some(len) = c.u16_be().map(usize::from) else {
+            break;
+        };
         if len < 2 {
             return Err(bad("a segment shorter than its own length field"));
         }

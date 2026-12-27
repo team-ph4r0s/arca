@@ -91,7 +91,9 @@ pub fn is_valid(entry: &SupportAddress) -> bool {
                 && (entry.memo.is_empty() || printable_token(entry.memo, MAX_VALUE_LEN))
         }
         SupportKind::Boosty => {
-            let Some(rest) = entry.value.strip_prefix("https://boosty.to/") else { return false };
+            let Some(rest) = entry.value.strip_prefix("https://boosty.to/") else {
+                return false;
+            };
             printable_token(entry.value, 200)
                 && entry.network.is_empty()
                 && entry.memo.is_empty()

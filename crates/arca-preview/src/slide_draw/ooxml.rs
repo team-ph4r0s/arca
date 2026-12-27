@@ -590,7 +590,9 @@ fn text_frame(m: &Mat, rect: [f64; 4], angle: f64, flow: Flow) -> (Mat, f64, f64
 /// The bullet character as it is drawn: a symbol-font code becomes the character that looks
 /// like its glyph, and a private-use code without a known font a plain bullet.
 fn bullet_text(raw: &str, font: Option<SymbolFont>) -> String {
-    let Some(first) = raw.chars().next() else { return "•".to_owned() };
+    let Some(first) = raw.chars().next() else {
+        return "•".to_owned();
+    };
     match font {
         Some(f) => symbols::map_char(f, first).to_string(),
         None if ('\u{E000}'..='\u{F8FF}').contains(&first) => "•".to_owned(),
@@ -617,7 +619,9 @@ fn guide(av: Option<&Node>, want: &str) -> Option<f64> {
 /// Custom geometry: the paths, scaled from their own `w × h` to the frame.
 fn cust_geom(g: &Node, w: f64, h: f64, cv: &mut Canvas) -> Vec<GPath> {
     let mut out = Vec::new();
-    let Some(list) = g.child("pathLst") else { return out };
+    let Some(list) = g.child("pathLst") else {
+        return out;
+    };
     let mut approx = false;
     for path in list.kids_named("path").take(64) {
         let pw = path.attr("w").and_then(num).filter(|v| *v > 0.0);
@@ -1076,7 +1080,9 @@ impl<'a> Pass<'a> {
             }
             None => "other",
         };
-        let Some(tb) = self.text_body(&tx_chain, kind, font_ref, None) else { return };
+        let Some(tb) = self.text_body(&tx_chain, kind, font_ref, None) else {
+            return;
+        };
         let rot = xf.rot + if xf.flip_v { std::f64::consts::PI } else { 0.0 };
         let angle = Mat::rotate(rot).then(*parent).text_angle();
         let rect = match geom {
@@ -1095,7 +1101,9 @@ impl<'a> Pass<'a> {
         if layer && ph.is_some() {
             return;
         }
-        let Some(before) = self.begin(pic) else { return };
+        let Some(before) = self.begin(pic) else {
+            return;
+        };
         let (lay, mas) = match ph {
             Some(p) if !layer => self.find_ph(p),
             _ => (None, None),
@@ -1440,7 +1448,9 @@ impl<'a> Pass<'a> {
     fn region(&self, style: &Node, name: &str) -> TblRegion {
         let look = self.look;
         let mut r = TblRegion::empty();
-        let Some(reg) = style.child(name) else { return r };
+        let Some(reg) = style.child(name) else {
+            return r;
+        };
         if let Some(tx) = reg.child("tcTxStyle") {
             if let Some(b) = tx.attr("b") {
                 r.bold = Some(on(Some(b)));
@@ -1792,7 +1802,9 @@ fn auto_marker(kind: &str, n: u32) -> String {
 // ---- the deck --------------------------------------------------------------------------------
 
 fn read_part(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 
@@ -1801,7 +1813,9 @@ fn read_tree(
     part: &str,
     root: &str,
 ) -> Result<Option<super::Parsed>, PreviewError> {
-    let Some(text) = read_part(pkg, part)? else { return Ok(None) };
+    let Some(text) = read_part(pkg, part)? else {
+        return Ok(None);
+    };
     Ok(parse(&text, pkg.limits(), &KEEP_TEXT, &REL_ELEMS).ok().filter(|p| p.root.name == root))
 }
 
@@ -1848,8 +1862,12 @@ fn load_diagrams(
         if out.len() >= MAX_DIAGRAMS {
             break;
         }
-        let Some(data_part) = opc::resolve(slide_part, &data.target) else { continue };
-        let Some(n) = diagram_number(&data_part, "data") else { continue };
+        let Some(data_part) = opc::resolve(slide_part, &data.target) else {
+            continue;
+        };
+        let Some(n) = diagram_number(&data_part, "data") else {
+            continue;
+        };
         let drawing = rels
             .iter()
             .filter(|r| !r.external && r.suffix() == "diagramDrawing")
@@ -1879,8 +1897,12 @@ fn load_charts(
         if out.len() >= MAX_CHARTS {
             break;
         }
-        let Some(part) = opc::resolve(slide_part, &rel.target) else { continue };
-        let Some(tree) = read_tree(pkg, &part, "chartSpace")? else { continue };
+        let Some(part) = opc::resolve(slide_part, &rel.target) else {
+            continue;
+        };
+        let Some(tree) = read_tree(pkg, &part, "chartSpace")? else {
+            continue;
+        };
         if let Some(c) = chart::read(&tree.root, look, cv) {
             out.insert(rel.id.clone(), c);
         }
@@ -2062,7 +2084,9 @@ fn background(look: &Look, parts: &Parts, rels: &[RelTab; 3], cv: &mut Canvas) -
         .zip(rels)
         .filter_map(|(t, r)| t.map(|t| (t, r)))
     {
-        let Some(bg) = tree.root.child("cSld").and_then(|c| c.child("bg")) else { continue };
+        let Some(bg) = tree.root.child("cSld").and_then(|c| c.child("bg")) else {
+            continue;
+        };
         if let Some(pr) = bg.child("bgPr") {
             match look.paint_in(pr, None, cv) {
                 Paint::Color(c) => return Background::Color(c),
@@ -2110,7 +2134,9 @@ pub(super) fn run(pkg: &mut Package<'_>, want: Option<usize>, policy: &PreviewPo
     if let Some(list) = pres.root.child("sldIdLst") {
         for id in list.kids_named("sldId").take(policy.max_sections) {
             let Some(rid) = id.rel("id") else { continue };
-            let Some((part, external)) = pkg.rel_by_id(&main, rid)? else { continue };
+            let Some((part, external)) = pkg.rel_by_id(&main, rid)? else {
+                continue;
+            };
             if external || pkg.size_of(&part).is_none() {
                 continue;
             }
@@ -2133,7 +2159,9 @@ pub(super) fn run(pkg: &mut Package<'_>, want: Option<usize>, policy: &PreviewPo
         parts = shown;
     }
     let pages = parts.len();
-    let Some(index) = want else { return Ok((pages, None)) };
+    let Some(index) = want else {
+        return Ok((pages, None));
+    };
     let slide_part = parts
         .get(index)
         .ok_or_else(|| PreviewError::Malformed("the document has no such page".into()))?

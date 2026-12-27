@@ -41,9 +41,15 @@ fn parse_hex(token: &str) -> Option<(u8, Rgb)> {
 fn resource_colors(xml: &str) -> BTreeMap<String, (u8, Rgb)> {
     let mut out = BTreeMap::new();
     for line in xml.lines() {
-        let Some(rest) = line.trim().strip_prefix("<color name=\"") else { continue };
-        let Some((name, tail)) = rest.split_once("\">") else { continue };
-        let Some((value, _)) = tail.split_once("</color>") else { continue };
+        let Some(rest) = line.trim().strip_prefix("<color name=\"") else {
+            continue;
+        };
+        let Some((name, tail)) = rest.split_once("\">") else {
+            continue;
+        };
+        let Some((value, _)) = tail.split_once("</color>") else {
+            continue;
+        };
         if let Some(c) = parse_hex(value) {
             out.insert(name.to_owned(), c);
         }

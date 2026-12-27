@@ -232,7 +232,9 @@ fn arrange(n: usize, edges: &[(usize, usize)], per_row: usize) -> Vec<usize> {
         let mut better = false;
         for i in 0..linked {
             for j in i + 1..linked {
-                let (Some(&bi), Some(&bj)) = (order.get(i), order.get(j)) else { continue };
+                let (Some(&bi), Some(&bj)) = (order.get(i), order.get(j)) else {
+                    continue;
+                };
                 let before = cost_of(bi, &slot) + cost_of(bj, &slot);
                 slot.swap(bi, bj);
                 let after = cost_of(bi, &slot) + cost_of(bj, &slot);
@@ -376,8 +378,12 @@ pub(crate) fn render_er(
     // Lines first, so that the boxes cover their ends.
     let find = |name: &str| boxes.iter().position(|b| b.key.eq_ignore_ascii_case(name));
     for rel in rels.values() {
-        let (Some(a), Some(b)) = (find(&rel.table), find(&rel.related)) else { continue };
-        let (Some(from), Some(to)) = (boxes.get(a), boxes.get(b)) else { continue };
+        let (Some(a), Some(b)) = (find(&rel.table), find(&rel.related)) else {
+            continue;
+        };
+        let (Some(from), Some(to)) = (boxes.get(a), boxes.get(b)) else {
+            continue;
+        };
         let (own, other) =
             rel.columns.first().map(|c| (c.1.as_str(), c.2.as_str())).unwrap_or(("", ""));
         let (ya, yb) = (from.row_y(own), to.row_y(other));

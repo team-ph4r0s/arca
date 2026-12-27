@@ -196,7 +196,9 @@ impl<'a> Lexer<'a> {
     /// Reads the next token.
     pub(super) fn next_tok(&mut self) -> Tok<'a> {
         self.skip_ws();
-        let Some(b) = self.peek() else { return Tok::Eof };
+        let Some(b) = self.peek() else {
+            return Tok::Eof;
+        };
         match b {
             b'[' => {
                 self.pos += 1;

@@ -211,7 +211,9 @@ impl SlideHandler {
     }
 
     fn end_para(&mut self) {
-        let Some(mut acc) = self.para.take() else { return };
+        let Some(mut acc) = self.para.take() else {
+            return;
+        };
         let level = acc.level.min(8);
         let mut para = acc.b.take(if self.mode == Mode::Notes {
             ParaStyle::Note
@@ -533,7 +535,7 @@ impl Handler for SlideHandler {
                     && !t.rows.is_empty()
                 {
                     let hidden = self.hidden();
-                    let mut table = Table { rows: t.rows };
+                    let mut table = Table { rows: t.rows, col_widths: Vec::new(), border: 0 };
                     if hidden {
                         for row in &mut table.rows {
                             for c in &mut row.cells {
@@ -601,7 +603,9 @@ fn rel_map(pkg: &mut Package<'_>, part: &str) -> Result<BTreeMap<String, RelInfo
 }
 
 fn read_xml(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 
@@ -651,7 +655,9 @@ pub(crate) fn extract(pkg: &mut Package<'_>, sink: &mut Sink<'_>) -> Result<(), 
         if sink.is_full() {
             break;
         }
-        let Some((part, external)) = pkg.rel_by_id(&main, rid)? else { continue };
+        let Some((part, external)) = pkg.rel_by_id(&main, rid)? else {
+            continue;
+        };
         if external {
             continue;
         }
@@ -708,7 +714,9 @@ pub(crate) fn extract(pkg: &mut Package<'_>, sink: &mut Sink<'_>) -> Result<(), 
         } else {
             title
         };
-        let Some(sec) = sink.open_section(SectionKind::Slide, &name, hidden) else { break };
+        let Some(sec) = sink.open_section(SectionKind::Slide, &name, hidden) else {
+            break;
+        };
         for b in blocks {
             let pushed = match b {
                 Block::Image(i) => sink.image(sec, i),
