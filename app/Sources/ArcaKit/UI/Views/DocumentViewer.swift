@@ -2,590 +2,515 @@
 // Additional terms under AGPLv3 section 7: see LICENSE_ADDITIONAL_TERMS.md in the repository root.
 
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
-/// Safe read-only document viewer.
+/// Safe read-only document preview coordinator wiring search, contents, text, grid, and page views.
 public struct DocumentViewer: View {
     public let report: Report
     public let meta: PreviewMeta
     public let diagnostics: RunDiagnostics
+
     @EnvironmentObject private var state: AppState
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
-    @State private var selectedSectionIndex: UInt32 = 0
-    @State private var items: [PreviewItem] = []
+    @State private var selectedSectionIndex = 0
+    @State private var itemsBySection: [Int: [PreviewItem]] = [:]
+    @State private var loadedCounts: [Int: UInt64] = [:]
     @State private var isLoadingItems = false
-    @State private var loadedCount: UInt64 = 0
-    @State private var loadGeneration = UUID()
+    @State private var hasSynthetic = false
+    @State private var isFullscreen = false
+    @State private var isSearchVisible = false
+    @State private var isContentsPresented = false
+    @State private var isNoticesExpanded = false
     @State private var activeExternalUrl: URL?
-    @State private var mode: ViewMode = .reading
+    @State private var searchQuery = ""
+    @State private var onlyMatches = false
+    @State private var searchHits: [SearchHit] = []
+    @State private var currentHitIndex = 0
+    @State private var outline: [OutlineEntry] = []
+    @State private var bookmarks = BookmarksStore()
+    @State private var currentItemIndex = 0
+    @State private var scrollTarget: ScrollRequest?
+    @State private var loadTask: Task<Void, Never>?
+    @State private var searchTask: Task<Void, Never>?
+    @State private var outlineTask: Task<Void, Never>?
+    @State private var loadGeneration = UUID()
+    @State private var goingToPages = false
+    @State private var didRestoreState = false
+    private let docSearch = DocSearch()
+    private let docOutline = DocOutline()
+    private static let minZoom = 0.6, maxZoom = 3.0, zoomStep = 0.2
+    private static let batchSize: UInt32 = 64, maxAutoItemsPerSection: UInt64 = 10_000
+    private static let sideRailWidth: CGFloat = 220, maxTextWidth: CGFloat = 820
 
-    /// How the document is shown: as flowing text, as drawn pages, or as tables only.
-    enum ViewMode: String, CaseIterable, Identifiable {
-        case reading = "Чтение"
-        case pages = "Страницами"
-        case tables = "Таблицы"
-        var id: String { rawValue }
-    }
+    private struct ScrollRequest: Equatable { let token = UUID(); let section: Int; let itemIndex: Int }
 
     public init(report: Report, meta: PreviewMeta, diagnostics: RunDiagnostics) {
-        self.report = report
-        self.meta = meta
-        self.diagnostics = diagnostics
+        self.report = report; self.meta = meta; self.diagnostics = diagnostics
     }
 
     public var body: some View {
-        ZStack {
+        ZStack(alignment: .topTrailing) {
             state.theme.background.ignoresSafeArea()
-
             VStack(spacing: 0) {
-                // Top Navigation Bar
-                headerBar
-
-                modePicker
-
-                if mode == .pages {
-                    // Vector drawing of the pages from the sandboxed renderer.
-                    PageCanvasView()
-                } else {
-                    // Section / Tab Switcher (if multi-sheet / multi-slide)
-                    if meta.sections.count > 1 {
-                        sectionTabs
+                if !isFullscreen {
+                    headerBar
+                    hairline
+                    if isSearchVisible && !meta.sections.isEmpty {
+                        DocumentSearchBar(
+                            query: $searchQuery, hitCount: searchHits.count, currentHitIndex: currentHitIndex,
+                            onlyMatches: $onlyMatches, showOnlyMatches: hasActiveSearch,
+                            onSubmit: { runSearch(jumpToCurrent: true) },
+                            onStep: { stepSearchHit($0) }, onClose: { closeSearch() }
+                        )
                     }
-                    textContent
+                    if !meta.notices.isEmpty || meta.isTruncated { noticesBanner }
+                    if hasSynthetic { syntheticLegendBanner }
                 }
-
-                SandboxMetricsBar()
+                GeometryReader { geo in mainLayout(width: geo.size.width) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !isFullscreen && !meta.sections.isEmpty { bottomReadingBar }
             }
+            if isFullscreen { fullscreenExitButton }
         }
-        .onAppear {
-            loadInitialItems()
+        .onAppear { handleAppear() }
+        .onDisappear { handleDisappear() }
+        .onChange(of: meta) { _ in handleMetaChange() }
+        .sheet(isPresented: $isContentsPresented) {
+            DocumentContentsSheet(
+                meta: meta, zoom: $state.textScale, bookmarks: bookmarks, outline: outline,
+                currentSection: clampedSectionIndex, currentItemIndex: currentItemIndex,
+                onToggleBookmark: { toggleCurrentBookmark() }, onRemoveBookmark: { bookmarks.remove(id: $0) },
+                onJump: { jumpTo(section: $0, itemIndex: $1) }, onSelectSection: { selectSection($0) },
+                onClose: { isContentsPresented = false }
+            )
+            .preferredColorScheme(state.theme.colorScheme)
         }
-        // Every link of the document lands here instead of being opened by the system.
-        .environment(\.openURL, OpenURLAction { url in
-            activeExternalUrl = url
-            return .handled
-        })
-        .alert("Внешняя ссылка", isPresented: Binding(
-            get: { activeExternalUrl != nil },
-            set: { if !$0 { activeExternalUrl = nil } }
-        )) {
-            if let url = activeExternalUrl, ExternalLink.isOpenable(url) {
-                Button("Открыть в Safari", role: .none) {
-                    UIApplication.shared.open(url)
-                }
-            }
-            Button("Копировать адрес", role: .none) {
-                if let url = activeExternalUrl {
-                    UIPasteboard.general.string = url.absoluteString
-                }
-            }
-            Button("Отмена", role: .cancel) {}
-        } message: {
-            if let url = activeExternalUrl {
-                Text(ExternalLink.isOpenable(url)
-                    ? "Ссылка из документа ведёт на:\n\(url.absoluteString)\n\nОткрывайте, только если доверяете адресу."
-                    : "Ссылка из документа:\n\(url.absoluteString)\n\nТакие адреса Arca не открывает: можно только скопировать.")
-            }
-        }
+        .environment(\.openURL, OpenURLAction { url in activeExternalUrl = url; return .handled })
+        .alert(text("link.title"), isPresented: Binding(get: { activeExternalUrl != nil }, set: { if !$0 { activeExternalUrl = nil } })) {
+            if let url = activeExternalUrl, ExternalLink.isOpenable(url) { Button(isRussian ? "Открыть в браузере" : "Open in browser") { openExternalURL(url) } }
+            Button(text("link.copy")) { if let url = activeExternalUrl { SafeClipboard.copy(url.absoluteString) } }
+            Button(text("common.cancel"), role: .cancel) {}
+        } message: { if let url = activeExternalUrl { Text(linkAlertMessage(for: url)) } }
     }
 
-    // MARK: - Header Bar
+    // MARK: - Header & Banners
 
     private var headerBar: some View {
-        HStack {
-            Button {
-                state.currentScreen = .report(
-                    report: report,
-                    diagnostics: diagnostics
-                )
-                ArcaHaptics.selection()
-            } label: {
+        HStack(spacing: 4) {
+            Button { goingToPages = false; state.currentScreen = .report(report: report, diagnostics: diagnostics); ArcaHaptics.selection() } label: {
                 HStack(spacing: 6) {
-                    ArcaGlyph(.arrowLeft, size: 16, color: state.theme.accent)
-                    Text("Рентген")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(state.theme.accent)
+                    ArcaGlyph(.arrowLeft, size: 16, color: state.theme.accent).accessibilityHidden(true)
+                    Text(isRussian ? "Отчёт" : "Report").font(.body.weight(.medium)).foregroundColor(state.theme.accent)
+                }
+                .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(text("common.back"))
+            Text(documentTitle).font(.headline).foregroundColor(state.theme.textPrimary).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity)
+            if !meta.sections.isEmpty {
+                iconButton(.search, label: text("common.search"), active: isSearchVisible) { isSearchVisible.toggle(); if !isSearchVisible { clearSearch() }; ArcaHaptics.selection() }
+                iconButton(.list, label: text("preview.contents")) { refreshOutline(); isContentsPresented = true; ArcaHaptics.selection() }
+            }
+            iconButton(state.revealHidden ? .eyeOff : .eye, label: state.revealHidden ? (isRussian ? "Скрыть скрытое" : "Hide hidden content") : (isRussian ? "Показать скрытое" : "Show hidden content"), active: state.revealHidden) { toggleRevealHidden() }
+            if Capabilities.canSanitize(report.format) {
+                iconButton(.sanitize, label: text("verdict.sanitize"), disabled: state.isSanitizeInProgress) { state.sanitizeCurrentDocument(); ArcaHaptics.selection() }
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4).background(state.theme.surface)
+    }
+
+    private func iconButton(_ glyph: ArcaGlyphKind, label: String, active: Bool = false, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ArcaGlyph(glyph, size: 18, color: active ? state.theme.accent : state.theme.textPrimary)
+                .frame(width: 44, height: 44).background(active ? state.theme.surfaceSecondary : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(disabled).opacity(disabled ? 0.45 : 1).accessibilityLabel(label)
+    }
+
+    private var noticesBanner: some View {
+        let count = meta.notices.count + (meta.isTruncated ? 1 : 0), expanded = isNoticesExpanded || meta.sections.isEmpty
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { isNoticesExpanded.toggle(); ArcaHaptics.selection() } label: {
+                HStack(spacing: 8) {
+                    ArcaGlyph(.info, size: 15, color: state.theme.unknownColor).accessibilityHidden(true)
+                    Text(isRussian ? "Примечания (\(count))" : "Notes (\(count))").font(.footnote.weight(.medium)).foregroundColor(state.theme.textSecondary)
+                    Spacer()
+                    ArcaGlyph(expanded ? .chevronUp : .chevronDown, size: 14, color: state.theme.textSecondary).accessibilityHidden(true)
+                }.padding(.horizontal, 16).frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if expanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(meta.notices) { n in
+                        Text(n.count > 0 ? "\(n.detail.isEmpty ? n.kind : n.detail) (\(n.count))" : (n.detail.isEmpty ? n.kind : n.detail))
+                            .font(.caption).foregroundColor(state.theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if meta.isTruncated {
+                        Text(isRussian ? "Предпросмотр ограничен по размеру." : "Preview was truncated to stay responsive.")
+                            .font(.caption).foregroundColor(state.theme.textSecondary)
+                    }
+                }.padding(.horizontal, 16).padding(.bottom, 10)
+            }
+            hairline
+        }.background(state.theme.surfaceSecondary)
+    }
+
+    private var syntheticLegendBanner: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(text("preview.synthetic_legend")).font(.caption).foregroundColor(state.theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
+            hairline
+        }.background(state.theme.surface)
+    }
+
+    // MARK: - Main Layout & Section Navigation
+
+    @ViewBuilder
+    private func mainLayout(width: CGFloat) -> some View {
+        if meta.sections.isEmpty {
+            VStack(spacing: 12) {
+                ArcaGlyph(.document, size: 28, color: state.theme.textSecondary).accessibilityHidden(true)
+                Text(isRussian ? "Нет текста для показа." : "Nothing to display in this preview.").font(.subheadline).foregroundColor(state.theme.textSecondary)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !isFullscreen && meta.sections.count > 1 && usesSideRail(width: width) {
+            HStack(spacing: 0) {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 4) { ForEach(Array(meta.sections.enumerated()), id: \.offset) { sectionButton(index: $0, section: $1, fullWidth: true) } }.padding(10)
+                }.frame(width: Self.sideRailWidth).background(state.theme.surface)
+                state.theme.outline.frame(width: 1)
+                sectionContent
+            }
+        } else {
+            VStack(spacing: 0) {
+                if !isFullscreen && meta.sections.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) { ForEach(Array(meta.sections.enumerated()), id: \.offset) { sectionButton(index: $0, section: $1, fullWidth: false) } }.padding(.horizontal, 12).padding(.vertical, 6)
+                    }.background(state.theme.surface)
+                    hairline
+                }
+                sectionContent
+            }
+        }
+    }
+
+    private func usesSideRail(width: CGFloat) -> Bool {
+        #if os(iOS)
+        return horizontalSizeClass == .regular
+        #else
+        return width >= 760
+        #endif
+    }
+
+    private func sectionButton(index: Int, section: SectionInfo, fullWidth: Bool) -> some View {
+        let isSelected = index == clampedSectionIndex
+        let label = sectionLabel(section, at: index)
+        return Button { selectSection(index) } label: {
+            HStack(spacing: 6) {
+                Text(label).font(.footnote.weight(isSelected ? .semibold : .medium))
+                    .foregroundColor(isSelected ? state.theme.onAccent : state.theme.textPrimary).lineLimit(1)
+                if fullWidth { Spacer(minLength: 4) }
+                if section.isHidden {
+                    ArcaGlyph(.eyeOff, size: 12, color: isSelected ? state.theme.onAccent : state.theme.textSecondary).accessibilityHidden(true)
                 }
             }
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, minHeight: 44, alignment: fullWidth ? .leading : .center)
+            .frame(maxWidth: fullWidth ? .infinity : nil)
+            .background(isSelected ? state.theme.accent : state.theme.surfaceSecondary)
+            .clipShape(RoundedRectangle(cornerRadius: fullWidth ? 8 : 22))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(section.isHidden ? "\(label), \(isRussian ? "скрытый" : "hidden")" : label)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
 
-            Spacer()
+    // MARK: - Section Content
 
-            Button {
-                state.sanitizeCurrentDocument()
-            } label: {
-                ArcaGlyph(.sanitize, size: 18, color: state.theme.accent)
-                    .padding(8)
-                    .background(state.theme.surfaceSecondary)
-                    .clipShape(Circle())
+    @ViewBuilder
+    private var sectionContent: some View {
+        let sec = clampedSectionIndex, items = itemsBySection[sec] ?? [], trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines), activeHitIndex = currentHitItemIndex(in: sec)
+        if items.isEmpty && isLoadingItems {
+            ProgressView().tint(state.theme.accent).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if items.isEmpty {
+            Text(isRussian ? "Этот раздел пуст." : "This section is empty.").font(.subheadline).foregroundColor(state.theme.textSecondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if isGridSection(items) {
+            let header = firstGridHeader(in: items)
+            DocumentGridView(header: header, rows: filteredGridRows(items: items, section: sec, keepHeader: header != nil), columnNames: accessColumnNames(in: items), scale: CGFloat(state.textScale), searchQuery: trimmedQuery, currentHitItemIndex: activeHitIndex, onOpenLink: { activeExternalUrl = $0 }).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let filtered = filteredTextItems(items: items, section: sec)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    DocumentTextView(items: filtered.items, itemIndices: filtered.indices, scale: CGFloat(state.textScale), searchQuery: trimmedQuery, currentHitItemIndex: activeHitIndex, onOpenLink: { activeExternalUrl = $0 }, onHasSynthetic: { if !hasSynthetic { hasSynthetic = true } })
+                        .padding(.horizontal, 16).padding(.vertical, 12).frame(maxWidth: Self.maxTextWidth, alignment: .leading).frame(maxWidth: .infinity)
+                }
+                .onChange(of: scrollTarget) { target in
+                    guard let target, target.section == sec else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(target.itemIndex, anchor: .top) }
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    // MARK: - Bottom Reading Bar & Fullscreen Exit
+
+    private var bottomReadingBar: some View {
+        VStack(spacing: 0) {
+            hairline
+            VStack(spacing: 2) {
+                Text(readingInfoLine)
+                    .font(.caption.monospacedDigit()).foregroundColor(state.theme.textSecondary)
+                    .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.top, 6)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        zoomControls
+                        Spacer(minLength: 12)
+                        if Capabilities.canRender(report.format) {
+                            barButton(Capabilities.isPresentation(report.format) ? text("pages.slides_title") : (isRussian ? "Страницы" : "Pages"), glyph: .document, prominent: true) {
+                                goingToPages = true; saveNavState(); state.openPages(report: report, diagnostics: diagnostics)
+                            }
+                        }
+                        iconButton(isFullscreen ? .fullscreenExit : .fullscreen, label: text(isFullscreen ? "preview.fullscreen_exit" : "preview.fullscreen_enter")) {
+                            isFullscreen.toggle(); ArcaHaptics.selection()
+                        }
+                        barButton(text(state.autoImages ? "preview.pictures_hide" : "preview.pictures_show"), glyph: .image, prominent: false) {
+                            state.autoImages.toggle(); ArcaHaptics.selection()
+                        }
+                    }
+                    .padding(.horizontal, 8).padding(.bottom, 4).frame(minWidth: 320)
+                }
+            }
+            .background(state.theme.surface.ignoresSafeArea(edges: .bottom))
+        }
+    }
+
+    private var zoomControls: some View {
+        HStack(spacing: 0) {
+            iconButton(.minus, label: isRussian ? "Уменьшить масштаб" : "Zoom out", disabled: state.textScale <= Self.minZoom + 0.001) { adjustZoom(-Self.zoomStep) }
+            Button { state.textScale = 1.0; ArcaHaptics.scaleSnap() } label: {
+                Text("\(Int((state.textScale * 100).rounded()))%")
+                    .font(.caption.weight(.semibold).monospacedDigit()).foregroundColor(state.theme.textPrimary)
+                    .frame(minWidth: 48, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(text("pages.zoom_reset"))
+            iconButton(.plus, label: isRussian ? "Увеличить масштаб" : "Zoom in", disabled: state.textScale >= Self.maxZoom - 0.001) { adjustZoom(Self.zoomStep) }
+        }
+    }
+
+    private func barButton(_ title: String, glyph: ArcaGlyphKind, prominent: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                ArcaGlyph(glyph, size: 15, color: prominent ? state.theme.accent : state.theme.textPrimary).accessibilityHidden(true)
+                Text(title).font(.footnote.weight(prominent ? .semibold : .medium)).foregroundColor(prominent ? state.theme.accent : state.theme.textPrimary).lineLimit(1)
+            }.padding(.horizontal, 10).frame(minHeight: 44).background(prominent ? state.theme.surfaceSecondary : Color.clear).clipShape(RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private var fullscreenExitButton: some View {
+        Button { isFullscreen = false; ArcaHaptics.selection() } label: {
+            ArcaGlyph(.fullscreenExit, size: 18, color: state.theme.textPrimary).frame(width: 48, height: 48).background(state.theme.surface).clipShape(Circle())
+                .overlay(Circle().strokeBorder(state.theme.outline, lineWidth: 1)).contentShape(Circle())
+        }.buttonStyle(.plain).padding(14).accessibilityLabel(text("preview.fullscreen_exit"))
+    }
+
+    private var hairline: some View { state.theme.outline.frame(height: 1) }
+
+    // MARK: - Lifecycle, Loading & Actions
+
+    private func handleAppear() {
+        if !didRestoreState {
+            didRestoreState = true
+            if let saved = ViewerNavMemory.restore(for: navSessionKey) {
+                selectedSectionIndex = saved.section; currentItemIndex = saved.itemIndex; bookmarks = saved.bookmarks
+                if saved.itemIndex > 0 { scrollTarget = ScrollRequest(section: saved.section, itemIndex: saved.itemIndex) }
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background(state.theme.surface)
+        selectedSectionIndex = clampedSectionIndex; ensureSectionLoaded(clampedSectionIndex)
+    }
+    private func handleDisappear() { cancelTasks(); if goingToPages { saveNavState() } else { ViewerNavMemory.reset() } }
+    private func handleMetaChange() { resetLoadedData(resetBookmarks: false); selectedSectionIndex = clampedSectionIndex; ensureSectionLoaded(clampedSectionIndex) }
+    private func toggleRevealHidden() { resetLoadedData(resetBookmarks: true); ViewerNavMemory.reset(); state.revealHidden.toggle(); state.proceedToViewer(report: report, diagnostics: diagnostics); ArcaHaptics.selection() }
+    private func resetLoadedData(resetBookmarks: Bool) {
+        cancelTasks(); itemsBySection.removeAll(); loadedCounts.removeAll(); searchHits = []; currentHitIndex = 0; outline = []; hasSynthetic = false
+        if resetBookmarks { bookmarks.reset() }
     }
 
-    // MARK: - Mode Picker and Text Content
-
-    private var modePicker: some View {
-        Picker("Режим", selection: $mode) {
-            ForEach(ViewMode.allCases) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .background(state.theme.surface)
-        .onChange(of: mode) { _ in
-            ArcaHaptics.selection()
-            loadMoreTablesIfNeeded()
+    private func ensureSectionLoaded(_ section: Int) {
+        guard meta.sections.indices.contains(section) else { return }
+        let limit = min(UInt64(max(0, meta.sections[section].totalItems)), Self.maxAutoItemsPerSection)
+        let already = loadedCounts[section] ?? 0
+        guard already < limit else { refreshOutline(); if hasActiveSearch { runSearch(jumpToCurrent: false) }; return }
+        loadTask?.cancel()
+        let generation = UUID(); loadGeneration = generation; isLoadingItems = already == 0
+        loadTask = Task {
+            var offset = already
+            while offset < limit && !Task.isCancelled && loadGeneration == generation {
+                do {
+                    let batch = try await state.previewItems(section: UInt32(section), from: offset, count: Self.batchSize)
+                    guard !Task.isCancelled && loadGeneration == generation else { return }
+                    if batch.isEmpty { break }
+                    var list = itemsBySection[section] ?? []; list.append(contentsOf: batch)
+                    itemsBySection[section] = list; offset += UInt64(batch.count); loadedCounts[section] = offset
+                    isLoadingItems = false; await Task.yield()
+                } catch is CancellationError { return }
+                catch let err as ArcaError {
+                    guard loadGeneration == generation else { return }
+                    isLoadingItems = false; state.activeError = err; return
+                } catch {
+                    guard loadGeneration == generation else { return }
+                    isLoadingItems = false; state.activeError = .fault; return
+                }
+            }
+            guard !Task.isCancelled && loadGeneration == generation else { return }
+            isLoadingItems = false; refreshOutline()
+            if hasActiveSearch { runSearch(jumpToCurrent: false) }
         }
     }
 
-    /// "Tables" shows only the rows of tables: when the part loaded so far holds few of them,
-    /// more is loaded, so that a table further down the document is not reported as missing.
-    private func loadMoreTablesIfNeeded() {
-        if mode == .tables, visibleItems.count < 24 {
-            loadMoreItems()
-        }
-    }
-
-    /// The section is a sheet: rows of cells that keep their columns and scroll sideways.
-    private var sectionIsGrid: Bool {
-        items.contains {
-            switch $0 {
-            case .gridHeader, .gridRow: return true
-            default: return false
+    private func runSearch(jumpToCurrent: Bool) {
+        searchTask?.cancel()
+        guard hasActiveSearch else { searchHits = []; currentHitIndex = 0; onlyMatches = false; return }
+        let query = searchQuery, snapshot = itemsBySection
+        searchTask = Task {
+            let hits = await docSearch.search(query: query, itemsBySection: snapshot)
+            guard !Task.isCancelled else { return }
+            searchHits = hits
+            guard !hits.isEmpty else { currentHitIndex = 0; return }
+            currentHitIndex = min(currentHitIndex, hits.count - 1)
+            if jumpToCurrent {
+                let hit = hits[currentHitIndex]
+                selectedSectionIndex = min(max(0, hit.section), max(0, meta.sections.count - 1))
+                currentItemIndex = hit.itemIndex
+                scrollTarget = ScrollRequest(section: selectedSectionIndex, itemIndex: hit.itemIndex)
             }
         }
     }
 
-    /// The widths of the columns of the sheet (from its header), in points.
-    private var gridWidths: [CGFloat] {
+    private func stepSearchHit(_ delta: Int) {
+        guard !searchHits.isEmpty else { return }
+        let count = searchHits.count
+        currentHitIndex = (currentHitIndex + delta % count + count) % count
+        jumpTo(section: searchHits[currentHitIndex].section, itemIndex: searchHits[currentHitIndex].itemIndex)
+    }
+
+    private func closeSearch() { isSearchVisible = false; clearSearch() }
+    private func clearSearch() { searchTask?.cancel(); searchQuery = ""; onlyMatches = false; searchHits = []; currentHitIndex = 0 }
+
+    private func refreshOutline() {
+        outlineTask?.cancel(); let snapshot = itemsBySection
+        outlineTask = Task { let entries = await docOutline.extract(itemsBySection: snapshot); if !Task.isCancelled { outline = entries } }
+    }
+    private func toggleCurrentBookmark() {
+        let sec = clampedSectionIndex
+        let label = (itemsBySection[sec].flatMap { $0.indices.contains(currentItemIndex) ? DocSearch.itemText($0[currentItemIndex]) : nil }).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (meta.sections.indices.contains(sec) ? sectionLabel(meta.sections[sec], at: sec) : documentTitle)
+        bookmarks.toggle(section: sec, itemIndex: currentItemIndex, label: label); ArcaHaptics.selection()
+    }
+    private func selectSection(_ index: Int) { guard meta.sections.indices.contains(index) else { return }; selectedSectionIndex = index; currentItemIndex = 0; ensureSectionLoaded(index); ArcaHaptics.selection() }
+    private func jumpTo(section: Int, itemIndex: Int) { guard meta.sections.indices.contains(section) else { return }; selectedSectionIndex = section; currentItemIndex = max(0, itemIndex); isContentsPresented = false; ensureSectionLoaded(section); scrollTarget = ScrollRequest(section: section, itemIndex: currentItemIndex); ArcaHaptics.selection() }
+    private func adjustZoom(_ delta: Double) { state.textScale = min(max(((state.textScale + delta) * 10).rounded() / 10, Self.minZoom), Self.maxZoom); ArcaHaptics.selection() }
+    private func cancelTasks() { loadTask?.cancel(); loadTask = nil; searchTask?.cancel(); searchTask = nil; outlineTask?.cancel(); outlineTask = nil }
+    private func saveNavState() { ViewerNavMemory.save(key: navSessionKey, section: clampedSectionIndex, itemIndex: currentItemIndex, bookmarks: bookmarks) }
+
+    // MARK: - Helpers
+
+    private var clampedSectionIndex: Int { meta.sections.isEmpty ? 0 : min(max(0, selectedSectionIndex), meta.sections.count - 1) }
+    private var hasActiveSearch: Bool { !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var navSessionKey: String { "\(report.sha256)|\(meta.format)|\(meta.sections.count)|\(meta.totalItems)|\(state.revealHidden)" }
+    private func currentHitItemIndex(in section: Int) -> Int? {
+        guard searchHits.indices.contains(currentHitIndex), searchHits[currentHitIndex].section == section else { return nil }
+        return searchHits[currentHitIndex].itemIndex
+    }
+    private func isGridSection(_ items: [PreviewItem]) -> Bool {
+        items.contains { if case .gridHeader = $0 { return true }; if case .gridRow = $0 { return true }; return false }
+    }
+    private func firstGridHeader(in items: [PreviewItem]) -> GridHeader? {
+        for item in items { if case .gridHeader(let gh) = item { return gh } }; return nil
+    }
+    private func accessColumnNames(in items: [PreviewItem]) -> [String] {
+        guard meta.format.hasPrefix("Access"), let gh = firstGridHeader(in: items) else { return [] }
+        let cols = min(max(gh.cols, 0), 200)
         for item in items {
-            if case .gridHeader(let gh) = item {
-                let count = min(max(gh.cols, 0), 512)
-                return (0..<count).map { col in
-                    let chars = col < gh.widths.count ? gh.widths[col] : 8
-                    return min(320, max(56, CGFloat(chars) * 8))
-                }
+            if case .gridRow(let gr) = item {
+                var names = Array(repeating: "", count: cols)
+                for c in gr.cells where c.column >= 0 && c.column < cols { names[c.column] = c.text }
+                return names
             }
         }
         return []
     }
-
-    /// The letters of a column, as a spreadsheet names it: A, B, ..., Z, AA.
-    static func columnName(_ index: Int) -> String {
-        var n = max(0, index)
-        var name = ""
-        repeat {
-            name = String(UnicodeScalar(UInt8(65 + n % 26))) + name
-            n = n / 26 - 1
-        } while n >= 0
-        return name
-    }
-
-    /// The items to show: in "Tables" mode only the table and grid rows.
-    private var visibleItems: [PreviewItem] {
-        guard mode == .tables else { return items }
-        return items.filter {
-            switch $0 {
-            case .tableRow, .gridHeader, .gridRow: return true
-            default: return false
-            }
+    private func filteredGridRows(items: [PreviewItem], section: Int, keepHeader: Bool) -> [(itemIndex: Int, row: GridRow)] {
+        let allowed = (onlyMatches && hasActiveSearch) ? Set(DocSearch.matchedIndices(in: searchHits, section: section, keepHeader: keepHeader)) : nil
+        return items.enumerated().compactMap { idx, item in
+            guard case .gridRow(let row) = item, allowed?.contains(idx) ?? true else { return nil }; return (itemIndex: idx, row: row)
         }
     }
-
-    private var textContent: some View {
-        // A sheet scrolls both ways (its rows are not squeezed into the width of the screen);
-        // text wraps to the width and scrolls down only.
-        ScrollView(sectionIsGrid ? [.vertical, .horizontal] : [.vertical]) {
-            LazyVStack(alignment: .leading, spacing: sectionIsGrid ? 4 : 14) {
-                if mode == .tables, visibleItems.isEmpty, !isLoadingItems {
-                    Text("В этом разделе нет таблиц.")
-                        .font(.system(size: 13))
-                        .foregroundColor(state.theme.textSecondary)
-                        .padding(.vertical, 24)
-                }
-                ForEach(Array(visibleItems.enumerated()), id: \.offset) { index, item in
-                    renderItem(item)
-                        .onAppear {
-                            if index == max(0, visibleItems.count - 10) {
-                                loadMoreItems()
-                            }
-                        }
-                }
-
-                if isLoadingItems {
-                    HStack {
-                        Spacer()
-                        ProgressView()
-                            .padding(.vertical, 20)
-                        Spacer()
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 16)
+    private func filteredTextItems(items: [PreviewItem], section: Int) -> (items: [PreviewItem], indices: [Int]) {
+        guard onlyMatches && hasActiveSearch else { return (items, Array(items.indices)) }
+        let allowed = Set(DocSearch.matchedIndices(in: searchHits, section: section, keepHeader: false))
+        var outItems: [PreviewItem] = [], outIndices: [Int] = []
+        for (idx, item) in items.enumerated() where allowed.contains(idx) { outItems.append(item); outIndices.append(idx) }
+        return (outItems, outIndices)
+    }
+    private var readingInfoLine: String {
+        let sec = clampedSectionIndex, loaded = itemsBySection[sec]?.count ?? 0
+        let total = meta.sections.indices.contains(sec) ? max(0, Int(meta.sections[sec].totalItems)) : 0
+        var parts = [isRussian ? "Раздел \(sec + 1) / \(max(1, meta.sections.count))" : "Section \(sec + 1) / \(max(1, meta.sections.count))"]
+        if total > 0 { parts.append("\(min(loaded, total)) / \(total)") }
+        if meta.isTruncated { parts.append(isRussian ? "часть документа" : "truncated") }
+        return parts.joined(separator: " · ")
+    }
+    private var documentTitle: String {
+        report.meta.first {
+            let k = $0.key.lowercased(), n = $0.name.lowercased()
+            return (k == "title" || n == "title" || n == "название") && !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }?.value ?? text("preview.title")
+    }
+    private func sectionLabel(_ section: SectionInfo, at index: Int) -> String {
+        if !section.name.isEmpty { return section.name }
+        let map: [String: (String, String)] = ["Sheet": ("Лист", "Sheet"), "Slide": ("Слайд", "Slide"), "Page": ("Страница", "Page"), "Comments": ("Комментарии", "Comments"), "Notes": ("Заметки", "Notes"), "Headers": ("Колонтитулы", "Headers")]
+        let pair = map[section.kind] ?? ("Раздел", "Section"); return "\(isRussian ? pair.0 : pair.1) \(index + 1)"
+    }
+    private func linkAlertMessage(for url: URL) -> String {
+        let inspection = ExternalLink.inspect(url.absoluteString)
+        var lines = [url.absoluteString]
+        if inspection.isSuspicious { lines.append("\n\((isRussian ? "Предупреждение: " : "Warning: "))" + inspection.warnings.map(warningLabel).joined(separator: ", ")) }
+        lines.append("\n" + (ExternalLink.isOpenable(url)
+            ? (isRussian ? "Открывайте ссылку, только если доверяете этому адресу." : "Only open this link if you trust the address.")
+            : (isRussian ? "Такие адреса Arca не открывает — можно только скопировать." : "Arca does not open this address type. You can copy it instead.")))
+        return lines.joined(separator: "\n")
+    }
+    private func warningLabel(_ w: ExternalLink.HostWarning) -> String {
+        switch w {
+        case .punycodeIDN: return "Punycode / IDN"
+        case .nonASCIIHost: return isRussian ? "символы не ASCII" : "non-ASCII host"
+        case .mixedScripts: return isRussian ? "смешанные алфавиты" : "mixed scripts"
+        case .userinfoTrick: return isRussian ? "подмена через @" : "userinfo (@) trick"
+        case .backslashInAuthority: return isRussian ? "обратная косая черта" : "backslash in authority"
+        case .nonWebScheme: return isRussian ? "не веб-ссылка" : "non-web scheme"
+        case .emptyHost: return isRussian ? "пустой адрес" : "empty host"
         }
     }
-
-    // MARK: - Section Tabs
-
-    private var sectionTabs: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(Array(meta.sections.enumerated()), id: \.offset) { index, section in
-                    let isSelected = (selectedSectionIndex == UInt32(index))
-                    Button {
-                        selectedSectionIndex = UInt32(index)
-                        loadInitialItems()
-                        ArcaHaptics.selection()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text(section.name.isEmpty ? "\(section.kind) \(index + 1)" : section.name)
-                                .font(.system(size: 13, weight: isSelected ? .bold : .medium))
-                                .foregroundColor(isSelected ? state.theme.onAccent : state.theme.textPrimary)
-
-                            if section.isHidden {
-                                ArcaGlyph(
-                                    .lock, size: 10,
-                                    color: isSelected ? state.theme.onAccent : state.theme.textSecondary)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(isSelected ? state.theme.accent : state.theme.surfaceSecondary)
-                        .clipShape(Capsule())
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
-        }
-        .background(state.theme.surface)
+    private func openExternalURL(_ url: URL) {
+        #if canImport(UIKit)
+        UIApplication.shared.open(url)
+        #elseif canImport(AppKit)
+        NSWorkspace.shared.open(url)
+        #endif
     }
-
-    // MARK: - Item Rendering
-
-    @ViewBuilder
-    private func renderItem(_ item: PreviewItem) -> some View {
-        switch item {
-        case .paragraph(let para):
-            renderParagraph(para)
-
-        case .tableRow(let row):
-            renderTableRow(row)
-
-        case .gridHeader(let gh):
-            renderGridHeader(gh)
-
-        case .gridRow(let gr):
-            renderGridRow(gr)
-
-        case .image(let img):
-            renderImagePlaceholder(img)
-
-        case .horizontalRule:
-            Divider()
-                .background(state.theme.surfaceSecondary)
-                .padding(.vertical, 8)
-        }
-    }
-
-    // MARK: - Paragraphs
-
-    private func renderParagraph(_ para: Paragraph, textColor: Color? = nil) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            if !para.marker.isEmpty {
-                Text(para.marker)
-                    .font(fontForStyle(para.style))
-                    .foregroundColor(state.theme.accent)
-                    .frame(minWidth: 20, alignment: .trailing)
-            }
-
-            Text(buildAttributedString(para))
-                .font(fontForStyle(para.style))
-                .foregroundColor(textColor ?? state.theme.textPrimary)
-                .multilineTextAlignment(alignmentForAlign(para.align))
-                .lineSpacing(4)
-                // A one-line paragraph is aligned by its frame, not by the alignment of its lines.
-                .frame(maxWidth: .infinity, alignment: frameAlignment(para.align))
-        }
-        .padding(.leading, CGFloat(para.level * 16))
-    }
-
-    private func buildAttributedString(_ para: Paragraph) -> AttributedString {
-        var result = AttributedString()
-        for run in para.runs {
-            var str = AttributedString(run.text)
-            // The intent of a fresh string is nil: it is built and set, not inserted into.
-            var intent = InlinePresentationIntent()
-            if run.style.contains(.bold) { intent.insert(.stronglyEmphasized) }
-            if run.style.contains(.italic) { intent.insert(.emphasized) }
-            if run.style.contains(.mono) { intent.insert(.code) }
-            if !intent.isEmpty { str.inlinePresentationIntent = intent }
-            if run.style.contains(.underline) { str.underlineStyle = .single }
-            if run.style.contains(.strike) { str.strikethroughStyle = .single }
-            if run.style.contains(.super) { str.baselineOffset = 5 }
-            if run.style.contains(.sub) { str.baselineOffset = -3 }
-            if let foreground = run.foregroundColor {
-                str.foregroundColor = color(from: foreground)
-            }
-            if let background = run.backgroundColor {
-                str.backgroundColor = color(from: background)
-            }
-            if let scale = run.fontScale {
-                let clamped = min(max(Double(scale), 50), 400) / 100.0
-                str.font = .system(size: 15 * clamped)
-            }
-            if run.href != nil {
-                str.foregroundColor = state.theme.accent
-                str.underlineStyle = .single
-                // A tap goes to the confirmation (see `openURL` below), never straight to the system.
-                if let url = ExternalLink.url(from: run.href) {
-                    str.link = url
-                }
-            }
-            result.append(str)
-        }
-        return result
-    }
-
-    private func color(from packedRGB: UInt32) -> Color {
-        Color(
-            red: Double((packedRGB >> 16) & 0xff) / 255,
-            green: Double((packedRGB >> 8) & 0xff) / 255,
-            blue: Double(packedRGB & 0xff) / 255
-        )
-    }
-
-    // MARK: - Tables & Grids
-
-    private func renderTableRow(_ row: TableRow) -> some View {
-        HStack(spacing: 8) {
-            ForEach(Array(row.cells.enumerated()), id: \.offset) { _, cell in
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(cell.paragraphs.enumerated()), id: \.offset) { _, p in
-                        renderParagraph(p, textColor: contrastText(on: cell))
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(cellBackground(cell))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-            }
-        }
-    }
-
-    /// Text colour that stays readable on a cell fill the document chose (nil: the theme's own).
-    private func contrastText(on cell: TableCell) -> Color? {
-        guard (cell.fill >> 24) != 0 else { return nil }
-        let r = Double((cell.fill >> 16) & 0xff)
-        let g = Double((cell.fill >> 8) & 0xff)
-        let b = Double(cell.fill & 0xff)
-        return (0.299 * r + 0.587 * g + 0.114 * b) > 140 ? Color(white: 0.11) : Color(white: 0.95)
-    }
-
-    /// The fill the document gave the cell, else the theme's header or body surface.
-    private func cellBackground(_ cell: TableCell) -> Color {
-        guard (cell.fill >> 24) != 0 else {
-            return cell.isHeader ? state.theme.surfaceSecondary : state.theme.surface
-        }
-        return Color(
-            .sRGB,
-            red: Double((cell.fill >> 16) & 0xff) / 255,
-            green: Double((cell.fill >> 8) & 0xff) / 255,
-            blue: Double(cell.fill & 0xff) / 255)
-    }
-
-    /// Width of the column that holds the numbers of the rows.
-    private static let rowNumberWidth: CGFloat = 44
-
-    private func renderGridHeader(_ gh: GridHeader) -> some View {
-        let widths = gridWidths
-        return HStack(spacing: 4) {
-            Text("")
-                .frame(width: Self.rowNumberWidth)
-            ForEach(Array(widths.enumerated()), id: \.offset) { colIndex, width in
-                Text(Self.columnName(colIndex))
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundColor(state.theme.textSecondary)
-                    .frame(width: width + 12, alignment: .center)
-                    .padding(.vertical, 6)
-            }
-        }
-        .background(state.theme.surfaceSecondary)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-    }
-
-    /// A row of a sheet. Only the cells that hold something are sent, each with its column, so
-    /// every column of the sheet gets its place and an empty one stays empty (cells are never
-    /// shifted to the left).
-    private func renderGridRow(_ gr: GridRow) -> some View {
-        let widths = gridWidths
-        var found: [Int: GridCell] = [:]
-        for cell in gr.cells where found[cell.column] == nil {
-            found[cell.column] = cell
-        }
-        let byColumn = found
-        let columns: [Int] = widths.isEmpty ? gr.cells.map(\.column) : Array(0..<widths.count)
-        return HStack(alignment: .top, spacing: 4) {
-            Text("\(gr.index + 1)")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundColor(state.theme.textSecondary)
-                .frame(width: Self.rowNumberWidth, alignment: .trailing)
-                .padding(.vertical, 6)
-            ForEach(columns, id: \.self) { column in
-                let cell = byColumn[column]
-                let numeric = cell?.kind == 1
-                let width: CGFloat = column < widths.count ? widths[column] : 96
-                Text(cell?.text ?? "")
-                    .font(.system(size: 12, weight: .regular, design: numeric ? .monospaced : .default))
-                    .foregroundColor(state.theme.textPrimary)
-                    .lineLimit(4)
-                    .frame(width: width, alignment: numeric ? .trailing : .leading)
-                    .padding(6)
-                    .background(state.theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-            }
-        }
-        .opacity(gr.isHidden ? 0.55 : 1)
-    }
-
-    // MARK: - Images
-
-    private func renderImagePlaceholder(_ img: ImagePlaceholder) -> some View {
-        Button {
-            if img.imageId >= 0 {
-                state.inspectImage(imageId: img.imageId)
-            }
-        } label: {
-            HStack(spacing: 12) {
-                ArcaGlyph(.image, size: 24, color: state.theme.accent)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(img.alt.isEmpty ? "Встроенное изображение" : img.alt)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(state.theme.textPrimary)
-
-                    Text("\(img.media.uppercased()) • \(img.byteSize >> 10) КБ • Нажмите для безопасного просмотра")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(state.theme.accent)
-                }
-
-                Spacer()
-                ArcaGlyph(.chevronRight, size: 14, color: state.theme.textSecondary)
-            }
-            .padding(14)
-            .background(state.theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-        }
-    }
-
-    // MARK: - Pagination
-
-    private func loadInitialItems() {
-        loadGeneration = UUID()
-        isLoadingItems = false
-        items = []
-        loadedCount = 0
-        loadMoreItems()
-    }
-
-    private func loadMoreItems() {
-        guard !isLoadingItems else { return }
-        let currentSection = selectedSectionIndex
-        guard currentSection < meta.sections.count else { return }
-        let total = meta.sections[Int(currentSection)].totalItems
-        guard loadedCount < total else { return }
-
-        isLoadingItems = true
-        let from = loadedCount
-        let count: UInt32 = 64
-        let generation = loadGeneration
-
-        Task {
-            do {
-                let batch = try await state.previewItems(section: currentSection, from: from, count: count)
-                guard generation == loadGeneration else { return }
-                isLoadingItems = false
-                items.append(contentsOf: batch)
-                loadedCount += UInt64(batch.count)
-                if !batch.isEmpty {
-                    loadMoreTablesIfNeeded()
-                }
-            } catch let error as ArcaError {
-                guard generation == loadGeneration else { return }
-                isLoadingItems = false
-                state.activeError = error
-            } catch {
-                guard generation == loadGeneration else { return }
-                isLoadingItems = false
-                state.activeError = .fault
-            }
-        }
-    }
-
-    // MARK: - Helpers
-
-    private func fontForStyle(_ style: String) -> Font {
-        switch style {
-        case "Title": return ArcaTheme.display(24)
-        case "Heading1": return .system(size: 20, weight: .bold)
-        case "Heading2": return .system(size: 17, weight: .semibold)
-        case "Heading3": return .system(size: 15, weight: .semibold)
-        default: return .system(size: 15, weight: .regular)
-        }
-    }
-
-    private func frameAlignment(_ align: Int) -> Alignment {
-        switch align {
-        case 1: return .center
-        case 2: return .trailing
-        default: return .leading
-        }
-    }
-
-    private func alignmentForAlign(_ align: Int) -> TextAlignment {
-        switch align {
-        case 1: return .center
-        case 2: return .trailing
-        default: return .leading
-        }
-    }
+    private func text(_ key: String) -> String { ArcaStrings.text(key, language: state.appLanguage) }
+    private var isRussian: Bool { state.appLanguage == .russian || (state.appLanguage == .system && (Locale.preferredLanguages.first?.hasPrefix("ru") ?? false)) }
 }
 
-/// The bar at the bottom of the viewer: what the sandbox spent on the latest run (scan, preview
-/// or page render). The figures come from the engine's own diagnostics, never from a placeholder.
-struct SandboxMetricsBar: View {
-    @EnvironmentObject private var state: AppState
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ArcaGlyph(.lock, size: 11, color: state.theme.accent)
-            Text(summary)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundColor(state.theme.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 8)
-        .background(state.theme.surface)
-    }
-
-    private var summary: String {
-        guard let run = state.lastRun else { return "Песочница: ожидание" }
-        let d = run.diagnostics
-        let what: String
-        switch run.kind {
-        case .scan: what = "рентген"
-        case .preview: what = "просмотр"
-        case .render: what = "страница"
-        }
-        return "Песочница · \(what): \(d.wallMs) мс • топливо \(d.fuel)/\(d.fuelLimit) • память \(Self.memory(d.peakMemory))"
-    }
-
-    private static func memory(_ bytes: Int64) -> String {
-        bytes >= 1 << 20 ? "\(bytes >> 20) МиБ" : "\(bytes >> 10) КиБ"
-    }
+/// In-memory navigation state surviving `Text <-> Pages` round trips (never persisted to disk).
+@MainActor private enum ViewerNavMemory {
+    struct Snapshot { let key: String; let section: Int; let itemIndex: Int; let bookmarks: BookmarksStore }
+    private static var current: Snapshot?
+    static func save(key: String, section: Int, itemIndex: Int, bookmarks: BookmarksStore) { current = Snapshot(key: key, section: section, itemIndex: itemIndex, bookmarks: bookmarks) }
+    static func restore(for key: String) -> Snapshot? { current?.key == key ? current : nil }
+    static func reset() { current = nil }
 }
