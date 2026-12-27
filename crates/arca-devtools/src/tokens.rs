@@ -444,7 +444,7 @@ fn contains_word(line: &str, word: &str) -> bool {
 }
 
 fn check_forbidden_symbols(root: &Path, errs: &mut Vec<String>) -> Result<(), String> {
-    for rel in ["android/app/src/main/java", "ios"] {
+    for rel in ["android/app/src/main/java", "app"] {
         let dir = root.join(rel);
         if !dir.is_dir() {
             continue;
@@ -589,6 +589,17 @@ mod tests {
         assert!(check_repo(&d.0, false).is_ok());
         let res = check_repo(&d.0, true);
         assert!(matches!(res, Err(ref e) if e.iter().any(|m| m.contains("GlassBackdrop"))));
+    }
+
+    #[test]
+    fn strict_detects_glass_panel_in_app_swift() {
+        let d = TempDir::new("tokens-glass-swift");
+        d.write(ANDROID_THEME, JAVA_OK);
+        d.write("app/Sources/ArcaKit/UI/DesignSystem/Theme.swift", SWIFT_OK);
+        d.write("app/Sources/ArcaKit/UI/LegacyPanel.swift", "struct GlassPanel {}\n");
+        assert!(check_repo(&d.0, false).is_ok());
+        let res = check_repo(&d.0, true);
+        assert!(matches!(res, Err(ref e) if e.iter().any(|m| m.contains("GlassPanel"))));
     }
 
     #[test]

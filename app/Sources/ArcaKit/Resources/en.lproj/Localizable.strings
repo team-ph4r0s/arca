@@ -74,6 +74,11 @@
 /* Settings */
 "settings.title" = "Settings";
 "settings.appearance" = "Appearance";
+"settings.theme_mode" = "Mode";
+"settings.theme_mode.system" = "System";
+"settings.theme_mode.light" = "Light";
+"settings.theme_mode.dark" = "Dark";
+"settings.theme_mode.system_note" = "Follows your device appearance automatically.";
 "settings.text_size" = "Text size in the preview";
 "settings.language" = "Language";
 "settings.privacy" = "Privacy";
@@ -84,7 +89,7 @@
 "settings.reveal_hidden" = "Show hidden content by default";
 "settings.reveal_hidden_desc" = "Hidden text, sheets and slides appear in the preview marked as hidden. They can always be toggled there.";
 "settings.stats" = "Local Passport counter";
-"settings.stats_desc" = "Off by default, so Arca leaves no trace of what you open. When you turn it on, Arca keeps a few flat all-time totals on this device: documents opened, dangerous software and trackers neutralised, files rejected, sterile copies. No dates, no times, no history by day. Turning it off deletes the totals at once.";
+"settings.stats_desc" = "On by default. Keeps flat all-time totals locally on this device with no dates, times, or file names. Turning it off deletes the totals at once.";
 "settings.stats_reset" = "Zero the counter now";
 "settings.diagnostics" = "Diagnostics";
 "settings.about" = "About and support";
@@ -138,6 +143,21 @@
 "diagnostics.self_test_ok" = "All checks passed";
 "diagnostics.self_test_failed" = "Some checks failed";
 "diagnostics.copy_report" = "Copy the diagnostic report";
+"diagnostics.app_version" = "App version";
+"diagnostics.sandbox_version" = "Sandbox version";
+"diagnostics.isolation" = "Isolation";
+"diagnostics.isolation_value" = "In-process sandbox";
+"diagnostics.permissions" = "Permissions";
+"diagnostics.permissions_value" = "0 — no network access";
+"diagnostics.selftest_summary" = "%1$d / %2$d passed · %3$d ms";
+"diagnostics.step.guest_integrity" = "Sandbox module integrity";
+"diagnostics.step.ooxml_tracker_scan" = "Hidden tracker detection (OOXML)";
+"diagnostics.step.pdf_active_neutralize" = "Active content blocking (PDF)";
+"diagnostics.step.disguised_exec_reject" = "Disguised executable rejection";
+"diagnostics.step.mms_media_inspect" = "MMS and media metadata inspection";
+"diagnostics.step.preview_extract" = "Safe text extraction";
+"diagnostics.step.sanitize_verify" = "Sterile copy rebuild and re-check";
+"diagnostics.step.isolation_cleanup" = "Sandbox isolation and cleanup";
 
 /* Licences */
 "licenses.title" = "Licences";
@@ -153,9 +173,34 @@
 "image.failed" = "The picture could not be shown.";
 "image.unsupported" = "This kind of picture is not shown.";
 "image.zoom_reset" = "Reset zoom";
+"image.zoom_hint" = "Pinch to zoom, double-tap to fit";
 "image.hidden_parts" = "Found in the file, not shown and not kept";
+"image.info.original" = "Original";
+"image.info.reduced" = "Shown reduced to";
+"image.info.upright" = "Turned upright by the orientation in the file";
+"image.info.frames" = "Animation frames (first shown)";
+"image.info.cmyk" = "CMYK colours are converted approximately";
+"image.info.damaged" = "The picture is damaged: what could be read is shown";
+"image.info.gps" = "Location";
+"image.info.camera" = "Camera or owner";
+"image.info.software" = "Software";
+"image.info.datetime" = "Date";
+"image.info.copyright" = "Copyright";
+"image.info.serial" = "A serial number is recorded";
+"image.info.thumbnail" = "An embedded small copy of the picture";
+"image.info.maker_note" = "Camera maker notes are recorded";
+"image.info.free_text" = "Free text (description, comment, title or keywords) is recorded";
+"image.info.metadata" = "Metadata (comments, XMP, profiles)";
+"image.info.trailing" = "Data after the end of the picture";
+"image.info.unaccounted" = "Unaccounted data (private blocks, gaps or padding)";
 
 /* Links */
 "link.title" = "Address in the document";
 "link.warning_suspicious" = "This address contains non-ASCII characters and may imitate another site. Check it carefully before opening it elsewhere.";
 "link.copy" = "Copy address";
+
+/* Formats */
+"format.smil" = "SMIL presentation";
+"format.vcard" = "Contact card (vCard)";
+"format.icalendar" = "Calendar event (iCalendar)";
+"format.media_container" = "Media container";

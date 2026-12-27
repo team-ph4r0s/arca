@@ -100,6 +100,7 @@ public struct SelfTestReport: Codable, Sendable, Equatable {
 /// Static facts about the engine build and host platform.
 public struct EngineFacts: Codable, Sendable, Equatable {
     public let engine: String
+    public let sandboxVersion: String
     public let abi: Int
     public let guestSha256: String
     public let arch: String
@@ -107,6 +108,45 @@ public struct EngineFacts: Codable, Sendable, Equatable {
     public let appName: String
     public let maxInputBytes: Int64
     public let maxMemoryBytes: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case engine, sandboxVersion, abi, guestSha256, arch, os, appName, maxInputBytes, maxMemoryBytes
+    }
+
+    public init(
+        engine: String,
+        sandboxVersion: String = "",
+        abi: Int,
+        guestSha256: String,
+        arch: String,
+        os: String,
+        appName: String,
+        maxInputBytes: Int64,
+        maxMemoryBytes: Int64
+    ) {
+        self.engine = engine
+        self.sandboxVersion = sandboxVersion
+        self.abi = abi
+        self.guestSha256 = guestSha256
+        self.arch = arch
+        self.os = os
+        self.appName = appName
+        self.maxInputBytes = maxInputBytes
+        self.maxMemoryBytes = maxMemoryBytes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        engine = try c.decodeIfPresent(String.self, forKey: .engine) ?? ""
+        sandboxVersion = try c.decodeIfPresent(String.self, forKey: .sandboxVersion) ?? ""
+        abi = try c.decodeIfPresent(Int.self, forKey: .abi) ?? 0
+        guestSha256 = try c.decodeIfPresent(String.self, forKey: .guestSha256) ?? ""
+        arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+        os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
+        appName = try c.decodeIfPresent(String.self, forKey: .appName) ?? ""
+        maxInputBytes = try c.decodeIfPresent(Int64.self, forKey: .maxInputBytes) ?? 0
+        maxMemoryBytes = try c.decodeIfPresent(Int64.self, forKey: .maxMemoryBytes) ?? 0
+    }
 }
 
 /// Camera EXIF metadata extracted safely by the parser (never passed to iOS CoreImage).

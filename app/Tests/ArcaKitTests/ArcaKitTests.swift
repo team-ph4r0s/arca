@@ -426,7 +426,7 @@ final class ArcaKitTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(Int(roundTrip & 0xFF) - 0xAA), 2)
     }
 
-    func testArcaStatsOptInDefaultsOffAndTurningOffWipesCounters() {
+    func testArcaStatsDefaultsOnAndTurningOffWipesCounters() {
         let suiteName = "org.arca.tests.stats.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             return XCTFail("Failed to create isolated UserDefaults suite")
@@ -436,6 +436,10 @@ final class ArcaKitTests: XCTestCase {
             defaults.removePersistentDomain(forName: suiteName)
         }
 
+        XCTAssertTrue(ArcaStats.isEnabled(defaults))
+        XCTAssertEqual(ArcaStats.summary(defaults: defaults)?.empty, true)
+
+        ArcaStats.setEnabled(false, defaults)
         XCTAssertFalse(ArcaStats.isEnabled(defaults))
         ArcaStats.recordScan(verdict: .hiddenTrackers, trackers: 2, active: 0, defaults: defaults)
         XCTAssertNil(ArcaStats.summary(defaults: defaults))
@@ -468,20 +472,128 @@ final class ArcaKitTests: XCTestCase {
         XCTAssertEqual(fresh?.all.sterile, 0)
     }
 
-    func testPatronStoreOptInDefaultsOffAndTurningOffWipesCounters() async {
+    func testCapabilitiesMessagingFormatsAndMediaContainer() {
+        for fmt in ["Smil", "Vcard", "Icalendar"] {
+            XCTAssertTrue(Capabilities.canPreview(fmt), fmt)
+            XCTAssertFalse(Capabilities.canRender(fmt), fmt)
+            XCTAssertFalse(Capabilities.canSanitize(fmt), fmt)
+            XCTAssertFalse(Capabilities.preferPages(fmt), fmt)
+            XCTAssertFalse(Capabilities.isPictureFormat(fmt), fmt)
+        }
+
+        XCTAssertFalse(Capabilities.canPreview("MediaContainer"))
+        XCTAssertFalse(Capabilities.canRender("MediaContainer"))
+        XCTAssertFalse(Capabilities.canSanitize("MediaContainer"))
+        XCTAssertFalse(Capabilities.preferPages("MediaContainer"))
+        XCTAssertFalse(Capabilities.isPictureFormat("MediaContainer"))
+    }
+
+    func testEngineFactsDecodesSandboxVersionAndDefaultsWhenOmitted() throws {
+        let withSandbox = """
+        {
+            "engine": "1.0.0",
+            "sandboxVersion": "arca-sandbox/1.0",
+            "abi": 10,
+            "guestSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "arch": "arm64",
+            "os": "ios",
+            "appName": "Arca",
+            "maxInputBytes": 67108864,
+            "maxMemoryBytes": 268435456
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(EngineFacts.self, from: withSandbox)
+        XCTAssertEqual(decoded.engine, "1.0.0")
+        XCTAssertEqual(decoded.sandboxVersion, "arca-sandbox/1.0")
+        XCTAssertEqual(decoded.abi, 10)
+        XCTAssertEqual(decoded.os, "ios")
+
+        let legacy = """
+        {
+            "engine": "0.8.1",
+            "abi": 9,
+            "guestSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "arch": "arm64",
+            "os": "ios",
+            "appName": "Arca",
+            "maxInputBytes": 67108864,
+            "maxMemoryBytes": 268435456
+        }
+        """.data(using: .utf8)!
+
+        let legacyDecoded = try JSONDecoder().decode(EngineFacts.self, from: legacy)
+        XCTAssertEqual(legacyDecoded.sandboxVersion, "")
+        XCTAssertEqual(legacyDecoded.abi, 9)
+    }
+
+    @MainActor
+    func testThemeModeResolutionAgainstSystemColorScheme() {
+        let keys = ["arca.theme", "arca.themeMode", "arca.lightPalette", "arca.darkPalette"]
+        let defaults = UserDefaults.standard
+        let saved = Dictionary(uniqueKeysWithValues: keys.map { ($0, defaults.object(forKey: $0)) })
+        defer {
+            for key in keys {
+                if let value = saved[key] ?? nil {
+                    defaults.set(value, forKey: key)
+                } else {
+                    defaults.removeObject(forKey: key)
+                }
+            }
+        }
+
+        let suiteName = "org.arca.tests.theme.\(UUID().uuidString)"
+        let isolatedDefaults = UserDefaults(suiteName: suiteName) ?? defaults
+        defer {
+            if isolatedDefaults !== defaults {
+                isolatedDefaults.removePersistentDomain(forName: suiteName)
+            }
+        }
+
+        XCTAssertEqual(ThemeMode.allCases, [.system, .light, .dark])
+
+        let state = AppState(patronStore: PatronStore(userDefaults: isolatedDefaults))
+        state.lightPalette = .paper
+        state.darkPalette = .oled
+
+        state.themeMode = .system
+        state.updateSystemColorScheme(.light)
+        XCTAssertNil(state.preferredColorScheme)
+        XCTAssertEqual(state.theme, .paper)
+
+        state.updateSystemColorScheme(.dark)
+        XCTAssertNil(state.preferredColorScheme)
+        XCTAssertEqual(state.theme, .oled)
+
+        state.themeMode = .light
+        state.updateSystemColorScheme(.dark)
+        XCTAssertEqual(state.preferredColorScheme, .light)
+        XCTAssertEqual(state.theme, .paper)
+
+        state.themeMode = .dark
+        state.updateSystemColorScheme(.light)
+        XCTAssertEqual(state.preferredColorScheme, .dark)
+        XCTAssertEqual(state.theme, .oled)
+
+        state.lightPalette = .oled
+        XCTAssertEqual(state.lightPalette, .light)
+        state.darkPalette = .paper
+        XCTAssertEqual(state.darkPalette, .dark)
+    }
+
+    func testPatronStoreDefaultsOnAndTurningOffWipesCounters() async {
         let suiteName = "org.arca.tests.patron.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
             return XCTFail("Failed to create isolated UserDefaults suite")
         }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
         let store = PatronStore(userDefaults: defaults)
 
+        XCTAssertNil(defaults.object(forKey: PatronStore.enabledKey))
         let initiallyEnabled = await store.isEnabled
-        XCTAssertFalse(initiallyEnabled)
-        await store.recordDocumentOpened(trackers: 3, active: 1)
-        let whileOff = await store.loadRecord()
-        XCTAssertTrue(whileOff.isEmpty)
+        XCTAssertTrue(initiallyEnabled)
 
-        await store.setEnabled(true)
         await store.recordDocumentOpened(trackers: 3, active: 1)
         let whileOn = await store.loadRecord()
         XCTAssertEqual(whileOn.count, 36)
@@ -492,11 +604,20 @@ final class ArcaKitTests: XCTestCase {
         let wipedWhileOff = await store.loadRecord()
         XCTAssertTrue(wipedWhileOff.isEmpty)
 
+        await store.recordDocumentOpened(trackers: 1, active: 0)
+        let stillOff = await store.loadRecord()
+        XCTAssertTrue(stillOff.isEmpty)
+
+        let reloaded = PatronStore(userDefaults: defaults)
+        let reloadedEnabled = await reloaded.isEnabled
+        XCTAssertFalse(reloadedEnabled)
+        let reloadedRecord = await reloaded.loadRecord()
+        XCTAssertTrue(reloadedRecord.isEmpty)
+
         await store.setEnabled(true)
         let afterReenable = await store.loadRecord()
         XCTAssertTrue(afterReenable.isEmpty)
 
         await store.reset()
-        defaults.removePersistentDomain(forName: suiteName)
     }
 }

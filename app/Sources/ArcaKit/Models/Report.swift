@@ -523,4 +523,24 @@ public struct Report: Decodable, Sendable, Equatable {
     public var topSeverityRank: Int {
         findings.reduce(0) { max($0, $1.severityRank) }
     }
+
+    /// Human-readable display label for a wire format name.
+    public static func formatDisplayName(_ format: String, isRussian: Bool) -> String {
+        switch format {
+        case "Pdf": return "PDF"
+        case "Svg": return "SVG"
+        case "EncryptedOoxml": return isRussian ? "Зашифрованный Office" : "Encrypted Office"
+        case "PlainText": return isRussian ? "Текст" : "Plain text"
+        case "Smil": return isRussian ? "Сценарий MMS (SMIL)" : "MMS presentation (SMIL)"
+        case "Vcard": return isRussian ? "Контакт (vCard)" : "Contact (vCard)"
+        case "Icalendar": return isRussian ? "Событие календаря (iCalendar)" : "Calendar event (iCalendar)"
+        case "MediaContainer": return isRussian ? "Медиаконтейнер" : "Media container"
+        default: return format
+        }
+    }
+
+    /// Human-readable display label for this report's detected format.
+    public func formatDisplayName(isRussian: Bool) -> String {
+        Self.formatDisplayName(format, isRussian: isRussian)
+    }
 }

@@ -100,11 +100,11 @@ public struct SettingsView: View {
             sectionHeading(text("settings.appearance"))
 
             VStack(alignment: .leading, spacing: 8) {
-                fieldLabel(text("theme.title"))
-                LazyVGrid(columns: swatchColumns, spacing: 8) {
-                    ForEach(ArcaTheme.allCases) { themeSwatch($0) }
-                }
+                fieldLabel(text("settings.theme_mode", fallback: isRussian ? "Режим темы" : "Theme mode"))
+                themeModePicker
             }
+
+            paletteSection
 
             VStack(alignment: .leading, spacing: 8) {
                 fieldLabel(text("settings.text_size"))
@@ -119,16 +119,81 @@ public struct SettingsView: View {
         }
     }
 
-    private var swatchColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 2 : 4)
+    private var themeModePicker: some View {
+        segmentedContainer(isVertical: dynamicTypeSize.isAccessibilitySize) {
+            ForEach(ThemeMode.allCases) { mode in
+                let title = themeModeLabel(mode)
+                let selected = state.themeMode == mode
+                segmentButton(title: title, selected: selected, accessibilityLabel: title) {
+                    guard !selected else { return }
+                    state.themeMode = mode
+                    ArcaHaptics.selection()
+                }
+            }
+        }
     }
 
-    private func themeSwatch(_ palette: ArcaTheme) -> some View {
-        let selected = state.theme == palette
+    private func themeModeLabel(_ mode: ThemeMode) -> String {
+        switch mode {
+        case .system:
+            return text("settings.theme_mode.system", fallback: isRussian ? "Системная" : "System")
+        case .light:
+            return text("settings.theme_mode.light", fallback: isRussian ? "Светлая" : "Light")
+        case .dark:
+            return text("settings.theme_mode.dark", fallback: isRussian ? "Тёмная" : "Dark")
+        }
+    }
+
+    @ViewBuilder
+    private var paletteSection: some View {
+        switch state.themeMode {
+        case .system:
+            Text(text(
+                "settings.theme_mode.system_note",
+                fallback: isRussian
+                    ? "Выбор палитры доступен при явном выборе светлого или тёмного режима."
+                    : "Palette selection is available when Light or Dark mode is chosen."
+            ))
+            .font(.footnote)
+            .foregroundColor(state.theme.textSecondary)
+            .lineSpacing(3)
+            .fixedSize(horizontal: false, vertical: true)
+        case .light:
+            VStack(alignment: .leading, spacing: 8) {
+                fieldLabel(text("theme.title"))
+                LazyVGrid(columns: swatchColumns, spacing: 8) {
+                    themeSwatch(.light, selected: state.lightPalette == .light) {
+                        state.lightPalette = .light
+                    }
+                    themeSwatch(.paper, selected: state.lightPalette == .paper) {
+                        state.lightPalette = .paper
+                    }
+                }
+            }
+        case .dark:
+            VStack(alignment: .leading, spacing: 8) {
+                fieldLabel(text("theme.title"))
+                LazyVGrid(columns: swatchColumns, spacing: 8) {
+                    themeSwatch(.dark, selected: state.darkPalette == .dark) {
+                        state.darkPalette = .dark
+                    }
+                    themeSwatch(.oled, selected: state.darkPalette == .oled) {
+                        state.darkPalette = .oled
+                    }
+                }
+            }
+        }
+    }
+
+    private var swatchColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 8), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
+    }
+
+    private func themeSwatch(_ palette: ArcaTheme, selected: Bool, onSelect: @escaping () -> Void) -> some View {
         let name = palette.displayName(language: state.appLanguage)
         return Button {
-            guard state.theme != palette else { return }
-            state.theme = palette
+            guard !selected else { return }
+            onSelect()
             ArcaHaptics.selection()
         } label: {
             VStack(spacing: 6) {
@@ -374,6 +439,11 @@ public struct SettingsView: View {
 
     private func text(_ key: String) -> String {
         ArcaStrings.text(key, language: state.appLanguage)
+    }
+
+    private func text(_ key: String, fallback: String) -> String {
+        let resolved = ArcaStrings.text(key, language: state.appLanguage)
+        return resolved == key ? fallback : resolved
     }
 
     private var isRussian: Bool {

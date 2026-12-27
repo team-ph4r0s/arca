@@ -44,6 +44,8 @@ public enum Capabilities: Sendable {
         "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff",
         // Vector graphics and raw RFC 5322 / MIME email messages
         "Svg", "Eml",
+        // MMS / messaging text payloads (MediaContainer is scan-only)
+        "Smil", "Vcard", "Icalendar",
         // Plain and structured text
         "Rtf", "PlainText", "Csv", "Tsv", "Markdown"
     ]

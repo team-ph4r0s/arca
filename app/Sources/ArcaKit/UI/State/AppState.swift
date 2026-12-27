@@ -4,6 +4,15 @@
 import SwiftUI
 import Combine
 
+/// User-selectable theme mode controlling whether light/dark follows the system appearance.
+public enum ThemeMode: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+}
+
 /// User-selectable interface language.
 public enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
     case system
@@ -30,9 +39,62 @@ public enum AppScreen: Sendable, Equatable {
 @MainActor
 public final class AppState: ObservableObject {
     @Published public var currentScreen: AppScreen = .idle
-    /// The palette in force. The choice is kept between launches (its name, nothing else).
-    @Published public var theme: ArcaTheme {
-        didSet { UserDefaults.standard.set(theme.rawValue, forKey: Self.themeKey) }
+    /// Whether the app follows the system appearance or locks light/dark mode.
+    @Published public var themeMode: ThemeMode {
+        didSet { UserDefaults.standard.set(themeMode.rawValue, forKey: Self.themeModeKey) }
+    }
+    /// Selected light palette (`.light` or `.paper`).
+    @Published public var lightPalette: ArcaTheme {
+        didSet {
+            if lightPalette.isDark {
+                lightPalette = .light
+                return
+            }
+            UserDefaults.standard.set(lightPalette.rawValue, forKey: Self.lightPaletteKey)
+            UserDefaults.standard.set(theme.rawValue, forKey: Self.themeKey)
+        }
+    }
+    /// Selected dark palette (`.dark` or `.oled`).
+    @Published public var darkPalette: ArcaTheme {
+        didSet {
+            if !darkPalette.isDark {
+                darkPalette = .dark
+                return
+            }
+            UserDefaults.standard.set(darkPalette.rawValue, forKey: Self.darkPaletteKey)
+            UserDefaults.standard.set(theme.rawValue, forKey: Self.themeKey)
+        }
+    }
+    /// Latest system color scheme reported by the root view environment.
+    @Published private var systemColorScheme: ColorScheme = .light
+    /// The effective palette resolved from `themeMode`, `systemColorScheme`, and selected light/dark palettes.
+    public var theme: ArcaTheme {
+        get {
+            Self.resolveTheme(
+                mode: themeMode,
+                systemScheme: systemColorScheme,
+                lightPalette: lightPalette,
+                darkPalette: darkPalette
+            )
+        }
+        set {
+            if newValue.isDark {
+                darkPalette = newValue
+                themeMode = .dark
+            } else {
+                lightPalette = newValue
+                themeMode = .light
+            }
+            UserDefaults.standard.set(newValue.rawValue, forKey: Self.themeKey)
+        }
+    }
+    /// Color scheme override for the root view (`nil` tracks the system appearance).
+    public var preferredColorScheme: ColorScheme? {
+        switch themeMode {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
     }
     /// Preferred interface language.
     @Published public var appLanguage: AppLanguage {
@@ -61,10 +123,10 @@ public final class AppState: ObservableObject {
     @Published public var screenProtection: Bool {
         didSet { UserDefaults.standard.set(screenProtection, forKey: Self.screenProtectionKey) }
     }
-    /// Opt-in flag for local Patron Passport statistics (off by default).
+    /// Local Patron Passport counter flag (on by default; switching off wipes counters immediately).
     @Published public var statsEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(statsEnabled, forKey: Self.statsEnabledKey)
+            UserDefaults.standard.set(statsEnabled, forKey: PatronStore.enabledKey)
             let enabled = statsEnabled
             let store = patronStore
             Task { await store.setEnabled(enabled) }
@@ -114,19 +176,32 @@ public final class AppState: ObservableObject {
     private static let textScaleRange: ClosedRange<Double> = 0.6...3.0
 
     private static let themeKey = "arca.theme"
+    private static let themeModeKey = "arca.themeMode"
+    private static let lightPaletteKey = "arca.lightPalette"
+    private static let darkPaletteKey = "arca.darkPalette"
     private static let languageKey = "arca.language"
     private static let textScaleKey = "arca.textScale"
     private static let autoImagesKey = "arca.autoImages"
     private static let revealHiddenKey = "arca.revealHidden"
     private static let screenProtectionKey = "arca.screenProtection"
-    private static let statsEnabledKey = "arca.statsEnabled"
 
     public init(engine: ArcaEngine = .shared, patronStore: PatronStore = PatronStore()) {
         self.engine = engine
         self.patronStore = patronStore
         let defaults = UserDefaults.standard
-        let storedTheme = defaults.string(forKey: Self.themeKey).flatMap(ArcaTheme.init(rawValue:))
-        self.theme = storedTheme ?? .light
+        let legacyTheme = defaults.string(forKey: Self.themeKey).flatMap(ArcaTheme.init(rawValue:))
+        let storedMode = defaults.string(forKey: Self.themeModeKey).flatMap(ThemeMode.init(rawValue:))
+        let storedLight = defaults.string(forKey: Self.lightPaletteKey).flatMap(ArcaTheme.init(rawValue:))
+        let storedDark = defaults.string(forKey: Self.darkPaletteKey).flatMap(ArcaTheme.init(rawValue:))
+        let resolvedLight = storedLight.flatMap { $0.isDark ? nil : $0 }
+            ?? legacyTheme.flatMap { $0.isDark ? nil : $0 }
+            ?? .light
+        let resolvedDark = storedDark.flatMap { $0.isDark ? $0 : nil }
+            ?? legacyTheme.flatMap { $0.isDark ? $0 : nil }
+            ?? .dark
+        self.themeMode = storedMode ?? .system
+        self.lightPalette = resolvedLight
+        self.darkPalette = resolvedDark
         let storedLanguage = defaults.string(forKey: Self.languageKey).flatMap(AppLanguage.init(rawValue:))
         self.appLanguage = storedLanguage ?? .system
         let storedScale = defaults.object(forKey: Self.textScaleKey) as? Double ?? 1.0
@@ -134,7 +209,31 @@ public final class AppState: ObservableObject {
         self.autoImages = defaults.object(forKey: Self.autoImagesKey) as? Bool ?? false
         self.revealHidden = defaults.object(forKey: Self.revealHiddenKey) as? Bool ?? false
         self.screenProtection = defaults.object(forKey: Self.screenProtectionKey) as? Bool ?? true
-        self.statsEnabled = defaults.object(forKey: Self.statsEnabledKey) as? Bool ?? false
+        self.statsEnabled = defaults.object(forKey: PatronStore.enabledKey) as? Bool ?? true
+    }
+
+    /// Updates the cached system color scheme used when `themeMode` is `.system`.
+    public func updateSystemColorScheme(_ scheme: ColorScheme) {
+        guard systemColorScheme != scheme else { return }
+        systemColorScheme = scheme
+    }
+
+    private static func resolveTheme(
+        mode: ThemeMode,
+        systemScheme: ColorScheme,
+        lightPalette: ArcaTheme,
+        darkPalette: ArcaTheme
+    ) -> ArcaTheme {
+        let safeLight = lightPalette.isDark ? ArcaTheme.light : lightPalette
+        let safeDark = darkPalette.isDark ? darkPalette : ArcaTheme.dark
+        switch mode {
+        case .system:
+            return systemScheme == .dark ? safeDark : safeLight
+        case .light:
+            return safeLight
+        case .dark:
+            return safeDark
+        }
     }
 
     // MARK: - Startup

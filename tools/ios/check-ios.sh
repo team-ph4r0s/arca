@@ -8,7 +8,8 @@
 #   3. ArcaCore.xcframework is built (the Rust core for devices and simulators);
 #   4. the unit tests and the engine tests run on an iOS Simulator, linked with the real core;
 #   5. the Arca app builds for the Simulator and for a device (unsigned), and the results are packed
-#      into target/ios-app/ (Arca-simulator.app.zip, Arca-unsigned.ipa).
+#      into target/ios-app/ (Arca-simulator.app.zip, Arca-unsigned.ipa);
+#   6. optionally, when ARCA_RUN_UI_TESTS=1, ArcaUITests run on an iOS Simulator.
 #
 #   tools/ios/check-ios.sh
 #
@@ -27,6 +28,10 @@ echo "=== 1. Zero-Network & Zero-Telemetry invariants in the Swift sources ==="
 # comment is not a violation and a use of URLSession is.
 FORBIDDEN='URLSession|NWConnection|NWPathMonitor|NWEndpoint|CFNetwork|CFSocket|WKWebView|SFSafariViewController|ASWebAuthenticationSession|AdSupport|AppTrackingTransparency|ASIdentifierManager|Firebase|Crashlytics|Sentry|Amplitude|Mixpanel|import Network|import WebKit|import SafariServices'
 violations=0
+SCAN_DIRS=(app/Sources app/App)
+if [[ -d app/ShareExtension ]]; then
+    SCAN_DIRS+=(app/ShareExtension)
+fi
 while IFS= read -r -d '' file; do
     hits="$(sed 's|//.*$||' "$file" | grep -nE "$FORBIDDEN" || true)"
     if [[ -n "$hits" ]]; then
@@ -34,12 +39,29 @@ while IFS= read -r -d '' file; do
         printf '%s\n' "$hits" >&2
         violations=1
     fi
-done < <(find app/Sources app/App -name '*.swift' -print0)
+done < <(find "${SCAN_DIRS[@]}" -name '*.swift' -print0)
 if [[ "$violations" != 0 ]]; then
     echo "Policy violation: network or telemetry APIs found in the Swift sources." >&2
     exit 1
 fi
 echo "Zero-Network & Zero-Telemetry invariants hold."
+
+REQUIRED_RESOURCES=(
+    "app/App/Resources/PrivacyInfo.xcprivacy"
+    "app/App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+    "app/App/Resources/THIRD_PARTY_NOTICES.txt"
+)
+missing=0
+for res in "${REQUIRED_RESOURCES[@]}"; do
+    if [[ ! -f "$res" ]]; then
+        echo "Missing required iOS resource: $res" >&2
+        missing=1
+    fi
+done
+if [[ "$missing" != 0 ]]; then
+    exit 1
+fi
+echo "Required iOS resources are present."
 
 SCHEME="$(package_scheme)"
 echo "Swift package scheme: $SCHEME"
@@ -75,5 +97,18 @@ rm -rf "$ROOT/target/ios-test.xcresult"
 echo "=== 5. Building the app for the Simulator and for a device ==="
 bash tools/ios/build-app.sh simulator
 bash tools/ios/build-app.sh device
+
+if [[ "${ARCA_RUN_UI_TESTS:-0}" == "1" ]]; then
+    echo "=== 6. Running ArcaUITests on an iOS Simulator ==="
+    rm -rf "$ROOT/target/ios-ui-test.xcresult"
+    run_xcodebuild app-ui-tests test \
+        -project app/Xcode/Arca.xcodeproj \
+        -scheme Arca \
+        -destination "platform=iOS Simulator,id=$SIM_ID" \
+        -derivedDataPath "$ROOT/target/ios-derived" \
+        -resultBundlePath "$ROOT/target/ios-ui-test.xcresult" \
+        -only-testing:ArcaUITests \
+        CODE_SIGNING_ALLOWED=NO
+fi
 
 echo "check-ios: all iOS checks passed successfully."

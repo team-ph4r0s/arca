@@ -97,11 +97,32 @@ public struct DiagnosticsView: View {
 
     private func engineRows(for f: EngineFacts) -> [(String, String, Bool, Bool)] {
         [
-            (isRussian ? "Приложение" : "Application", f.appName, false, false),
-            (isRussian ? "Версия движка" : "Engine version", f.engine, true, false),
-            ("ABI", String(f.abi), true, false),
+            (
+                text("diagnostics.app_version", fallback: isRussian ? "Версия приложения" : "App version"),
+                appVersionLine(fallbackName: f.appName),
+                true,
+                false
+            ),
+            (
+                text("diagnostics.sandbox_version", fallback: isRussian ? "Движок и песочница" : "Engine and sandbox"),
+                engineVersionLine(f),
+                true,
+                false
+            ),
             (isRussian ? "Платформа" : "Platform", "\(f.os) / \(f.arch)", true, false),
             (isRussian ? "Контрольная сумма модуля" : "Module checksum", f.guestSha256.isEmpty ? "—" : f.guestSha256, true, true),
+            (
+                text("diagnostics.isolation", fallback: isRussian ? "Изоляция" : "Isolation"),
+                text("diagnostics.isolation_value", fallback: "W^X zero-import Wasm interpreter"),
+                false,
+                false
+            ),
+            (
+                text("diagnostics.permissions", fallback: isRussian ? "Сеть и разрешения" : "Network permissions"),
+                text("diagnostics.permissions_value", fallback: isRussian ? "0 сетевых API" : "0 network APIs"),
+                false,
+                false
+            ),
             (isRussian ? "Макс. размер файла" : "Input limit", formatMiB(f.maxInputBytes), false, false),
             (isRussian ? "Лимит памяти" : "Memory limit", formatMiB(f.maxMemoryBytes), false, false)
         ]
@@ -148,17 +169,34 @@ public struct DiagnosticsView: View {
         } else if let error = selfTestError {
             statusMessageRow(error, color: state.theme.dangerColor, glyph: .error)
         } else if let report = selfTestReport {
-            statusMessageRow(
-                text(report.isOk ? "diagnostics.self_test_ok" : "diagnostics.self_test_failed"),
-                color: report.isOk ? state.theme.safeColor : state.theme.dangerColor,
-                glyph: report.isOk ? .check : .error,
-                bold: true
-            )
+            let stats = selfTestStats(report)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 10) {
+                    ArcaGlyph(
+                        report.isOk ? .check : .error,
+                        size: 16,
+                        color: report.isOk ? state.theme.safeColor : state.theme.dangerColor
+                    )
+                    .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(text(report.isOk ? "diagnostics.self_test_ok" : "diagnostics.self_test_failed"))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(report.isOk ? state.theme.safeColor : state.theme.dangerColor)
+                        Text(selfTestSummaryText(passed: stats.passed, total: stats.total, totalMs: stats.totalMs))
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(state.theme.textSecondary)
+                    }
+                    Spacer()
+                }
+            }
+            .padding(16)
+            .accessibilityElement(children: .combine)
         }
     }
 
     private func selfTestStepRow(_ step: SelfTestStep) -> some View {
         let color = step.isOk ? state.theme.safeColor : state.theme.dangerColor
+        let title = selfTestStepTitle(step.name)
         let statusLabel = step.isOk ? (isRussian ? "Пройдено" : "Passed") : (isRussian ? "Ошибка" : "Failed")
         let timingLabel = isRussian ? "\(step.durationMs) мс" : "\(step.durationMs) ms"
 
@@ -167,9 +205,9 @@ public struct DiagnosticsView: View {
                 ArcaGlyph(step.isOk ? .check : .error, size: 14, color: color)
                     .padding(.top, 2)
                     .accessibilityHidden(true)
-                Text(step.name)
+                Text(title)
                     .font(.subheadline.weight(.medium))
-                    .foregroundColor(state.theme.textPrimary)
+                    .foregroundColor(step.isOk ? state.theme.textPrimary : state.theme.dangerColor)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 VStack(alignment: .trailing, spacing: 2) {
@@ -181,7 +219,8 @@ public struct DiagnosticsView: View {
             if !step.detail.isEmpty {
                 Text(step.detail)
                     .font(.footnote)
-                    .foregroundColor(state.theme.textSecondary)
+                    .foregroundColor(step.isOk ? state.theme.textSecondary : state.theme.dangerColor)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 24)
             }
@@ -189,6 +228,48 @@ public struct DiagnosticsView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
+    }
+
+    private func selfTestStepTitle(_ id: String) -> String {
+        switch id {
+        case "guest_integrity",
+             "ooxml_tracker_scan",
+             "pdf_active_neutralize",
+             "disguised_exec_reject",
+             "mms_media_inspect",
+             "preview_extract",
+             "sanitize_verify",
+             "isolation_cleanup":
+            return text("diagnostics.step.\(id)", fallback: id)
+        default:
+            return id
+        }
+    }
+
+    private func selfTestStats(_ report: SelfTestReport) -> (passed: Int, total: Int, totalMs: Int64) {
+        var passed = 0
+        var totalMs: Int64 = 0
+        for step in report.steps {
+            if step.isOk { passed += 1 }
+            if step.durationMs > 0 { totalMs += step.durationMs }
+        }
+        return (passed, report.steps.count, totalMs)
+    }
+
+    private func selfTestSummaryText(passed: Int, total: Int, totalMs: Int64) -> String {
+        let key = "diagnostics.selftest_summary"
+        if ArcaStrings.text(key, language: state.appLanguage) != key {
+            return ArcaStrings.format(
+                key,
+                language: state.appLanguage,
+                Int32(clamping: passed),
+                Int32(clamping: total),
+                Int32(clamping: totalMs)
+            )
+        }
+        return isRussian
+            ? "\(passed) / \(total) · \(totalMs) мс"
+            : "\(passed) / \(total) · \(totalMs) ms"
     }
 
     // MARK: - Copy Report
@@ -313,19 +394,31 @@ public struct DiagnosticsView: View {
 
     private func buildReportText() -> String {
         var lines = ["Arca Diagnostics"]
+        let isolation = text("diagnostics.isolation_value", fallback: "W^X zero-import Wasm interpreter")
+        let permissions = text("diagnostics.permissions_value", fallback: "0 network APIs")
         if let f = engineFacts {
             lines += [
-                "App: \(f.appName)",
-                "Engine: \(f.engine)",
+                "App: \(appVersionLine(fallbackName: f.appName))",
+                "Engine: \(engineVersionLine(f))",
+                "Sandbox: \(f.sandboxVersion.isEmpty ? "—" : f.sandboxVersion)",
                 "ABI: \(f.abi)",
                 "Platform: \(f.os) / \(f.arch)",
                 "Module SHA-256: \(f.guestSha256)",
+                "Isolation: \(isolation)",
+                "Permissions: \(permissions)",
                 "Input limit: \(formatMiB(f.maxInputBytes))",
                 "Memory limit: \(formatMiB(f.maxMemoryBytes))"
             ]
+        } else {
+            lines += [
+                "App: \(appVersionLine(fallbackName: "Arca"))",
+                "Isolation: \(isolation)",
+                "Permissions: \(permissions)"
+            ]
         }
         if let r = selfTestReport {
-            lines.append("Self-test: \(r.isOk ? "PASSED" : "FAILED")")
+            let stats = selfTestStats(r)
+            lines.append("Self-test: \(r.isOk ? "PASSED" : "FAILED") (\(stats.passed)/\(stats.total), \(stats.totalMs) ms)")
             if !r.guestSha256.isEmpty { lines.append("Tested module SHA-256: \(r.guestSha256)") }
             for step in r.steps {
                 let detail = step.detail.isEmpty ? "" : " - \(step.detail)"
@@ -333,6 +426,30 @@ public struct DiagnosticsView: View {
             }
         }
         return lines.joined(separator: "\n")
+    }
+
+    private func appVersionLine(fallbackName: String) -> String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        let baseName = fallbackName.isEmpty ? "Arca" : fallbackName
+        switch (short, build) {
+        case let (s?, b?) where !s.isEmpty && !b.isEmpty:
+            return "\(baseName) \(s) (\(b))"
+        case let (s?, _) where !s.isEmpty:
+            return "\(baseName) \(s)"
+        case let (_, b?) where !b.isEmpty:
+            return "\(baseName) (\(b))"
+        default:
+            return baseName
+        }
+    }
+
+    private func engineVersionLine(_ f: EngineFacts) -> String {
+        let sandbox = f.sandboxVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sandbox.isEmpty {
+            return "\(f.engine) (ABI \(f.abi))"
+        }
+        return "\(f.engine) · sandbox \(sandbox) (ABI \(f.abi))"
     }
 
     private func formatMiB(_ bytes: Int64) -> String {
@@ -346,6 +463,11 @@ public struct DiagnosticsView: View {
     }
 
     private func text(_ key: String) -> String { ArcaStrings.text(key, language: state.appLanguage) }
+
+    private func text(_ key: String, fallback: String) -> String {
+        let resolved = ArcaStrings.text(key, language: state.appLanguage)
+        return resolved == key ? fallback : resolved
+    }
 
     private var isRussian: Bool {
         switch state.appLanguage {

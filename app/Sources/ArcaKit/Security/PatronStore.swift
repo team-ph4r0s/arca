@@ -9,13 +9,14 @@ import Security
 
 /// Manages the optional, locally persisted 36-byte Patron Passport record.
 ///
-/// Local statistics are strictly opt-in and OFF by default. When enabled, the
-/// 36-byte binary payload is stored in the device-only Keychain
-/// (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, never backed up or synced),
-/// with a backup-excluded, file-protected fallback only if Keychain is unavailable.
-/// Switching statistics off immediately wipes all stored counters.
+/// Local statistics are ON by default on fresh installs and can be switched off
+/// at any time. When enabled, the 36-byte binary payload is stored in the
+/// device-only Keychain (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, never
+/// backed up or synced), with a backup-excluded, file-protected fallback only
+/// if Keychain is unavailable. Switching statistics off immediately wipes all
+/// stored counters.
 public actor PatronStore {
-    /// UserDefaults key controlling optional local statistics (default: `false`).
+    /// UserDefaults key controlling optional local statistics (default: `true`).
     public static let enabledKey = "arca.stats.enabled"
 
     private static let recordLength = 36
@@ -36,7 +37,7 @@ public actor PatronStore {
         self.fileURL = url
         self.defaults = userDefaults
 
-        if !userDefaults.bool(forKey: Self.enabledKey) {
+        if userDefaults.object(forKey: Self.enabledKey) as? Bool == false {
             if userDefaults === UserDefaults.standard {
                 Self.deleteDeviceOnly(service: Self.keychainService, account: Self.keychainAccount)
             }
@@ -44,9 +45,9 @@ public actor PatronStore {
         }
     }
 
-    /// Whether optional local statistics are enabled (`false` by default).
+    /// Whether optional local statistics are enabled (`true` by default).
     public var isEnabled: Bool {
-        defaults.bool(forKey: Self.enabledKey)
+        defaults.object(forKey: Self.enabledKey) as? Bool ?? true
     }
 
     /// Enables or disables optional local statistics.

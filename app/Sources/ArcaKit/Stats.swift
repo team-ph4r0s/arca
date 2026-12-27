@@ -39,12 +39,12 @@ public enum StatsVerdict: Int32, Sendable {
     case unverified = 4
 }
 
-/// The optional local counter (OFF by default). Every pure function takes the stored blob
-/// (empty = nothing yet) and returns the new blob. The opt-in helpers below mirror Android's
-/// `Stats`/`StatsStore` privacy rule: nothing is recorded while off, and turning the switch off
+/// The local counter (ON by default; can be turned off or reset in Settings). Every pure function takes the stored blob
+/// (empty = nothing yet) and returns the new blob. The privacy rule mirrors Android's
+/// `Stats`/`StatsStore`: nothing is recorded while off, and turning the switch off
 /// immediately wipes all stored counters.
 public enum ArcaStats {
-    /// Shared UserDefaults key controlling whether optional local statistics are enabled (`false` by default).
+    /// Shared UserDefaults key controlling whether local statistics are enabled (`true` by default).
     public static let enabledKey = PatronStore.enabledKey
     /// The core's counter blob never legitimately exceeds 1 KiB.
     public static let maxBlobBytes = 1024
@@ -53,9 +53,9 @@ public enum ArcaStats {
     private static let keychainService = "org.arca.viewer.stats"
     private static let keychainAccount = "stats_blob_v1"
 
-    /// Whether optional local statistics are enabled in the given `UserDefaults` (`false` by default).
+    /// Whether local statistics are enabled in the given `UserDefaults` (`true` by default).
     public static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: enabledKey) == nil ? false : defaults.bool(forKey: enabledKey)
+        defaults.object(forKey: enabledKey) as? Bool ?? true
     }
 
     /// Switches optional local statistics on or off. Setting `false` immediately wipes stored counters.

@@ -6,6 +6,7 @@ import SwiftUI
 /// Root navigation coordinator of the Arca viewer.
 public struct RootView: View {
     @EnvironmentObject private var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lastScreenWasViewer = false
     @State private var pagesOpenedFromViewer = false
@@ -19,7 +20,11 @@ public struct RootView: View {
         }
         .animation(reduceMotion ? nil : .arcaSpring, value: state.currentScreen)
         .onAppear {
+            state.updateSystemColorScheme(colorScheme)
             if case .viewer = state.currentScreen { lastScreenWasViewer = true }
+        }
+        .onChange(of: colorScheme) { next in
+            state.updateSystemColorScheme(next)
         }
         .onChange(of: state.currentScreen) { next in
             switch next {
@@ -34,7 +39,7 @@ public struct RootView: View {
                 break
             }
         }
-        .preferredColorScheme(state.theme.colorScheme)
+        .preferredColorScheme(state.preferredColorScheme)
         .tint(state.theme.accent)
         .alert(
             text(state.passwordWasWrong ? "scan.password_wrong" : "scan.password_title"),

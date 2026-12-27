@@ -74,6 +74,11 @@
 /* Настройки */
 "settings.title" = "Настройки";
 "settings.appearance" = "Оформление";
+"settings.theme_mode" = "Режим";
+"settings.theme_mode.system" = "Как в системе";
+"settings.theme_mode.light" = "Светлый";
+"settings.theme_mode.dark" = "Тёмный";
+"settings.theme_mode.system_note" = "Подстраивается под тему устройства автоматически.";
 "settings.text_size" = "Размер текста в просмотре";
 "settings.language" = "Язык";
 "settings.privacy" = "Приватность";
@@ -84,7 +89,7 @@
 "settings.reveal_hidden" = "Показывать скрытое по умолчанию";
 "settings.reveal_hidden_desc" = "Скрытый текст, листы и слайды появятся в просмотре с пометкой. Переключить можно и там.";
 "settings.stats" = "Локальный счётчик Паспорта";
-"settings.stats_desc" = "По умолчанию выключен, поэтому Arca не оставляет следов того, что вы открываете. Если включить, Arca хранит на этом устройстве несколько плоских итогов «за всё время»: открытые документы, обезвреженное опасное ПО и трекеры, отклонённые файлы, стерильные копии. Без дат, без времени, без истории по дням. Выключение удаляет итоги сразу.";
+"settings.stats_desc" = "Включён по умолчанию. Хранит только общие итоги на этом устройстве без дат, времени и имён файлов. Выключение сразу стирает их.";
 "settings.stats_reset" = "Обнулить счётчик сейчас";
 "settings.diagnostics" = "Диагностика";
 "settings.about" = "О программе и поддержка";
@@ -138,6 +143,21 @@
 "diagnostics.self_test_ok" = "Все проверки пройдены";
 "diagnostics.self_test_failed" = "Некоторые проверки не пройдены";
 "diagnostics.copy_report" = "Копировать диагностический отчёт";
+"diagnostics.app_version" = "Версия приложения";
+"diagnostics.sandbox_version" = "Версия песочницы";
+"diagnostics.isolation" = "Изоляция";
+"diagnostics.isolation_value" = "Песочница внутри процесса";
+"diagnostics.permissions" = "Разрешения";
+"diagnostics.permissions_value" = "0 — без доступа в сеть";
+"diagnostics.selftest_summary" = "Пройдено: %1$d из %2$d · %3$d мс";
+"diagnostics.step.guest_integrity" = "Целостность модуля песочницы";
+"diagnostics.step.ooxml_tracker_scan" = "Поиск скрытых трекеров (OOXML)";
+"diagnostics.step.pdf_active_neutralize" = "Блокировка активного содержимого (PDF)";
+"diagnostics.step.disguised_exec_reject" = "Отклонение замаскированного исполняемого файла";
+"diagnostics.step.mms_media_inspect" = "Проверка MMS и метаданных медиа";
+"diagnostics.step.preview_extract" = "Безопасное извлечение текста";
+"diagnostics.step.sanitize_verify" = "Сборка и повторная проверка стерильной копии";
+"diagnostics.step.isolation_cleanup" = "Изоляция и очистка песочницы";
 
 /* Лицензии */
 "licenses.title" = "Лицензии";
@@ -153,9 +173,34 @@
 "image.failed" = "Картинку не удалось показать.";
 "image.unsupported" = "Такие картинки не показываются.";
 "image.zoom_reset" = "Сбросить масштаб";
+"image.zoom_hint" = "Щипок — масштаб, двойной тап — по размеру";
 "image.hidden_parts" = "Найдено в файле, не показано и не сохранено";
+"image.info.original" = "Оригинал";
+"image.info.reduced" = "Показана уменьшенной до";
+"image.info.upright" = "Повёрнута по ориентации из файла";
+"image.info.frames" = "Кадров анимации (показан первый)";
+"image.info.cmyk" = "Цвета CMYK пересчитаны приближённо";
+"image.info.damaged" = "Картинка повреждена: показано то, что удалось прочитать";
+"image.info.gps" = "Место съёмки";
+"image.info.camera" = "Камера или владелец";
+"image.info.software" = "Программа";
+"image.info.datetime" = "Дата";
+"image.info.copyright" = "Авторские права";
+"image.info.serial" = "Записан серийный номер";
+"image.info.thumbnail" = "Встроенная уменьшенная копия картинки";
+"image.info.maker_note" = "Записаны заметки производителя камеры";
+"image.info.free_text" = "В файле записан свободный текст (описание, комментарий, заголовок или ключевые слова)";
+"image.info.metadata" = "Метаданные (комментарии, XMP, профили)";
+"image.info.trailing" = "Данные после конца картинки";
+"image.info.unaccounted" = "Необъяснённые данные (частные блоки, промежутки или заполнение)";
 
 /* Ссылки */
 "link.title" = "Адрес в документе";
 "link.warning_suspicious" = "Адрес содержит символы не из ASCII и может подделывать другой сайт. Внимательно проверьте его, прежде чем открывать в другой программе.";
 "link.copy" = "Копировать адрес";
+
+/* Форматы */
+"format.smil" = "Презентация SMIL";
+"format.vcard" = "Карточка контакта (vCard)";
+"format.icalendar" = "Событие календаря (iCalendar)";
+"format.media_container" = "Медиаконтейнер";
