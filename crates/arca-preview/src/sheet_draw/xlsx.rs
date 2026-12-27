@@ -902,13 +902,20 @@ fn read_xml(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, Preview
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 
-/// Lists the sheets of the workbook and reads the look of the one at `want` (counted among
-/// the sheets that are shown: hidden ones only when `reveal`).
-pub(super) fn read(
-    pkg: &mut Package<'_>,
-    want: Option<usize>,
-    reveal: bool,
-) -> Result<Read, PreviewError> {
+/// Workbook-wide metadata, sheet part paths, and parsed styles reused across sheets.
+pub(super) struct WorkbookContext {
+    pub(super) metas: Vec<Meta>,
+    pub(super) shown_indices: Vec<usize>,
+    parts: Vec<String>,
+    pub(super) styles: Styles,
+    notes_over: bool,
+    titles: Vec<u32>,
+    areas: Vec<u32>,
+}
+
+type LoadedMetas = (String, WbH, Vec<Meta>, Vec<String>, Vec<usize>);
+
+fn load_metas(pkg: &mut Package<'_>, reveal: bool) -> Result<LoadedMetas, PreviewError> {
     let main = pkg
         .main_part()?
         .ok_or_else(|| PreviewError::Malformed("the package has no workbook part".into()))?;
@@ -921,35 +928,24 @@ pub(super) fn read(
     }
     let mut metas: Vec<Meta> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
-    let mut picked_at: Option<usize> = None;
-    let mut shown = 0usize;
+    let mut shown_indices: Vec<usize> = Vec::new();
     for sheet in &wb.sheets {
         let Some((part, external)) = pkg.rel_by_id(&main, &sheet.rid)? else { continue };
         if external || pkg.size_of(&part).is_none() {
             continue;
         }
         if reveal || !sheet.hidden {
-            if want == Some(shown) {
-                picked_at = Some(metas.len());
-            }
-            shown += 1;
+            shown_indices.push(metas.len());
         }
         metas.push(Meta { name: sheet.name.clone(), hidden: sheet.hidden });
         parts.push(part);
     }
-    let Some(index) = picked_at else {
-        if want.is_some() {
-            return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
-        }
-        return Ok(Read { metas, picked: None });
-    };
-    let Some(part) = parts.get(index).cloned() else {
-        return Ok(Read { metas, picked: None });
-    };
+    Ok((main, wb, metas, parts, shown_indices))
+}
 
-    // Theme and formats.
+fn read_styles(pkg: &mut Package<'_>, main: &str) -> Result<(Styles, bool), PreviewError> {
     let mut pal = Palette::default();
-    if let Some(p) = pkg.rel_target(&main, "theme")?
+    if let Some(p) = pkg.rel_target(main, "theme")?
         && let Some(text) = read_xml(pkg, &p)?
     {
         let mut h = ThemeH { slots: [None; 12], in_scheme: false, cur: None };
@@ -963,7 +959,7 @@ pub(super) fn read(
     }
     let mut styles = Styles::default();
     let mut notes_over = false;
-    if let Some(p) = pkg.rel_target(&main, "styles")?
+    if let Some(p) = pkg.rel_target(main, "styles")?
         && let Some(text) = read_xml(pkg, &p)?
     {
         let mut h = StyleH::default();
@@ -977,11 +973,20 @@ pub(super) fn read(
     if styles.fonts.is_empty() {
         styles.fonts.push(Font::default());
     }
+    Ok((styles, notes_over))
+}
 
-    // The sheet.
+fn read_sheet_part(
+    pkg: &mut Package<'_>,
+    part: &str,
+    index: usize,
+    notes_over: bool,
+    titles: &[u32],
+    areas: &[u32],
+) -> Result<Layout, PreviewError> {
     let mut h = SheetH::new();
     let mut ok = true;
-    if let Some(text) = read_xml(pkg, &part)? {
+    if let Some(text) = read_xml(pkg, part)? {
         ok = xml::drive(&text, pkg.limits(), &mut h).is_ok();
     }
     let mut layout = h.finish();
@@ -989,12 +994,69 @@ pub(super) fn read(
     if notes_over {
         layout.notes.add("more cell formats than are kept");
     }
-    if wb.titles.iter().any(|&i| usize::try_from(i).is_ok_and(|i| i == index)) {
+    if titles.iter().any(|&i| usize::try_from(i).is_ok_and(|i| i == index)) {
         layout.notes.add("print titles (ignored)");
     }
-    if wb.areas.iter().any(|&i| usize::try_from(i).is_ok_and(|i| i == index)) {
+    if areas.iter().any(|&i| usize::try_from(i).is_ok_and(|i| i == index)) {
         layout.notes.add("print area (ignored)");
     }
+    Ok(layout)
+}
+
+/// Parses `workbook.xml`, theme colours, and `styles.xml` once for reading multiple sheets.
+pub(super) fn prepare(
+    pkg: &mut Package<'_>,
+    reveal: bool,
+) -> Result<WorkbookContext, PreviewError> {
+    let (main, wb, metas, parts, shown_indices) = load_metas(pkg, reveal)?;
+    let (styles, notes_over) = read_styles(pkg, &main)?;
+    Ok(WorkbookContext {
+        metas,
+        shown_indices,
+        parts,
+        styles,
+        notes_over,
+        titles: wb.titles,
+        areas: wb.areas,
+    })
+}
+
+impl WorkbookContext {
+    /// Reads the layout of the sheet at `shown_idx` (counted among shown sheets).
+    pub(super) fn read_sheet(
+        &self,
+        pkg: &mut Package<'_>,
+        shown_idx: usize,
+    ) -> Result<Layout, PreviewError> {
+        let Some(&index) = self.shown_indices.get(shown_idx) else {
+            return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
+        };
+        let Some(part) = self.parts.get(index) else {
+            return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
+        };
+        read_sheet_part(pkg, part, index, self.notes_over, &self.titles, &self.areas)
+    }
+}
+
+/// Lists the sheets of the workbook and reads the look of the one at `want` (counted among
+/// the sheets that are shown: hidden ones only when `reveal`).
+pub(super) fn read(
+    pkg: &mut Package<'_>,
+    want: Option<usize>,
+    reveal: bool,
+) -> Result<Read, PreviewError> {
+    let (main, wb, metas, parts, shown_indices) = load_metas(pkg, reveal)?;
+    let Some(shown_idx) = want else {
+        return Ok(Read { metas, picked: None });
+    };
+    let Some(&index) = shown_indices.get(shown_idx) else {
+        return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
+    };
+    let Some(part) = parts.get(index) else {
+        return Ok(Read { metas, picked: None });
+    };
+    let (styles, notes_over) = read_styles(pkg, &main)?;
+    let layout = read_sheet_part(pkg, part, index, notes_over, &wb.titles, &wb.areas)?;
     Ok(Read { metas, picked: Some(Picked { index, styles, layout }) })
 }
 

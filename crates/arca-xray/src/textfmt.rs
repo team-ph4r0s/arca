@@ -7,8 +7,7 @@
 //! Text whose kind is not understood (an XML document with an unknown root element) is not
 //! passed as clean.
 
-use arca_container::xml::{self, XmlLimits};
-use quick_xml::events::BytesStart;
+use arca_container::xml::{self, StartTag, XmlLimits};
 
 use crate::format::{FileFormat, classify_text};
 use crate::ooxml::{self, Rel};
@@ -634,9 +633,9 @@ struct RootProbe {
 }
 
 impl Visitor for RootProbe {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, anc: &Ancestors) {
         if anc.is_empty() && self.name.is_none() {
-            let full: &str = e.name().into_inner();
+            let full: &str = e.name();
             self.name = Some(full.to_owned());
             for (k, v) in xml::attrs(e) {
                 if (k == "xmlns" || k.starts_with("xmlns:")) && self.namespaces.len() < 32 {
@@ -697,7 +696,7 @@ fn scan_excel_xml(ctx: &mut Ctx<'_>, bytes: &[u8], loc: &str) -> Result<(), Abor
         loc: String,
     }
     impl Visitor for V {
-        fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _a: &Ancestors) {
+        fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _a: &Ancestors) {
             for (k, v) in xml::attrs(e) {
                 let local = xml::split_qname(&k).1;
                 if local == "Formula" {
@@ -727,7 +726,7 @@ fn scan_flat_opc(ctx: &mut Ctx<'_>, bytes: &[u8], loc: &str) -> Result<(), Abort
         loc: String,
     }
     impl Visitor for Rels {
-        fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _a: &Ancestors) {
+        fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _a: &Ancestors) {
             if xml::local_name(e) == "Relationship" {
                 let external = xml::attrs(e).iter().any(|(k, v)| {
                     xml::split_qname(k).1 == "TargetMode" && v.eq_ignore_ascii_case("External")
@@ -760,7 +759,7 @@ fn scan_blobs(ctx: &mut Ctx<'_>, bytes: &[u8], loc: &str) -> Result<(), Abort> {
         parts: usize,
     }
     impl Visitor for V {
-        fn start(&mut self, _c: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _a: &Ancestors) {
+        fn start(&mut self, _c: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _a: &Ancestors) {
             if matches!(xml::local_name(e), "binaryData" | "binData") && self.parts < 256 {
                 self.parts += 1;
                 let name = xml::attr(e, "name").unwrap_or_default();

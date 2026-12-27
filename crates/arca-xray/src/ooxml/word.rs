@@ -2,8 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use arca_container::xml;
-use quick_xml::events::BytesStart;
+use arca_container::xml::{self, StartTag};
 
 use super::Package;
 use crate::report::{MetaKey, RefKind, Severity, ThreatKind};
@@ -36,7 +35,7 @@ struct BodyVisitor<'a> {
     deletions: usize,
 }
 
-fn on(e: &BytesStart<'_>) -> bool {
+fn on(e: &StartTag<'_>) -> bool {
     !matches!(xml::attr(e, "val").as_deref(), Some("0" | "false" | "off"))
 }
 
@@ -57,7 +56,7 @@ fn is_dark_hex(hex: &str) -> bool {
 }
 
 impl Visitor for BodyVisitor<'_> {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, anc: &Ancestors) {
         match xml::local_name(e) {
             "background" => {
                 if let Some(c) = xml::attr(e, "color") {
@@ -177,7 +176,7 @@ fn push_sample(sample: &mut String, text: &str) {
 }
 
 /// `o:OLEObject` elements (Word and VML drawings).
-pub(super) fn ole_object(ctx: &mut Ctx<'_>, e: &BytesStart<'_>, loc: &str) {
+pub(super) fn ole_object(ctx: &mut Ctx<'_>, e: &StartTag<'_>, loc: &str) {
     let prog = xml::attr(e, "ProgID").or_else(|| xml::attr(e, "progId")).unwrap_or_default();
     let linked = xml::attr(e, "Type").is_some_and(|t| t.eq_ignore_ascii_case("Link"));
     let lower = prog.to_ascii_lowercase();
@@ -206,7 +205,7 @@ pub(super) fn ole_object(ctx: &mut Ctx<'_>, e: &BytesStart<'_>, loc: &str) {
 }
 
 /// VML `src` / `o:href` attributes that point outside the package.
-pub(super) fn vml_sources(ctx: &mut Ctx<'_>, e: &BytesStart<'_>, loc: &str) {
+pub(super) fn vml_sources(ctx: &mut Ctx<'_>, e: &StartTag<'_>, loc: &str) {
     for (k, v) in xml::attrs(e) {
         let (_, local) = xml::split_qname(&k);
         match local {
@@ -324,7 +323,7 @@ struct SettingsVisitor {
 }
 
 impl Visitor for SettingsVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, anc: &Ancestors) {
         match xml::local_name(e) {
             "rsid" | "rsidRoot" if anc.last().is_some_and(|a| a == "rsids") => self.rsids += 1,
             "docVar" => {
@@ -386,7 +385,7 @@ struct VmlVisitor {
 }
 
 impl Visitor for VmlVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "OLEObject" => ole_object(ctx, e, &self.loc),
             _ => vml_sources(ctx, e, &self.loc),

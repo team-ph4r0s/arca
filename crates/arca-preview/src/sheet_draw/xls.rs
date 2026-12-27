@@ -514,6 +514,71 @@ fn read_sheet(data: &[u8], offset: usize, biff8: bool) -> Layout {
     lay
 }
 
+/// Loaded workbook stream, parsed globals, and styles reused across sheets.
+pub(super) struct WorkbookContext {
+    data: Vec<u8>,
+    globals: Globals,
+    pub(super) metas: Vec<Meta>,
+    pub(super) shown_indices: Vec<usize>,
+    pub(super) styles: Styles,
+}
+
+type StreamMeta = (Vec<u8>, Globals, Vec<Meta>, Vec<usize>);
+
+fn load_stream(cf: &CompoundFile<'_>, reveal: bool) -> Result<StreamMeta, PreviewError> {
+    let idx = cf
+        .find("Workbook")
+        .or_else(|| cf.find("Book"))
+        .ok_or_else(|| PreviewError::Malformed("the Workbook stream is missing".into()))?;
+    let data =
+        cf.read_stream(idx).map_err(|e| PreviewError::Malformed(format!("Excel workbook: {e}")))?;
+    let globals = read_globals(&data)?;
+    let mut metas: Vec<Meta> = Vec::with_capacity(globals.sheets.len());
+    let mut shown_indices: Vec<usize> = Vec::new();
+    for (i, (_, meta)) in globals.sheets.iter().enumerate() {
+        if reveal || !meta.hidden {
+            shown_indices.push(i);
+        }
+        metas.push(meta.clone());
+    }
+    Ok((data, globals, metas, shown_indices))
+}
+
+fn make_styles(globals: &Globals) -> Styles {
+    let mut styles = if globals.biff8 { build_styles(globals) } else { Styles::default() };
+    if styles.fonts.is_empty() {
+        styles.fonts.push(Font::default());
+    }
+    styles
+}
+
+fn read_sheet_at(data: &[u8], globals: &Globals, index: usize) -> Option<Layout> {
+    let (sheet, _) = globals.sheets.get(index)?;
+    let mut layout = read_sheet(data, sheet.offset, globals.biff8);
+    if !globals.biff8 {
+        layout.notes.add("cell formats of Excel 5/95 files (not drawn)");
+    }
+    Some(layout)
+}
+
+/// Reads the workbook stream, globals, and styles once for reading multiple sheets.
+pub(super) fn prepare(
+    cf: &CompoundFile<'_>,
+    reveal: bool,
+) -> Result<WorkbookContext, PreviewError> {
+    let (data, globals, metas, shown_indices) = load_stream(cf, reveal)?;
+    let styles = make_styles(&globals);
+    Ok(WorkbookContext { data, globals, metas, shown_indices, styles })
+}
+
+impl WorkbookContext {
+    /// Reads the layout of the sheet at `shown_idx` (counted among shown sheets).
+    pub(super) fn read_sheet(&self, shown_idx: usize) -> Option<Layout> {
+        let &index = self.shown_indices.get(shown_idx)?;
+        read_sheet_at(&self.data, &self.globals, index)
+    }
+}
+
 /// Lists the sheets and reads the look of the one at `want` (counted among the sheets that are
 /// shown: hidden ones only when `reveal`).
 pub(super) fn read(
@@ -521,38 +586,16 @@ pub(super) fn read(
     want: Option<usize>,
     reveal: bool,
 ) -> Result<Read, PreviewError> {
-    let idx = cf
-        .find("Workbook")
-        .or_else(|| cf.find("Book"))
-        .ok_or_else(|| PreviewError::Malformed("the Workbook stream is missing".into()))?;
-    let data =
-        cf.read_stream(idx).map_err(|e| PreviewError::Malformed(format!("Excel workbook: {e}")))?;
-    let g = read_globals(&data)?;
-    let mut picked_at = None;
-    let mut shown = 0usize;
-    for (i, (_, meta)) in g.sheets.iter().enumerate() {
-        if reveal || !meta.hidden {
-            if want == Some(shown) {
-                picked_at = Some(i);
-            }
-            shown += 1;
-        }
-    }
-    let metas: Vec<Meta> = g.sheets.iter().map(|(_, m)| m.clone()).collect();
-    let Some(index) = picked_at else {
-        if want.is_some() {
-            return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
-        }
+    let (data, globals, metas, shown_indices) = load_stream(cf, reveal)?;
+    let Some(shown_idx) = want else {
         return Ok(Read { metas, picked: None });
     };
-    let Some((sheet, _)) = g.sheets.get(index) else { return Ok(Read { metas, picked: None }) };
-    let mut styles = if g.biff8 { build_styles(&g) } else { Styles::default() };
-    if styles.fonts.is_empty() {
-        styles.fonts.push(Font::default());
-    }
-    let mut layout = read_sheet(&data, sheet.offset, g.biff8);
-    if !g.biff8 {
-        layout.notes.add("cell formats of Excel 5/95 files (not drawn)");
-    }
+    let Some(&index) = shown_indices.get(shown_idx) else {
+        return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
+    };
+    let Some(layout) = read_sheet_at(&data, &globals, index) else {
+        return Ok(Read { metas, picked: None });
+    };
+    let styles = make_styles(&globals);
     Ok(Read { metas, picked: Some(Picked { index, styles, layout }) })
 }

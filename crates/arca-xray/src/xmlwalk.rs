@@ -2,8 +2,7 @@
 
 use std::collections::HashMap;
 
-use arca_container::xml::{self, SecureXmlReader, XmlError};
-use quick_xml::events::{BytesStart, Event};
+use arca_container::xml::{self, SecureXmlReader, StartTag, XmlError, XmlEvent};
 
 use crate::report::{ExternalReference, RefKind, ThreatKind};
 use crate::{Abort, Ctx};
@@ -79,7 +78,7 @@ pub(crate) trait Visitor {
     fn start(
         &mut self,
         _ctx: &mut Ctx<'_>,
-        _e: &BytesStart<'_>,
+        _e: &StartTag<'_>,
         _empty: bool,
         _ancestors: &Ancestors,
     ) {
@@ -133,32 +132,32 @@ pub(crate) fn walk(
         };
         events = events.saturating_add(1);
         match &item.event {
-            Event::Start(e) => {
+            XmlEvent::Start(e) => {
                 if ctx.attr_collisions {
                     collisions.note(e);
                 }
                 v.start(ctx, e, false, &ancestors);
                 ancestors.push(xml::local_name(e));
             }
-            Event::Empty(e) => {
+            XmlEvent::Empty(e) => {
                 if ctx.attr_collisions {
                     collisions.note(e);
                 }
                 v.start(ctx, e, true, &ancestors);
                 v.end(ctx, xml::local_name(e), &ancestors);
             }
-            Event::End(_) => {
+            XmlEvent::End(_) => {
                 ancestors.pop_into(&mut closing);
                 v.end(ctx, &closing, &ancestors);
             }
-            Event::Text(_) | Event::CData(_) | Event::GeneralRef(_) => {
+            XmlEvent::Text(_) | XmlEvent::CData(_) => {
                 buf.clear();
                 xml::push_text(&item.event, &mut buf);
                 if !buf.is_empty() {
                     v.text(ctx, &buf, &ancestors);
                 }
             }
-            Event::PI(pi) => {
+            XmlEvent::PI(pi) => {
                 if pi.target().eq_ignore_ascii_case("xml-stylesheet") {
                     let content = pi.content();
                     let href = pseudo_attr(content, "href").unwrap_or_else(|| content.to_owned());
@@ -173,7 +172,7 @@ pub(crate) fn walk(
                     ctx.report.add(ThreatKind::XmlStylesheetReference, location, href);
                 }
             }
-            Event::Comment(_) | Event::Decl(_) | Event::DocType(_) | Event::Eof => {}
+            XmlEvent::Comment(_) | XmlEvent::Decl(_) | XmlEvent::DocType | XmlEvent::Eof => {}
         }
     }
     ctx.report.stats.xml_events = ctx.report.stats.xml_events.saturating_add(events);
@@ -194,7 +193,7 @@ struct Collisions {
 }
 
 impl Collisions {
-    fn note(&mut self, e: &BytesStart<'_>) {
+    fn note(&mut self, e: &StartTag<'_>) {
         // Every prefixed attribute has a `:` in its raw text; an element without one cannot
         // collide (two unprefixed attributes of one name are rejected by the reader).
         if !e.attributes_raw().contains(':') {
@@ -204,10 +203,7 @@ impl Collisions {
         let mut inline: [(&str, &str); 16] = [("", ""); 16];
         let mut spill: HashMap<&str, &str> = HashMap::new();
         let mut n = 0usize;
-        let mut attrs = e.attributes();
-        attrs.with_checks(false);
-        for attr in attrs.flatten() {
-            let key: &str = attr.key.into_inner();
+        for (key, _val) in e.attributes() {
             if key == "xmlns" || key.starts_with("xmlns:") {
                 continue;
             }
@@ -274,7 +270,7 @@ fn map_error(ctx: &mut Ctx<'_>, e: XmlError, location: &str) -> Result<bool, Abo
 ///
 /// For attributes a consumer picks by namespace (`table:formula`, `xlink:href`): taking only the
 /// first match would let a harmless attribute in another namespace hide the real one.
-pub(crate) fn attr_all(e: &BytesStart<'_>, local: &str) -> Vec<String> {
+pub(crate) fn attr_all(e: &StartTag<'_>, local: &str) -> Vec<String> {
     xml::attrs(e)
         .into_iter()
         .filter(|(k, _)| xml::split_qname(k).1 == local)

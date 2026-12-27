@@ -4,10 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arca_container::InflateBudget;
 use arca_container::xml::rewrite::{Action, AttrAction, Context, rebuild_tag, rewrite};
-use arca_container::xml::{self, SecureXmlReader, XmlError, XmlItem, XmlLimits};
+use arca_container::xml::{
+    self, SecureXmlReader, StartTag, XmlError, XmlEvent, XmlItem, XmlLimits,
+};
 use arca_container::zip::ZipArchive;
 use arca_container::zip::writer::{Compression, ZipWriter};
-use quick_xml::events::{BytesStart, Event};
 
 use super::{ActionKind, SanitizeAction, SanitizeError, SanitizeOptions};
 use crate::format::{FileFormat, opc_format_from_content_type};
@@ -49,16 +50,16 @@ fn push_capped(buf: &mut String, text: &str, limit: usize) -> bool {
     }
 }
 
-/// Decodes a text, CDATA, or general-ref event and appends it to `buf` up to
-/// `limit` bytes, returning `true` if any bytes were dropped.
-fn push_event_capped(buf: &mut String, event: &Event<'_>, limit: usize) -> bool {
+/// Decodes a text or CDATA event and appends it to `buf` up to `limit` bytes,
+/// returning `true` if any bytes were dropped.
+fn push_event_capped(buf: &mut String, event: &XmlEvent<'_>, limit: usize) -> bool {
     let mut chunk = String::new();
     xml::push_text(event, &mut chunk);
     push_capped(buf, &chunk, limit)
 }
 
 /// Extracts `xmlns:<prefix>="<uri>"` declarations from a start or empty tag.
-fn xmlns_bindings(e: &BytesStart<'_>) -> Vec<(String, String)> {
+fn xmlns_bindings(e: &StartTag<'_>) -> Vec<(String, String)> {
     xml::attrs(e)
         .into_iter()
         .filter_map(|(k, v)| k.strip_prefix("xmlns:").map(|p| (p.to_owned(), v)))
@@ -208,7 +209,7 @@ fn content_types(src: &str, limits: XmlLimits) -> Result<ContentTypeMaps, XmlErr
     let mut overrides = BTreeMap::new();
     let mut r = SecureXmlReader::new(src, limits)?;
     while let Some(item) = r.next_item()? {
-        if let Event::Start(e) | Event::Empty(e) = &item.event {
+        if let XmlEvent::Start(e) | XmlEvent::Empty(e) = &item.event {
             match xml::local_name(e) {
                 "Default" => {
                     if let (Some(x), Some(ct)) =
@@ -238,7 +239,7 @@ fn parse_rels(src: &str, limits: XmlLimits) -> Result<Vec<Rel>, XmlError> {
     let mut out = Vec::new();
     let mut r = SecureXmlReader::new(src, limits)?;
     while let Some(item) = r.next_item()? {
-        if let Event::Start(e) | Event::Empty(e) = &item.event
+        if let XmlEvent::Start(e) | XmlEvent::Empty(e) = &item.event
             && xml::local_name(e) == "Relationship"
         {
             out.push(Rel {
@@ -262,7 +263,7 @@ fn is_rel_attr(p: Option<&str>, l: &str) -> bool {
         || l == "relid"
 }
 
-fn refers(e: &BytesStart<'_>, dropped: &BTreeSet<String>) -> bool {
+fn refers(e: &StartTag<'_>, dropped: &BTreeSet<String>) -> bool {
     !dropped.is_empty()
         && xml::attrs(e).iter().any(|(k, v)| {
             let (p, l) = xml::split_qname(k);
@@ -272,7 +273,7 @@ fn refers(e: &BytesStart<'_>, dropped: &BTreeSet<String>) -> bool {
 
 /// Rebuilds the tag if any attribute must go; `None` if nothing changes.
 fn strip_attrs(
-    e: &BytesStart<'_>,
+    e: &StartTag<'_>,
     empty: bool,
     mut drop: impl FnMut(Option<&str>, &str, &str) -> bool,
 ) -> Option<String> {
@@ -289,10 +290,10 @@ fn strip_attrs(
     })
 }
 
-fn start_of<'a>(item: &'a XmlItem<'_>) -> Option<(&'a BytesStart<'a>, bool)> {
+fn start_of<'a>(item: &'a XmlItem<'_>) -> Option<(&'a StartTag<'a>, bool)> {
     match &item.event {
-        Event::Start(e) => Some((e, false)),
-        Event::Empty(e) => Some((e, true)),
+        XmlEvent::Start(e) => Some((e, false)),
+        XmlEvent::Empty(e) => Some((e, true)),
         _ => None,
     }
 }
@@ -699,7 +700,7 @@ fn word_body(
         let mut in_instr_text = false;
         while let Some(item) = r.next_item().map_err(err)? {
             match &item.event {
-                Event::Start(e) | Event::Empty(e) if xml::local_name(e) == "fldChar" => {
+                XmlEvent::Start(e) | XmlEvent::Empty(e) if xml::local_name(e) == "fldChar" => {
                     match xml::attr(e, "fldCharType").as_deref() {
                         Some("begin") => {
                             let Some(idx) = tracker.begin() else {
@@ -735,15 +736,17 @@ fn word_body(
                         _ => {}
                     }
                 }
-                Event::Start(e) if matches!(xml::local_name(e), "instrText" | "delInstrText") => {
+                XmlEvent::Start(e)
+                    if matches!(xml::local_name(e), "instrText" | "delInstrText") =>
+                {
                     in_instr_text = true;
                 }
-                Event::End(e)
-                    if matches!(e.local_name().as_ref(), "instrText" | "delInstrText") =>
+                XmlEvent::End(e)
+                    if matches!(xml::local_of_name(e), "instrText" | "delInstrText") =>
                 {
                     in_instr_text = false;
                 }
-                Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) if in_instr_text => {
+                XmlEvent::Text(_) | XmlEvent::CData(_) if in_instr_text => {
                     let mut text = String::new();
                     xml::push_text(&item.event, &mut text);
                     if let Some(frame) = local_stack.last_mut()
@@ -1005,24 +1008,24 @@ fn workbook(
         let mut current: Option<(String, String, bool)> = None;
         while let Some(item) = r.next_item().map_err(err)? {
             match &item.event {
-                Event::Start(e) | Event::Empty(e)
+                XmlEvent::Start(e) | XmlEvent::Empty(e)
                     if xml::local_name(e) == "sheet" && refers(e, ids) =>
                 {
                     removed_sheets.push(xml::attr(e, "name").unwrap_or_default());
                 }
-                Event::Start(e) if xml::local_name(e) == "definedName" => {
+                XmlEvent::Start(e) if xml::local_name(e) == "definedName" => {
                     current =
                         Some((xml::attr(e, "name").unwrap_or_default(), String::new(), false));
                 }
-                Event::Empty(e) if xml::local_name(e) == "definedName" => {
+                XmlEvent::Empty(e) if xml::local_name(e) == "definedName" => {
                     names.push((xml::attr(e, "name").unwrap_or_default(), String::new(), false));
                 }
-                Event::End(e) if e.local_name().as_ref() == "definedName" => {
+                XmlEvent::End(e) if xml::local_of_name(e) == "definedName" => {
                     if let Some(c) = current.take() {
                         names.push(c);
                     }
                 }
-                Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) => {
+                XmlEvent::Text(_) | XmlEvent::CData(_) => {
                     if let Some((_, t, truncated)) = current.as_mut()
                         && push_event_capped(t, &item.event, MAX_FORMULA_BYTES)
                     {
@@ -1116,19 +1119,19 @@ fn worksheet(
         let mut current: Option<(String, bool)> = None;
         while let Some(item) = r.next_item().map_err(err)? {
             match &item.event {
-                Event::Start(e) if xml::local_name(e) == "f" => {
+                XmlEvent::Start(e) if xml::local_name(e) == "f" => {
                     current = Some((String::new(), false));
                 }
-                Event::Empty(e) if xml::local_name(e) == "f" => {
+                XmlEvent::Empty(e) if xml::local_name(e) == "f" => {
                     flags.push((false, false, String::new()));
                 }
-                Event::End(e) if e.local_name().as_ref() == "f" => {
+                XmlEvent::End(e) if xml::local_of_name(e) == "f" => {
                     if let Some((f, truncated)) = current.take() {
                         let dangerous = truncated || !formulas::assess(&f).is_empty();
                         flags.push((dangerous, truncated, f));
                     }
                 }
-                Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) => {
+                XmlEvent::Text(_) | XmlEvent::CData(_) => {
                     if let Some((f, truncated)) = current.as_mut()
                         && push_event_capped(f, &item.event, MAX_FORMULA_BYTES)
                     {
@@ -1202,15 +1205,15 @@ fn slide(
         let mut open: Vec<usize> = Vec::new();
         while let Some(item) = r.next_item().map_err(err)? {
             match &item.event {
-                Event::Start(e) if xml::local_name(e) == "graphicFrame" => {
+                XmlEvent::Start(e) if xml::local_name(e) == "graphicFrame" => {
                     open.push(frames.len());
                     frames.push(false);
                 }
-                Event::Empty(e) if xml::local_name(e) == "graphicFrame" => frames.push(false),
-                Event::End(e) if e.local_name().as_ref() == "graphicFrame" => {
+                XmlEvent::Empty(e) if xml::local_name(e) == "graphicFrame" => frames.push(false),
+                XmlEvent::End(e) if xml::local_of_name(e) == "graphicFrame" => {
                     open.pop();
                 }
-                Event::Start(e) | Event::Empty(e) if xml::local_name(e) == "oleObj" => {
+                XmlEvent::Start(e) | XmlEvent::Empty(e) if xml::local_name(e) == "oleObj" => {
                     for &i in &open {
                         if let Some(f) = frames.get_mut(i) {
                             *f = true;
@@ -1381,7 +1384,7 @@ fn vml(
 ) -> Result<String, SanitizeError> {
     let mut ns_stack: Vec<Vec<(String, String)>> = Vec::new();
     rewrite(src, limits, |item, _| {
-        if matches!(item.event, Event::End(_)) {
+        if matches!(item.event, XmlEvent::End(_)) {
             ns_stack.pop();
             return Ok(Action::Keep);
         }

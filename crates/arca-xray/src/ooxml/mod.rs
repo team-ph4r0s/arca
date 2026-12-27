@@ -8,9 +8,8 @@ mod word;
 
 use std::collections::BTreeMap;
 
-use arca_container::xml;
+use arca_container::xml::{self, StartTag};
 use arca_container::zip::{ZipArchive, ZipEntry};
-use quick_xml::events::BytesStart;
 
 use crate::format::{FileFormat, opc_format_from_content_type};
 use crate::report::{
@@ -776,7 +775,7 @@ struct ContentTypesVisitor<'a> {
 }
 
 impl Visitor for ContentTypesVisitor<'_> {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "Default" => {
                 if let (Some(ext), Some(ct)) =
@@ -806,7 +805,7 @@ impl Visitor for ContentTypesVisitor<'_> {
 /// `ContentType`). If a same-named attribute with another prefix is present as well, the
 /// unprefixed one wins: it is the one a conforming reader looks at. The collision itself is
 /// reported by the XML walker.
-pub(crate) fn plain_attr(e: &BytesStart<'_>, local: &str) -> Option<String> {
+pub(crate) fn plain_attr(e: &StartTag<'_>, local: &str) -> Option<String> {
     match xml::attr_ns(e, None, local) {
         xml::AttrLookup::Found(v) | xml::AttrLookup::OtherPrefix(v) => Some(v),
         xml::AttrLookup::Collision { preferred } => preferred.or_else(|| xml::attr(e, local)),
@@ -819,7 +818,7 @@ struct RelsVisitor {
 }
 
 impl Visitor for RelsVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         if xml::local_name(e) == "Relationship" {
             // Every attribute that could be taken for `TargetMode` counts: a reader may look at
             // either, and "external" is the safe answer.
@@ -842,7 +841,7 @@ struct VbaDataVisitor {
 }
 
 impl Visitor for VbaDataVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         if let Some(m) = xml::attr(e, "macroName")
             && !self.macros.contains(&m)
             && self.macros.len() < 64
@@ -858,7 +857,7 @@ struct RibbonVisitor {
 }
 
 impl Visitor for RibbonVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         for (k, v) in xml::attrs(e) {
             let local = xml::split_qname(&k).1;
             let is_cb = local == "onLoad"
@@ -881,7 +880,7 @@ struct ActiveXVisitor {
 }
 
 impl Visitor for ActiveXVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         if self.classid.is_none()
             && let Some(c) = xml::attr(e, "classid")
         {
@@ -895,7 +894,7 @@ struct SvgVisitor {
 }
 
 impl Visitor for SvgVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         let local = xml::local_name(e).to_ascii_lowercase();
         if matches!(local.as_str(), "script" | "foreignobject" | "iframe" | "embed" | "object") {
             ctx.report.add(
@@ -954,7 +953,7 @@ struct WebExtensionVisitor {
 }
 
 impl Visitor for WebExtensionVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "reference" | "alternateReference" => {
                 let id = xml::attr(e, "id").unwrap_or_default();

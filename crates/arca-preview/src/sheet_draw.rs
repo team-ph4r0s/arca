@@ -149,22 +149,36 @@ struct Loaded {
     policy_reveal: bool,
 }
 
-/// The grid of the sheet at `index` among `metas` out of the reading view.
-fn take_grid(sections: Vec<Section>, metas: &[Meta], index: usize) -> Option<Grid> {
-    let mut sheets: Vec<Section> =
-        sections.into_iter().filter(|s| s.kind == SectionKind::Sheet).collect();
+/// Takes the grid for sheet `index` (among `metas`) from pre-filtered sheet sections.
+fn take_sheet_grid(
+    sheets: &mut [Section],
+    metas: &[Meta],
+    index: usize,
+    sheet_names: Option<&[String]>,
+) -> Option<Grid> {
     let at = if sheets.len() == metas.len() {
         index
     } else {
         // Some sheet was left out of the reading view: find this one by its name.
         let name = clean_name(&metas.get(index)?.name);
-        sheets.iter().position(|s| clean_name(&s.name) == name)?
+        if let Some(names) = sheet_names {
+            names.iter().position(|n| *n == name)?
+        } else {
+            sheets.iter().position(|s| clean_name(&s.name) == name)?
+        }
     };
     let sec = sheets.get_mut(at)?;
     std::mem::take(&mut sec.blocks).into_iter().find_map(|b| match b {
         Block::Grid(g) => Some(g),
         _ => None,
     })
+}
+
+/// The grid of the sheet at `index` among `metas` out of the reading view.
+fn take_grid(sections: Vec<Section>, metas: &[Meta], index: usize) -> Option<Grid> {
+    let mut sheets: Vec<Section> =
+        sections.into_iter().filter(|s| s.kind == SectionKind::Sheet).collect();
+    take_sheet_grid(&mut sheets, metas, index, None)
 }
 
 fn load(data: &[u8], sheet: usize, policy: &PreviewPolicy) -> Result<Loaded, PreviewError> {
@@ -218,6 +232,49 @@ pub fn page_count(data: &[u8], sheet: usize, policy: &PreviewPolicy) -> Result<u
 /// Most sheets that are counted to number the pages of one workbook.
 const MAX_FLAT_SHEETS: usize = 256;
 
+/// Parsed workbook state reused across every sheet when paginating a whole workbook.
+enum WorkbookReader<'a> {
+    Xlsx { pkg: Box<crate::opc::Package<'a>>, ctx: Box<xlsx::WorkbookContext> },
+    Ods { metas: Vec<Meta>, styles: Styles, layouts: Vec<(usize, Layout)> },
+    Xls { ctx: Box<xls::WorkbookContext> },
+}
+
+/// Accumulates total workbook pages and paints `target_index` when its sheet is visited.
+struct WorkbookPass {
+    sheets: Vec<Section>,
+    sheet_names: Option<Vec<String>>,
+    reveal: bool,
+    target_index: usize,
+    total: usize,
+    painted_page: Option<PageModel>,
+}
+
+impl WorkbookPass {
+    fn visit(&mut self, metas: &[Meta], meta_idx: usize, layout: Layout, styles: &Styles) {
+        let grid = take_sheet_grid(&mut self.sheets, metas, meta_idx, self.sheet_names.as_deref());
+        let sheet = assemble(layout, styles, grid, self.reveal);
+        let pages = paginate(&sheet);
+        let count = pages.count;
+        if self.painted_page.is_none()
+            && self.target_index >= self.total
+            && self.target_index - self.total < count
+        {
+            let local = self.target_index - self.total;
+            let painted = paint::paint(&sheet, styles, &pages, local);
+            self.painted_page = Some(PageModel {
+                width: pages.width,
+                height: pages.height,
+                index: u32::try_from(self.target_index).unwrap_or(u32::MAX),
+                pages: 0,
+                prims: painted.prims,
+                truncated: painted.truncated,
+                approximate: painted.approximate,
+            });
+        }
+        self.total = self.total.saturating_add(count);
+    }
+}
+
 /// Draws page `index` (from 0) of a whole workbook: the pages of its sheets one after another, in
 /// the order of [`sheet_list`]. `pages` of the result is the number of pages of the workbook.
 ///
@@ -229,25 +286,77 @@ pub fn render_workbook_page(
     index: usize,
     policy: &PreviewPolicy,
 ) -> Result<PageModel, PreviewError> {
-    let list = sheet_list(data, policy)?;
-    let mut counts: Vec<usize> = Vec::new();
-    let mut total = 0usize;
-    for sheet in 0..list.sheets.len().min(MAX_FLAT_SHEETS) {
-        let n = page_count(data, sheet, policy).map_or(0, |n| n as usize);
-        counts.push(n);
-        total = total.saturating_add(n);
-    }
-    let mut rest = index;
-    for (sheet, n) in counts.iter().enumerate() {
-        if rest < *n {
-            let mut page = render_sheet_page(data, sheet, rest, policy)?.page;
-            page.index = u32::try_from(index).unwrap_or(u32::MAX);
-            page.pages = u32::try_from(total).unwrap_or(u32::MAX);
-            return Ok(page);
+    check_size(data, policy)?;
+    let doc = detect::open(data, policy)?;
+    let reveal = policy.reveal_hidden;
+    let mut all = policy.clone();
+    all.reveal_hidden = true;
+    let (reader, preview) = match doc {
+        Doc::Opc { mut pkg, format } if is_xlsx(format) => {
+            let ctx = xlsx::prepare(&mut pkg, reveal)?;
+            let mut sink = Sink::new(&all);
+            crate::xlsx::extract(&mut pkg, &mut sink)?;
+            (WorkbookReader::Xlsx { pkg: Box::new(pkg), ctx: Box::new(ctx) }, sink.finish(format))
         }
-        rest -= *n;
+        Doc::Odf { mut pkg, format: format @ FileFormat::Ods } => {
+            let (metas, styles, layouts) = ods::read_all(&mut pkg, reveal)?;
+            let mut sink = Sink::new(&all);
+            crate::odf::extract(&mut pkg, &mut sink, format)?;
+            (WorkbookReader::Ods { metas, styles, layouts }, sink.finish(format))
+        }
+        Doc::Cfb { cf, format: format @ FileFormat::Xls } => {
+            let ctx = xls::prepare(&cf, reveal)?;
+            let mut sink = Sink::new(&all);
+            crate::xls::extract(&cf, &mut sink)?;
+            (WorkbookReader::Xls { ctx: Box::new(ctx) }, sink.finish(format))
+        }
+        other => return Err(PreviewError::Unsupported(doc_format(&other))),
+    };
+    let sheets: Vec<Section> =
+        preview.sections.into_iter().filter(|s| s.kind == SectionKind::Sheet).collect();
+    let metas_len = match &reader {
+        WorkbookReader::Xlsx { ctx, .. } => ctx.metas.len(),
+        WorkbookReader::Ods { metas, .. } => metas.len(),
+        WorkbookReader::Xls { ctx } => ctx.metas.len(),
+    };
+    let sheet_names = (sheets.len() != metas_len)
+        .then(|| sheets.iter().map(|s| clean_name(&s.name)).collect::<Vec<_>>());
+    let mut pass = WorkbookPass {
+        sheets,
+        sheet_names,
+        reveal,
+        target_index: index,
+        total: 0,
+        painted_page: None,
+    };
+    match reader {
+        WorkbookReader::Xlsx { mut pkg, ctx } => {
+            let limit = ctx.shown_indices.len().min(MAX_FLAT_SHEETS);
+            for shown in 0..limit {
+                let Some(&meta_idx) = ctx.shown_indices.get(shown) else { continue };
+                let Ok(layout) = ctx.read_sheet(&mut pkg, shown) else { continue };
+                pass.visit(&ctx.metas, meta_idx, layout, &ctx.styles);
+            }
+        }
+        WorkbookReader::Ods { metas, styles, layouts } => {
+            for (meta_idx, layout) in layouts.into_iter().take(MAX_FLAT_SHEETS) {
+                pass.visit(&metas, meta_idx, layout, &styles);
+            }
+        }
+        WorkbookReader::Xls { ctx } => {
+            let limit = ctx.shown_indices.len().min(MAX_FLAT_SHEETS);
+            for shown in 0..limit {
+                let Some(&meta_idx) = ctx.shown_indices.get(shown) else { continue };
+                let Some(layout) = ctx.read_sheet(shown) else { continue };
+                pass.visit(&ctx.metas, meta_idx, layout, &ctx.styles);
+            }
+        }
     }
-    Err(PreviewError::Malformed("the workbook has no such page".into()))
+    let Some(mut page) = pass.painted_page else {
+        return Err(PreviewError::Malformed("the workbook has no such page".into()));
+    };
+    page.pages = u32::try_from(pass.total).unwrap_or(u32::MAX);
+    Ok(page)
 }
 
 fn notices_of(sheet: &Sheet, pages: &Pages, reveal: bool, painted_truncated: bool) -> Vec<Notice> {

@@ -123,6 +123,25 @@ impl Deco {
             }),
         }
     }
+
+    fn emit_owned(self, dx: f32, dy: f32, out: &mut Vec<Prim>) {
+        match self {
+            Self::Text { x, y, size, width, bits, color, text } => out.push(Prim::Text {
+                x: x + dx,
+                y: y + dy,
+                size,
+                angle: 0.0,
+                width,
+                style: bits,
+                color,
+                text,
+            }),
+            Self::Image { x, y, w, h, label, id } => {
+                out.push(Prim::Image { m: [w, 0.0, 0.0, h, x + dx, y + dy], label, id })
+            }
+            other => other.emit(dx, dy, out),
+        }
+    }
 }
 
 /// One laid-out line: its height and what is drawn in it.
@@ -206,11 +225,11 @@ fn role_size(role: ParaStyle, base: f32) -> (f32, bool) {
     }
 }
 
-fn pieces(p: &Paragraph, base: f32) -> Vec<Piece> {
+fn pieces(p: &Paragraph, base: f32, force_bold: bool) -> Vec<Piece> {
     let (para_size, para_bold) = role_size(p.style, base);
     let mut out = Vec::new();
     for run in &p.runs {
-        push_run(run, p.style, para_size, para_bold, &mut out);
+        push_run(run, p.style, para_size, para_bold || force_bold, &mut out);
     }
     out
 }
@@ -268,15 +287,20 @@ fn push_run(run: &Run, role: ParaStyle, para_size: f32, para_bold: bool, out: &m
         shift: 0,
     };
     let bg = highlight(run.bg, color);
-    let mut word = String::new();
-    let flush = |word: &mut String, space: bool, out: &mut Vec<Piece>| {
-        if word.is_empty() {
+    let mut space_w: Option<f32> = None;
+    let mut flush = |start: &mut Option<usize>, end: usize, space: bool, out: &mut Vec<Piece>| {
+        let Some(from) = start.take() else { return };
+        let Some(slice) = run.text.get(from..end) else { return };
+        if slice.is_empty() {
             return;
         }
-        let text = std::mem::take(word);
-        let width = text_width(&text, &rs) as f32;
+        let width = if space && slice == " " {
+            *space_w.get_or_insert_with(|| text_width(" ", &rs) as f32)
+        } else {
+            text_width(slice, &rs) as f32
+        };
         out.push(Piece {
-            text,
+            text: slice.to_owned(),
             width,
             size,
             bits,
@@ -291,10 +315,11 @@ fn push_run(run: &Run, role: ParaStyle, para_size: f32, para_bold: bool, out: &m
             gap: 0.0,
         });
     };
+    let mut start: Option<usize> = None;
     let mut in_space = false;
-    for c in run.text.chars() {
+    for (i, c) in run.text.char_indices() {
         if c == '\n' {
-            flush(&mut word, in_space, out);
+            flush(&mut start, i, in_space, out);
             out.push(Piece {
                 text: String::new(),
                 width: 0.0,
@@ -315,7 +340,7 @@ fn push_run(run: &Run, role: ParaStyle, para_size: f32, para_bold: bool, out: &m
         }
         if c == '\t' {
             // The width of a tab is set when the line is filled, from the tab stops.
-            flush(&mut word, in_space, out);
+            flush(&mut start, i, in_space, out);
             in_space = false;
             out.push(Piece {
                 text: String::new(),
@@ -336,12 +361,14 @@ fn push_run(run: &Run, role: ParaStyle, para_size: f32, para_bold: bool, out: &m
         }
         let ws = c == ' ' || c == '\u{a0}';
         if ws != in_space {
-            flush(&mut word, in_space, out);
+            flush(&mut start, i, in_space, out);
             in_space = ws;
         }
-        word.push(c);
+        if start.is_none() {
+            start = Some(i);
+        }
     }
-    flush(&mut word, in_space, out);
+    flush(&mut start, run.text.len(), in_space, out);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -386,18 +413,31 @@ fn tab_piece(from: &Piece, width: f32, leader: u8) -> Piece {
         3 => '_',
         _ => ' ',
     };
-    let mut piece =
-        Piece { width, text: String::new(), tab: true, fixed: true, gap: 0.0, ..from.clone() };
-    piece.underline = false;
-    piece.strike = false;
-    piece.bg = 0;
+    let mut piece = Piece {
+        text: String::new(),
+        width,
+        size: from.size,
+        bits: from.bits,
+        color: from.color,
+        bg: 0,
+        underline: false,
+        strike: false,
+        space: false,
+        br: false,
+        tab: true,
+        fixed: true,
+        gap: 0.0,
+    };
     if leader != 0 && width > 3.0 {
         let rs = RunStyle::plain(f64::from(from.size), from.color);
-        let unit = text_width(&ch.to_string(), &rs) as f32;
+        let mut buf = [0u8; 4];
+        let ch_s = ch.encode_utf8(&mut buf);
+        let unit = text_width(ch_s, &rs) as f32;
         if unit > 0.1 {
             let n = (width / unit).floor().clamp(0.0, 2_000.0);
             if n >= 1.0 {
-                piece.text = ch.to_string().repeat(usize::try_from(n as i32).unwrap_or(0));
+                let count = usize::try_from(n as i32).unwrap_or(0);
+                piece.text = std::iter::repeat_n(ch, count).collect();
                 piece.gap = width - n * unit;
             }
         }
@@ -407,6 +447,10 @@ fn tab_piece(from: &Piece, width: f32, leader: u8) -> Piece {
 
 /// Lays out one paragraph in the column `[x0, x0 + width]`.
 fn layout_para(p: &Paragraph, x0: f32, width: f32, base: f32) -> ParaBox {
+    layout_para_styled(p, x0, width, base, false)
+}
+
+fn layout_para_styled(p: &Paragraph, x0: f32, width: f32, base: f32, force_bold: bool) -> ParaBox {
     let (size, _) = role_size(p.style, base);
     let spacing = if p.line_spacing == 0 { 1.0 } else { f32::from(p.line_spacing) / 100.0 };
     let marker_indent = if p.marker.is_empty() { 0.0 } else { 18.0 * f32::from(p.level.max(1)) };
@@ -422,7 +466,7 @@ fn layout_para(p: &Paragraph, x0: f32, width: f32, base: f32) -> ParaBox {
         _ => (0.0, size * 0.45),
     };
 
-    let all = pieces(p, base);
+    let mut iter = pieces(p, base, force_bold).into_iter();
     let mut lines: Vec<LineBox> = Vec::new();
     let mut cur: Vec<Piece> = Vec::new();
     let mut cur_w = 0.0f32;
@@ -437,13 +481,12 @@ fn layout_para(p: &Paragraph, x0: f32, width: f32, base: f32) -> ParaBox {
         }
         let start = text_left + if *first { first_shift } else { 0.0 };
         let line = build_line(items, start, *w, avail, p.align, last, spacing, size);
-        items.clear();
         *w = 0.0;
         *first = false;
         line
     };
 
-    for (idx, piece) in all.iter().cloned().enumerate() {
+    while let Some(piece) = iter.next() {
         if piece.br {
             lines.push(finish(&mut cur, &mut cur_w, true, &mut first));
             continue;
@@ -451,7 +494,7 @@ fn layout_para(p: &Paragraph, x0: f32, width: f32, base: f32) -> ParaBox {
         if piece.tab {
             let rel = indent + if first { first_shift } else { 0.0 } + cur_w;
             let (pos, kind, leader) = next_stop(&p.tabs, rel);
-            let rest = all.get(idx + 1..).unwrap_or(&[]);
+            let rest = iter.as_slice();
             let width = match kind {
                 1 => pos - rel - after_tab(rest, false) / 2.0,
                 2 => pos - rel - after_tab(rest, false),
@@ -513,27 +556,80 @@ fn layout_para(p: &Paragraph, x0: f32, width: f32, base: f32) -> ParaBox {
 /// A word split into pieces no wider than `limit`.
 fn cut_word(p: &Piece, limit: f32) -> Vec<Piece> {
     let mut out = Vec::new();
-    let mut text = String::new();
+    let mut start = 0usize;
     let mut w = 0.0f32;
     let rs = RunStyle::plain(f64::from(p.size), p.color);
-    for c in p.text.chars() {
-        let cw = text_width(c.encode_utf8(&mut [0u8; 4]), &rs) as f32;
-        if w + cw > limit && !text.is_empty() {
-            out.push(Piece { text: std::mem::take(&mut text), width: w, ..p.clone() });
+    let make = |text: String, width: f32| Piece {
+        text,
+        width,
+        size: p.size,
+        bits: p.bits,
+        color: p.color,
+        bg: p.bg,
+        underline: p.underline,
+        strike: p.strike,
+        space: p.space,
+        br: p.br,
+        tab: p.tab,
+        fixed: p.fixed,
+        gap: p.gap,
+    };
+    let mut buf = [0u8; 4];
+    for (i, c) in p.text.char_indices() {
+        let cw = text_width(c.encode_utf8(&mut buf), &rs) as f32;
+        if w + cw > limit
+            && i > start
+            && let Some(slice) = p.text.get(start..i)
+        {
+            out.push(make(slice.to_owned(), w));
+            start = i;
             w = 0.0;
         }
-        text.push(c);
         w += cw;
     }
-    if !text.is_empty() {
-        out.push(Piece { text, width: w, ..p.clone() });
+    if start < p.text.len()
+        && let Some(slice) = p.text.get(start..)
+    {
+        out.push(make(slice.to_owned(), w));
     }
     out
 }
 
+#[derive(Clone, Copy)]
+struct RunKey {
+    size: f32,
+    bits: u8,
+    color: u32,
+    bg: u32,
+    underline: bool,
+    strike: bool,
+}
+
+impl RunKey {
+    fn of(p: &Piece) -> Self {
+        Self {
+            size: p.size,
+            bits: p.bits,
+            color: p.color,
+            bg: p.bg,
+            underline: p.underline,
+            strike: p.strike,
+        }
+    }
+
+    fn same(self, p: &Piece) -> bool {
+        self.size.to_bits() == p.size.to_bits()
+            && self.bits == p.bits
+            && self.color == p.color
+            && self.bg == p.bg
+            && self.underline == p.underline
+            && self.strike == p.strike
+    }
+}
+
 #[allow(clippy::too_many_arguments, reason = "one line needs all of these")]
 fn build_line(
-    items: &[Piece],
+    items: &mut Vec<Piece>,
     start: f32,
     width: f32,
     avail: f32,
@@ -542,11 +638,17 @@ fn build_line(
     spacing: f32,
     base_size: f32,
 ) -> LineBox {
-    let biggest = items.iter().map(|i| i.size).fold(0.0f32, f32::max);
+    let mut biggest = 0.0f32;
+    let mut spaces = 0usize;
+    for i in items.iter() {
+        biggest = biggest.max(i.size);
+        if i.space {
+            spaces += 1;
+        }
+    }
     let size = if biggest > 0.0 { biggest } else { base_size };
     let h = size * 1.22 * spacing;
     let baseline = size * 0.95 + (h - size * 1.22).max(0.0);
-    let spaces = items.iter().filter(|i| i.space).count();
     let free = (avail - width).max(0.0);
     let (mut x, extra) = match align {
         Align::Start => (start, 0.0),
@@ -557,8 +659,8 @@ fn build_line(
     };
     let mut decos: Vec<Deco> = Vec::new();
     // Neighbours with one look are one run of text.
-    let mut run: Option<(f32, f32, &Piece, String)> = None;
-    let flush = |run: &mut Option<(f32, f32, &Piece, String)>, decos: &mut Vec<Deco>| {
+    let mut run: Option<(f32, f32, RunKey, String)> = None;
+    let flush = |run: &mut Option<(f32, f32, RunKey, String)>, decos: &mut Vec<Deco>| {
         if let Some((rx, rw, p, text)) = run.take() {
             if p.bg != 0 {
                 decos.push(Deco::Rect {
@@ -601,7 +703,7 @@ fn build_line(
             }
         }
     };
-    for item in items {
+    for item in items.drain(..) {
         let w = item.width + if item.space { extra } else { 0.0 };
         if item.fixed {
             flush(&mut run, &mut decos);
@@ -613,20 +715,13 @@ fn build_line(
                     width: (w - item.gap).max(0.0),
                     bits: item.bits,
                     color: item.color,
-                    text: item.text.clone(),
+                    text: item.text,
                 });
             }
             x += w;
             continue;
         }
-        let same = run.as_ref().is_some_and(|(_, _, p, _)| {
-            p.size.to_bits() == item.size.to_bits()
-                && p.bits == item.bits
-                && p.color == item.color
-                && p.bg == item.bg
-                && p.underline == item.underline
-                && p.strike == item.strike
-        });
+        let same = run.as_ref().is_some_and(|(_, _, key, _)| key.same(&item));
         if same {
             if let Some((_, rw, _, text)) = run.as_mut() {
                 *rw += w;
@@ -634,7 +729,8 @@ fn build_line(
             }
         } else {
             flush(&mut run, &mut decos);
-            run = Some((x, w, item, item.text.clone()));
+            let key = RunKey::of(&item);
+            run = Some((x, w, key, item.text));
         }
         x += w;
     }
@@ -841,18 +937,19 @@ impl Pager {
     }
 
     /// Puts a paragraph on the page(s), a line at a time.
-    fn put_para(&mut self, b: &ParaBox, x0: f32, width: f32) {
+    fn put_para(&mut self, mut b: ParaBox, x0: f32, width: f32) {
         if self.y > self.top() {
             self.y += b.before;
         }
         let mut seg_top = self.y;
         let mut seg_open = false;
-        for line in &b.lines {
+        let lines = std::mem::take(&mut b.lines);
+        for line in lines {
             if self.full() {
                 return;
             }
             if self.y + line.h > self.bottom() && self.y > self.top() {
-                self.close_border(b, x0, width, seg_top);
+                self.close_border(&b, x0, width, seg_top);
                 self.page_break();
                 if self.full() {
                     return;
@@ -861,13 +958,13 @@ impl Pager {
             }
             seg_open = true;
             let dx = self.dx();
-            for d in &line.decos {
-                d.emit(dx, self.y, &mut self.cur);
+            for d in line.decos {
+                d.emit_owned(dx, self.y, &mut self.cur);
             }
             self.y += line.h;
         }
         if seg_open {
-            self.close_border(b, x0, width, seg_top);
+            self.close_border(&b, x0, width, seg_top);
         }
         self.y += b.after;
     }
@@ -887,7 +984,7 @@ impl Pager {
                 fill: 0,
                 stroke: b.border,
             }
-            .emit(dx, 0.0, &mut self.cur);
+            .emit_owned(dx, 0.0, &mut self.cur);
         } else {
             Deco::Rect {
                 x: b.text_left - 7.0,
@@ -897,7 +994,7 @@ impl Pager {
                 fill: b.border,
                 stroke: 0,
             }
-            .emit(dx, 0.0, &mut self.cur);
+            .emit_owned(dx, 0.0, &mut self.cur);
         }
     }
 
@@ -934,7 +1031,11 @@ impl Pager {
         }
         let label = if info.alt.is_empty() { info.media.clone() } else { info.alt.clone() };
         let dx = self.dx();
-        Deco::Image { x: x0, y: 0.0, w, h, label, id: info.id }.emit(dx, self.y, &mut self.cur);
+        Deco::Image { x: x0, y: 0.0, w, h, label, id: info.id }.emit_owned(
+            dx,
+            self.y,
+            &mut self.cur,
+        );
         self.y += h + 6.0;
     }
 
@@ -963,13 +1064,8 @@ impl Pager {
                     .paras
                     .iter()
                     .map(|p| {
-                        let mut p = p.clone();
-                        if cell.header {
-                            for r in &mut p.runs {
-                                r.style |= style::BOLD;
-                            }
-                        }
-                        layout_para(&p, cx + PAD, (cw - 2.0 * PAD).max(20.0), base)
+                        let cw_inner = (cw - 2.0 * PAD).max(20.0);
+                        layout_para_styled(p, cx + PAD, cw_inner, base, cell.header)
                     })
                     .collect();
                 let h: f32 = boxes
@@ -989,21 +1085,21 @@ impl Pager {
             }
             let top = self.y;
             let dx = self.dx();
-            for (cx, cw, boxes, header) in &laid {
+            for (cx, cw, boxes, header) in laid {
                 Deco::Rect {
-                    x: *cx,
+                    x: cx,
                     y: 0.0,
-                    w: *cw,
+                    w: cw,
                     h: height,
-                    fill: if *header { 0xFFEE_EEEE } else { 0 },
+                    fill: if header { 0xFFEE_EEEE } else { 0 },
                     stroke: 0xFF99_9999,
                 }
-                .emit(dx, top, &mut self.cur);
+                .emit_owned(dx, top, &mut self.cur);
                 let mut y = top + PAD;
                 for b in boxes {
-                    for line in &b.lines {
-                        for d in &line.decos {
-                            d.emit(dx, y, &mut self.cur);
+                    for line in b.lines {
+                        for d in line.decos {
+                            d.emit_owned(dx, y, &mut self.cur);
                         }
                         y += line.h;
                     }
@@ -1025,14 +1121,14 @@ impl Pager {
             match block {
                 Block::Para(p) => {
                     let b = layout_para(p, x0, width, base);
-                    self.put_para(&b, x0, width);
+                    self.put_para(b, x0, width);
                 }
                 Block::Table(t) => self.put_table(t, x0, width, base),
                 Block::Grid(g) => {
                     // A spreadsheet grid inside a text document: its size is said, not drawn.
                     let note = Paragraph::plain(&format!("[table {} x {}]", g.rows.len(), g.cols));
                     let b = layout_para(&note, x0, width, base);
-                    self.put_para(&b, x0, width);
+                    self.put_para(b, x0, width);
                 }
                 Block::Image(info) => self.put_picture(info, x0, width),
                 Block::Rule => {
@@ -1059,13 +1155,10 @@ fn text_pages(
     p: &Preview,
     natural: HashMap<u32, (u32, u32)>,
 ) -> (Vec<Vec<Prim>>, bool, (f32, f32)) {
-    let setup = p
-        .sections
-        .iter()
-        .find(|s| s.kind == SectionKind::Body)
-        .map(|s| s.page.clone())
-        .unwrap_or_default();
-    let mut pager = Pager::for_page(&setup, BODY);
+    let default_setup = PageSetup::default();
+    let setup =
+        p.sections.iter().find(|s| s.kind == SectionKind::Body).map_or(&default_setup, |s| &s.page);
+    let mut pager = Pager::for_page(setup, BODY);
     pager.natural = natural;
     let size = pager.size;
     for section in p.sections.iter().filter(|s| s.kind == SectionKind::Body) {
@@ -1083,20 +1176,25 @@ fn slide_page(section: &Section) -> (Vec<Prim>, bool) {
     let mut base = 20.0f32;
     let mut result: Option<Vec<Prim>> = None;
     let mut overflow = false;
+    let first_is_title = matches!(
+        section.blocks.first(),
+        Some(Block::Para(p)) if matches!(p.style, ParaStyle::Title | ParaStyle::Heading1)
+    );
+    let synthetic_title = (!first_is_title && !section.name.trim().is_empty()).then(|| {
+        let mut t = Paragraph::plain(section.name.trim());
+        t.style = ParaStyle::Title;
+        t
+    });
     for _ in 0..8 {
         let mut pager = Pager::new(SLIDE, SLIDE_MARGIN, true);
-        let first_is_title = matches!(
-            section.blocks.first(),
-            Some(Block::Para(p)) if matches!(p.style, ParaStyle::Title | ParaStyle::Heading1)
-        );
-        let mut blocks: Vec<Block> = Vec::new();
-        if !first_is_title && !section.name.trim().is_empty() {
-            let mut t = Paragraph::plain(section.name.trim());
-            t.style = ParaStyle::Title;
-            blocks.push(Block::Para(t));
+        if let Some(title) = &synthetic_title {
+            let w = pager.col_width();
+            let b = layout_para(title, SLIDE_MARGIN, w, base);
+            pager.put_para(b, SLIDE_MARGIN, w);
         }
-        blocks.extend(section.blocks.iter().cloned());
-        pager.blocks(&blocks, base);
+        if !pager.full() {
+            pager.blocks(&section.blocks, base);
+        }
         overflow = pager.overflow;
         let (mut pages, _) = pager.finish();
         let prims = if pages.is_empty() { Vec::new() } else { pages.remove(0) };
@@ -1116,7 +1214,7 @@ fn slide_page(section: &Section) -> (Vec<Prim>, bool) {
         fill: 0,
         stroke: 0xFFBB_BBBB,
     }
-    .emit(0.0, 0.0, &mut prims);
+    .emit_owned(0.0, 0.0, &mut prims);
     (prims, overflow)
 }
 

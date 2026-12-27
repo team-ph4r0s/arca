@@ -3,9 +3,8 @@
 
 use std::borrow::Cow;
 
-use arca_container::xml;
+use arca_container::xml::{self, StartTag};
 use arca_container::zip::ZipArchive;
-use quick_xml::events::BytesStart;
 
 use crate::format::{FileFormat, odf_format_from_mimetype};
 use crate::report::{
@@ -79,7 +78,7 @@ fn is_script_url(value: &str) -> bool {
 
 /// Cheap pre-filter on the raw attribute text: `false` means no attribute can be a script URL.
 /// Character references are let through because they can spell the URL out.
-fn may_hold_script_url(e: &BytesStart<'_>) -> bool {
+fn may_hold_script_url(e: &StartTag<'_>) -> bool {
     let raw = e.attributes_raw().as_bytes();
     memfind_ci(raw, b"script:").is_some()
         || memfind_ci(raw, b"macro:").is_some()
@@ -237,7 +236,7 @@ struct ManifestVisitor {
 }
 
 impl Visitor for ManifestVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "encryption-data" => self.encrypted += 1,
             "file-entry" => {
@@ -299,7 +298,7 @@ struct BasicVisitor {
 }
 
 impl Visitor for BasicVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         if xml::local_name(e) == "module" {
             self.name = xml::attr(e, "name").unwrap_or_default();
         }
@@ -337,7 +336,7 @@ struct ContentVisitor {
 }
 
 impl Visitor for ContentVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, anc: &Ancestors) {
         let local = xml::local_name(e);
         if matches!(local, "table-cell" | "covered-table-cell")
             || e.attributes_raw().contains("formula")
@@ -443,7 +442,7 @@ struct ConfigurationVisitor {
 }
 
 impl Visitor for ConfigurationVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         if !may_hold_script_url(e) {
             return;
         }
@@ -467,7 +466,7 @@ struct MetaVisitor {
 }
 
 impl Visitor for MetaVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         let local = xml::local_name(e);
         let key = match local {
             "generator" => Some(MetaKey::Generator),
@@ -595,7 +594,7 @@ struct SettingsVisitor {
 }
 
 impl Visitor for SettingsVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         if xml::local_name(e) == "config-item" {
             self.item = xml::attr(e, "name");
             self.text.clear();

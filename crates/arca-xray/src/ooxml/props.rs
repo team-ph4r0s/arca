@@ -3,8 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use arca_container::xml;
-use quick_xml::events::BytesStart;
+use arca_container::xml::{self, StartTag};
 
 use crate::report::{MetaKey, ThreatKind};
 use crate::xmlwalk::{self, Ancestors, Visitor};
@@ -19,7 +18,7 @@ struct LeafText {
 }
 
 impl Visitor for LeafText {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, empty: bool, anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, empty: bool, anc: &Ancestors) {
         if !empty && anc.len() == 1 {
             self.current = Some(xml::local_name(e).to_owned());
             self.text.clear();
@@ -121,7 +120,7 @@ struct CustomVisitor {
 }
 
 impl Visitor for CustomVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         if xml::local_name(e) == "property" {
             self.name = xml::attr(e, "name");
             self.value.clear();
@@ -163,7 +162,7 @@ pub(crate) fn custom(ctx: &mut Ctx<'_>, bytes: &[u8], loc: &str) -> Result<(), A
 struct LabelVisitor;
 
 impl Visitor for LabelVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         if xml::local_name(e) == "label" {
             let id = xml::attr(e, "id").unwrap_or_default();
             let site = xml::attr(e, "siteId").unwrap_or_default();
@@ -195,7 +194,7 @@ struct PeopleVisitor {
 }
 
 impl Visitor for PeopleVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "person" => {
                 if let Some(n) = xml::attr(e, "author").or_else(|| xml::attr(e, "displayName")) {
@@ -244,7 +243,7 @@ struct CommentsVisitor {
 }
 
 impl Visitor for CommentsVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "comment" | "cm" | "threadedComment" => {
                 self.comments += 1;

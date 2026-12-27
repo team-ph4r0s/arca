@@ -1,8 +1,7 @@
 //! SpreadsheetML: sheet visibility, Excel 4.0 macros, auto-open names,
 //! DDE and dangerous formulas, external links, data connections.
 
-use arca_container::xml;
-use quick_xml::events::BytesStart;
+use arca_container::xml::{self, StartTag};
 
 use super::Package;
 use crate::formulas;
@@ -52,7 +51,7 @@ struct WorkbookVisitor<'a> {
 }
 
 impl Visitor for WorkbookVisitor<'_> {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "sheet" => {
                 let name = xml::attr(e, "name").unwrap_or_default();
@@ -197,7 +196,7 @@ struct SheetVisitor {
 }
 
 impl Visitor for SheetVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "row" if xml::attr(e, "hidden").is_some_and(|v| v == "1" || v == "true") => {
                 self.hidden_rows += 1
@@ -289,7 +288,7 @@ struct MacroSheetVisitor {
 }
 
 impl Visitor for MacroSheetVisitor {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "c" => self.cell = xml::attr(e, "r").unwrap_or_default(),
             "f" => self.formula = Some(String::new()),
@@ -363,7 +362,7 @@ struct ExternalLinkVisitor {
 }
 
 impl Visitor for ExternalLinkVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "ddeLink" => {
                 let service = xml::attr(e, "ddeService").unwrap_or_default();
@@ -402,7 +401,7 @@ struct ConnectionsVisitor {
 }
 
 impl Visitor for ConnectionsVisitor {
-    fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _anc: &Ancestors) {
+    fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _anc: &Ancestors) {
         match xml::local_name(e) {
             "connection" => {
                 self.name = xml::attr(e, "name").unwrap_or_default();

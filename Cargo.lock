@@ -25,7 +25,6 @@ version = "0.8.1"
 dependencies = [
  "arca-digest",
  "miniz_oxide",
- "quick-xml",
  "zeroize",
 ]
 
@@ -35,7 +34,6 @@ version = "0.8.1"
 dependencies = [
  "arca-container",
  "arca-digest",
- "quick-xml",
 ]
 
 [[package]]
@@ -131,7 +129,6 @@ dependencies = [
  "arca-guest-xray",
  "arca-image",
  "miniz_oxide",
- "quick-xml",
 ]
 
 [[package]]

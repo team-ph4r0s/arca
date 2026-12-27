@@ -26,6 +26,18 @@ const MAX_CHAIN: usize = 16;
 const MAX_COPIES: u64 = 64;
 /// Most sheets listed.
 const MAX_SHEETS: usize = 4_096;
+/// Aggregate caps across all sheets in single-pass multi-sheet mode.
+const MAX_ALL_STYLED: usize = MAX_STYLED;
+const MAX_ALL_WIDE: usize = 400_000;
+const MAX_ALL_MERGES: usize = 200_000;
+const MAX_ALL_RUNS: usize = MAX_RUNS;
+const MAX_ALL_COLS: usize = 100_000;
+
+enum PickMode {
+    None,
+    One(usize),
+    All { max_sheets: usize },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Fam {
@@ -155,7 +167,7 @@ struct Tb {
 }
 
 struct OdsH {
-    want: Option<usize>,
+    mode: PickMode,
     reveal: bool,
     // Styles.
     styles: HashMap<(Fam, String), RawStyle>,
@@ -172,7 +184,12 @@ struct OdsH {
     metas: Vec<Meta>,
     shown: usize,
     tb: Option<Tb>,
-    picked: Option<(usize, Layout)>,
+    picked: Vec<(usize, Layout)>,
+    all_styled: usize,
+    all_wide: usize,
+    all_merges: usize,
+    all_rows: usize,
+    all_cols: usize,
     // What the cells use.
     out: Styles,
     xf_cache: HashMap<String, u32>,
@@ -180,9 +197,9 @@ struct OdsH {
 }
 
 impl OdsH {
-    fn new(want: Option<usize>, reveal: bool) -> Self {
+    fn new(mode: PickMode, reveal: bool) -> Self {
         Self {
-            want,
+            mode,
             reveal,
             styles: HashMap::new(),
             default_cell: RawStyle::default(),
@@ -197,10 +214,27 @@ impl OdsH {
             metas: Vec::new(),
             shown: 0,
             tb: None,
-            picked: None,
+            picked: Vec::new(),
+            all_styled: 0,
+            all_wide: 0,
+            all_merges: 0,
+            all_rows: 0,
+            all_cols: 0,
             out: default_styles(),
             xf_cache: HashMap::new(),
             nested: false,
+        }
+    }
+
+    fn all_mode(&self) -> bool {
+        matches!(self.mode, PickMode::All { .. })
+    }
+
+    fn want_sheet(&self, shown: usize) -> bool {
+        match self.mode {
+            PickMode::None => false,
+            PickMode::One(w) => shown == w,
+            PickMode::All { max_sheets } => shown < max_sheets,
         }
     }
 
@@ -528,7 +562,7 @@ impl Handler for OdsH {
                 }
                 let mine = self.shown;
                 self.shown += 1;
-                if self.want != Some(mine) {
+                if !self.want_sheet(mine) {
                     return Flow::SkipChildren;
                 }
                 let mut lay = Layout {
@@ -559,17 +593,23 @@ impl Handler for OdsH {
                 let rs = self.resolve(Fam::Row, &style);
                 let hidden = hidden_flag(tag);
                 let size = rs.row_h.and_then(|h| sane_size(h, MAX_ROW_PT));
+                let all_mode = self.all_mode();
+                let all_rows = self.all_rows;
                 if let Some(tb) = self.tb.as_mut() {
                     tb.col = 0;
                     tb.row_rep = rep;
                     tb.row_default =
                         tag.attr("default-cell-style-name").unwrap_or_default().into_owned();
-                    if (size.is_some() || hidden)
-                        && tb.row < MAX_ROWS
-                        && tb.lay.rows.len() < MAX_RUNS
-                    {
-                        let last = tb.row.saturating_add(rep - 1).min(MAX_ROWS - 1);
-                        tb.lay.rows.push(RawRun { first: tb.row, last, size, hidden });
+                    if (size.is_some() || hidden) && tb.row < MAX_ROWS {
+                        let within_cap = tb.lay.rows.len() < MAX_RUNS
+                            && (!all_mode
+                                || all_rows.saturating_add(tb.lay.rows.len()) < MAX_ALL_RUNS);
+                        if within_cap {
+                            let last = tb.row.saturating_add(rep - 1).min(MAX_ROWS - 1);
+                            tb.lay.rows.push(RawRun { first: tb.row, last, size, hidden });
+                        } else {
+                            tb.lay.truncated = true;
+                        }
                     }
                 }
             }
@@ -636,7 +676,14 @@ impl Handler for OdsH {
                 if self.depth == 0
                     && let Some(tb) = self.tb.take()
                 {
-                    self.picked = Some((tb.index, tb.lay));
+                    if self.all_mode() {
+                        self.all_styled = self.all_styled.saturating_add(tb.lay.styled.len());
+                        self.all_wide = self.all_wide.saturating_add(tb.lay.wide.len());
+                        self.all_merges = self.all_merges.saturating_add(tb.lay.merges.len());
+                        self.all_rows = self.all_rows.saturating_add(tb.lay.rows.len());
+                        self.all_cols = self.all_cols.saturating_add(tb.lay.cols.len());
+                    }
+                    self.picked.push((tb.index, tb.lay));
                 }
             }
             "spreadsheet" => self.in_body = false,
@@ -657,6 +704,8 @@ impl OdsH {
         let hidden = hidden_flag(tag);
         let size = cs.col_w.and_then(|w| sane_size(w, MAX_COL_PT));
         let default = tag.attr("default-cell-style-name").unwrap_or_default().into_owned();
+        let all_mode = self.all_mode();
+        let all_cols = self.all_cols;
         let Some(tb) = self.tb.as_mut() else { return };
         let first = tb.col_cursor;
         let last = first.saturating_add(rep - 1).min(MAX_COLS - 1);
@@ -664,7 +713,9 @@ impl OdsH {
         if first >= MAX_COLS {
             return;
         }
-        if (size.is_some() || hidden) && tb.lay.cols.len() < 20_000 {
+        let cols_ok = tb.lay.cols.len() < 20_000
+            && (!all_mode || all_cols.saturating_add(tb.lay.cols.len()) < MAX_ALL_COLS);
+        if (size.is_some() || hidden) && cols_ok {
             tb.lay.cols.push(RawRun { first, last, size, hidden });
         }
         if !default.is_empty() && tb.col_defaults.len() < 20_000 {
@@ -707,10 +758,14 @@ impl OdsH {
                 )
             })
             .flatten();
+        let all_mode = self.all_mode();
+        let (all_merges, all_styled, all_wide) = (self.all_merges, self.all_styled, self.all_wide);
         if let Some(m) = merge
             && let Some(tb) = self.tb.as_mut()
         {
-            if tb.lay.merges.len() < MAX_MERGES {
+            let merges_ok = tb.lay.merges.len() < MAX_MERGES
+                && (!all_mode || all_merges.saturating_add(tb.lay.merges.len()) < MAX_ALL_MERGES);
+            if merges_ok {
                 tb.lay.merges.push(m);
             } else {
                 tb.lay.truncated = true;
@@ -729,21 +784,30 @@ impl OdsH {
         if copies <= MAX_COPIES {
             for r in 0..row_rep {
                 for c in 0..reps {
-                    if tb.lay.styled.len() >= MAX_STYLED {
+                    let styled_ok = tb.lay.styled.len() < MAX_STYLED
+                        && (!all_mode
+                            || all_styled.saturating_add(tb.lay.styled.len()) < MAX_ALL_STYLED);
+                    if !styled_ok {
                         tb.lay.truncated = true;
                         return;
                     }
                     tb.lay.styled.push((row + r, col.saturating_add(c), xf));
                 }
             }
-        } else if visible && tb.lay.wide.len() < 200_000 {
-            tb.lay.wide.push(Wide {
-                r1: row,
-                r2: row.saturating_add(row_rep - 1).min(MAX_ROWS - 1),
-                c1: col,
-                c2: col.saturating_add(reps - 1).min(MAX_COLS - 1),
-                xf,
-            });
+        } else if visible {
+            let wide_ok = tb.lay.wide.len() < 200_000
+                && (!all_mode || all_wide.saturating_add(tb.lay.wide.len()) < MAX_ALL_WIDE);
+            if wide_ok {
+                tb.lay.wide.push(Wide {
+                    r1: row,
+                    r2: row.saturating_add(row_rep - 1).min(MAX_ROWS - 1),
+                    c1: col,
+                    c2: col.saturating_add(reps - 1).min(MAX_COLS - 1),
+                    xf,
+                });
+            } else {
+                tb.lay.truncated = true;
+            }
         }
     }
 }
@@ -753,6 +817,44 @@ fn read_part(pkg: &mut Package<'_>, name: &str) -> Result<Option<String>, Previe
     Ok(Some(pkg.decode(name, &bytes)?.into_owned()))
 }
 
+pub(super) type AllSheets = (Vec<Meta>, Styles, Vec<(usize, Layout)>);
+
+fn drive_ods(
+    pkg: &mut Package<'_>,
+    mode: PickMode,
+    reveal: bool,
+) -> Result<AllSheets, PreviewError> {
+    let content = read_part(pkg, "content.xml")?
+        .ok_or_else(|| PreviewError::Malformed("the package has no content.xml".into()))?;
+    let mut h = OdsH::new(mode, reveal);
+    if let Some(styles) = read_part(pkg, "styles.xml")? {
+        // A damaged styles part costs the looks it defines.
+        let _ = xml::drive(&styles, pkg.limits(), &mut h);
+    }
+    let res = xml::drive(&content, pkg.limits(), &mut h);
+    let truncated = res.is_err();
+    let nested = h.nested;
+    let metas = std::mem::take(&mut h.metas);
+    let mut styles = std::mem::take(&mut h.out);
+    if styles.fonts.is_empty() {
+        styles.fonts.push(Font::default());
+    }
+    let mut layouts = std::mem::take(&mut h.picked);
+    for (_, layout) in &mut layouts {
+        layout.truncated |= truncated;
+        if nested {
+            layout.notes.add("tables inside cells (not drawn)");
+        }
+    }
+    Ok((metas, styles, layouts))
+}
+
+/// Lists the sheets and reads the look of all shown sheets (up to [`super::MAX_FLAT_SHEETS`]) in
+/// a single pass over `styles.xml` and `content.xml`.
+pub(super) fn read_all(pkg: &mut Package<'_>, reveal: bool) -> Result<AllSheets, PreviewError> {
+    drive_ods(pkg, PickMode::All { max_sheets: super::MAX_FLAT_SHEETS }, reveal)
+}
+
 /// Lists the sheets and reads the look of the one at `want` (counted among the sheets that are
 /// shown: hidden ones only when `reveal`).
 pub(super) fn read(
@@ -760,30 +862,12 @@ pub(super) fn read(
     want: Option<usize>,
     reveal: bool,
 ) -> Result<Read, PreviewError> {
-    let content = read_part(pkg, "content.xml")?
-        .ok_or_else(|| PreviewError::Malformed("the package has no content.xml".into()))?;
-    let mut h = OdsH::new(want, reveal);
-    if let Some(styles) = read_part(pkg, "styles.xml")? {
-        // A damaged styles part costs the looks it defines.
-        let _ = xml::drive(&styles, pkg.limits(), &mut h);
-    }
-    let res = xml::drive(&content, pkg.limits(), &mut h);
-    if want.is_some() && h.picked.is_none() {
+    let mode = want.map_or(PickMode::None, PickMode::One);
+    let (metas, styles, layouts) = drive_ods(pkg, mode, reveal)?;
+    if want.is_some() && layouts.is_empty() {
         return Err(PreviewError::Malformed("the document has no such sheet".into()));
     }
-    let nested = h.nested;
-    let metas = std::mem::take(&mut h.metas);
-    let picked = h.picked.take().map(|(index, mut layout)| {
-        layout.truncated |= res.is_err();
-        if nested {
-            layout.notes.add("tables inside cells (not drawn)");
-        }
-        let mut styles = std::mem::take(&mut h.out);
-        if styles.fonts.is_empty() {
-            styles.fonts.push(Font::default());
-        }
-        Picked { index, styles, layout }
-    });
+    let picked = layouts.into_iter().next().map(|(index, layout)| Picked { index, styles, layout });
     Ok(Read { metas, picked })
 }
 

@@ -20,10 +20,9 @@ use std::collections::BTreeSet;
 
 use arca_container::InflateBudget;
 use arca_container::xml::rewrite::{Action, AttrAction, Context, rebuild_tag, rewrite};
-use arca_container::xml::{self, XmlError, XmlLimits};
+use arca_container::xml::{self, StartTag, XmlError, XmlEvent, XmlLimits};
 use arca_container::zip::ZipArchive;
 use arca_container::zip::writer::{Compression, ZipWriter};
-use quick_xml::events::{BytesStart, Event};
 
 use super::{ActionKind, SanitizeAction, SanitizeError, SanitizeOptions};
 use crate::format::{FileFormat, Magic, odf_format_from_mimetype, sniff};
@@ -72,7 +71,7 @@ fn classify_odf_ns(uri: &str) -> OdfNs {
     }
 }
 
-fn parse_xmlns(e: &BytesStart<'_>) -> Vec<(String, OdfNs)> {
+fn parse_xmlns(e: &StartTag<'_>) -> Vec<(String, OdfNs)> {
     if !e.attributes_raw().contains("xmlns") {
         return Vec::new();
     }
@@ -137,7 +136,7 @@ fn is_script_url(value: &str) -> bool {
         || v.starts_with("vbscript:")
 }
 
-fn may_hold_script_url(e: &BytesStart<'_>) -> bool {
+fn may_hold_script_url(e: &StartTag<'_>) -> bool {
     let raw = e.attributes_raw().as_bytes();
     memfind_ci(raw, b"script:").is_some()
         || memfind_ci(raw, b"macro:").is_some()
@@ -234,17 +233,16 @@ fn bad_href(href: &str) -> bool {
         || h.trim_start_matches("./").starts_with("../")
 }
 
-fn start_of<'a>(item: &'a xml::XmlItem<'_>) -> Option<(&'a BytesStart<'a>, bool)> {
+fn start_of<'a>(item: &'a xml::XmlItem<'_>) -> Option<(&'a StartTag<'a>, bool)> {
     match &item.event {
-        Event::Start(e) => Some((e, false)),
-        Event::Empty(e) => Some((e, true)),
+        XmlEvent::Start(e) => Some((e, false)),
+        XmlEvent::Empty(e) => Some((e, true)),
         _ => None,
     }
 }
 
-fn prefix_of(e: &BytesStart<'_>) -> Option<String> {
-    let name: &str = e.name().into_inner();
-    xml::split_qname(name).0.map(str::to_owned)
+fn prefix_of(e: &StartTag<'_>) -> Option<String> {
+    xml::split_qname(e.name()).0.map(str::to_owned)
 }
 
 type Act<'a> = &'a mut dyn FnMut(ActionKind, &str);
@@ -258,7 +256,7 @@ struct ElemState<'a, 's> {
     current_ns: &'a [(String, OdfNs)],
 }
 
-fn decide_element(e: &BytesStart<'_>, empty: bool, st: &ElemState<'_, '_>, act: Act<'_>) -> Action {
+fn decide_element(e: &StartTag<'_>, empty: bool, st: &ElemState<'_, '_>, act: Act<'_>) -> Action {
     let local = xml::local_name(e);
     let prefix = prefix_of(e);
     let prefix = prefix.as_deref();
@@ -434,7 +432,7 @@ fn xml_part(
             }
         }
         let Some((e, empty)) = start_of(item) else {
-            if let Event::PI(pi) = &item.event
+            if let XmlEvent::PI(pi) = &item.event
                 && pi.target().eq_ignore_ascii_case("xml-stylesheet")
             {
                 act(ActionKind::RemovedExternalReference, "xml-stylesheet");

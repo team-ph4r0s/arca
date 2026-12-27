@@ -7,8 +7,9 @@
 //! (which refuses both) is the right front end; the tree keeps what the checks need: element
 //! names, attributes and the concatenated text of each element.
 
-use arca_container::xml::{SecureXmlReader, XmlLimits, attrs, decode_xml_bytes, push_text};
-use quick_xml::events::{BytesStart, Event};
+use arca_container::xml::{
+    SecureXmlReader, StartTag, XmlEvent, XmlLimits, attrs, decode_xml_bytes, push_text,
+};
 
 /// One element.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -46,9 +47,9 @@ impl Element {
     }
 }
 
-fn open(e: &BytesStart<'_>) -> Element {
+fn open(e: &StartTag<'_>) -> Element {
     Element {
-        name: e.name().into_inner().to_owned(),
+        name: e.name().to_owned(),
         attrs: attrs(e),
         children: Vec::new(),
         text: String::new(),
@@ -76,9 +77,9 @@ pub fn parse(bytes: &[u8]) -> Result<Element, String> {
     let mut root: Option<Element> = None;
     while let Some(item) = reader.next_item().map_err(|e| e.to_string())? {
         match &item.event {
-            Event::Start(e) => stack.push(open(e)),
-            Event::Empty(e) => close(open(e), &mut stack, &mut root),
-            Event::End(_) => {
+            XmlEvent::Start(e) => stack.push(open(e)),
+            XmlEvent::Empty(e) => close(open(e), &mut stack, &mut root),
+            XmlEvent::End(_) => {
                 if let Some(el) = stack.pop() {
                     close(el, &mut stack, &mut root);
                 }
