@@ -172,18 +172,6 @@ public final class SettingsScreen extends Screen {
             }
         }), ui.fillWidth());
 
-        col.addView(ui.space(GROUP_GAP_DP));
-        col.addView(ui.divider());
-        col.addView(ui.space(GROUP_GAP_DP));
-        col.addView(ui.heading(ui.str(R.string.settings_reminders_title), Ui.LABEL));
-        col.addView(toggleRow(R.string.settings_reminders, R.string.settings_reminders_desc, Prefs.reminders(act),
-            new CompoundButton.OnCheckedChangeListener() {
-                @Override
-                public void onCheckedChanged(CompoundButton b, boolean on) {
-                    Prefs.setReminders(act, on);
-                }
-            }), ui.fillWidth());
-
         col.addView(ui.space(12));
         TextView net = ui.text(R.string.home_no_network, Ui.CAPTION);
         net.setLineSpacing(0f, 1.2f);
@@ -516,27 +504,15 @@ public final class SettingsScreen extends Screen {
             super.onDraw(canvas);
             float cx = getWidth() / 2f;
             float cy = getHeight() / 2f;
-            float outerR = Math.min(cx, cy) - ui.dp(2);
-            float discR = outerR - ui.dp(5);
-
-            if (selected) {
-                float stroke = ui.dp(2.5f);
-                ringPaint.setStrokeWidth(stroke);
-                ringPaint.setColor(ui.color(R.color.arca_primary));
-                canvas.drawCircle(cx, cy, outerR - stroke / 2f, ringPaint);
-            }
+            float discR = Math.min(cx, cy) - ui.dp(4);
 
             fillPaint.setColor(bg);
             canvas.drawCircle(cx, cy, discR, fillPaint);
 
-            float accentStroke = ui.dp(3);
-            ringPaint.setStrokeWidth(accentStroke);
-            ringPaint.setColor(accent);
-            canvas.drawCircle(cx, cy, discR - accentStroke / 2f - ui.dp(1), ringPaint);
-
-            ringPaint.setStrokeWidth(Math.max(1f, ui.dp(1)));
+            float ringStroke = selected ? ui.dp(3) : Math.max(1.5f, ui.dp(1.5f));
+            ringPaint.setStrokeWidth(ringStroke);
             ringPaint.setColor(selected ? accent : border);
-            canvas.drawCircle(cx, cy, discR, ringPaint);
+            canvas.drawCircle(cx, cy, discR - ringStroke / 2f, ringPaint);
 
             if (selected) {
                 float s = discR * 0.42f;
@@ -544,7 +520,7 @@ public final class SettingsScreen extends Screen {
                 checkPath.moveTo(cx - s, cy + s * 0.05f);
                 checkPath.lineTo(cx - s * 0.25f, cy + s * 0.78f);
                 checkPath.lineTo(cx + s, cy - s * 0.65f);
-                checkPaint.setStrokeWidth(Math.max(2f, ui.dp(2.2f)));
+                checkPaint.setStrokeWidth(Math.max(2f, ui.dp(2.4f)));
                 checkPaint.setColor(accent);
                 canvas.drawPath(checkPath, checkPaint);
             }

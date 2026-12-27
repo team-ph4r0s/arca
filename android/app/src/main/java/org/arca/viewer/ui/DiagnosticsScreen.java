@@ -206,6 +206,8 @@ public final class DiagnosticsScreen extends Screen {
         LinearLayout row = ui.hbox();
         row.setGravity(Gravity.TOP);
         row.setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10));
+        row.setContentDescription(Fmt.clip(Fmt.safe(s.name), 48) + ", "
+            + ui.str(s.ok ? R.string.diag_step_ok : R.string.diag_step_failed) + ", " + s.ms + " ms");
 
         ImageView icon = ui.icon(s.ok ? R.drawable.ic_verdict_clean : R.drawable.ic_verdict_danger,
             s.ok ? R.color.arca_safe : R.color.arca_danger, 18);

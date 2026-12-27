@@ -88,7 +88,7 @@ public final class HomeScreen extends Screen {
             body = scrollColumn(col, MAX_WIDTH_PHONE_DP, pad);
         }
 
-        View page = page(header(ui.str(R.string.app_name), false, infoButton, settingsButton), body);
+        View page = page(header("", false, infoButton, settingsButton), body);
         installDrop(page);
         return page;
     }

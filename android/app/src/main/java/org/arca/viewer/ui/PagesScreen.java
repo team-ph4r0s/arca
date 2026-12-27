@@ -246,11 +246,13 @@ public final class PagesScreen extends Screen {
         // Pictures on the page: on, they are decoded in the sandbox as soon as the page is drawn;
         // off, each is a grey box to tap. The same switch as in the reading view.
         final boolean pictures = Prefs.autoImages(act);
-        Button picturesButton = ui.button(pictures ? R.string.pictures_hide : R.string.pictures_show,
+        Button picturesButton = ui.button(
+            pictures ? R.string.pictures_short_hide : R.string.pictures_short_show,
             Ui.TEXT_ONLY, 0, new View.OnClickListener() {
                 @Override public void onClick(View v) { Prefs.setAutoImages(act, !pictures); act.refresh(); }
             });
         picturesButton.setSingleLine(true);
+        picturesButton.setContentDescription(ui.str(pictures ? R.string.pictures_hide : R.string.pictures_show));
         row.addView(picturesButton);
         row.addView(new View(act), new LinearLayout.LayoutParams(ui.dp(8), 1, 1f));
         prevButton = ui.iconButton(R.drawable.ic_chevron_left, slides ? R.string.slides_prev : R.string.pages_prev,

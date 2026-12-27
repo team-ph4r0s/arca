@@ -221,11 +221,17 @@ public final class Ui {
         return l;
     }
 
-    /** Gives a bar that sits against the edge of the screen a solid surface fill. */
+    /** Gives a bar that sits against the edge of the screen a full-bleed surface fill. */
     public void bar(View v, boolean raised) {
         if (raised) {
-            v.setBackground(Theme.surfaceDrawable(context, color(R.color.arca_surface),
-                color(R.color.arca_outline), dp(16)));
+            android.graphics.drawable.ColorDrawable line =
+                new android.graphics.drawable.ColorDrawable(color(R.color.arca_outline));
+            android.graphics.drawable.ColorDrawable fill =
+                new android.graphics.drawable.ColorDrawable(color(R.color.arca_surface));
+            android.graphics.drawable.LayerDrawable bg =
+                new android.graphics.drawable.LayerDrawable(new Drawable[] {line, fill});
+            bg.setLayerInset(1, 0, Math.max(1, dp(1)), 0, 0);
+            v.setBackground(bg);
         } else {
             v.setBackgroundColor(color(R.color.arca_surface));
         }

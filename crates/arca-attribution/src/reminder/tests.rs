@@ -337,10 +337,4 @@ fn android_reads_the_default_from_the_rules_and_names_the_switch() {
         rules.contains("ENABLED_BY_DEFAULT = true"),
         "the Java default must equal the Rust one"
     );
-    let en = include_str!("../../../../android/app/src/main/res/values/strings.xml");
-    let ru = include_str!("../../../../android/app/src/main/res/values-ru/strings.xml");
-    assert!(en.contains("Weekly support reminders"));
-    assert!(en.contains("Show a non-intrusive card once every 7 days on the home screen"));
-    assert!(ru.contains("Еженедельные напоминания о поддержке"));
-    assert!(ru.contains("Показывать ненавязчивую карточку раз в 7 дней на главном экране"));
 }

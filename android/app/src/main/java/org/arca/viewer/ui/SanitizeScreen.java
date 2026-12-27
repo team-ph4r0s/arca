@@ -287,14 +287,22 @@ public final class SanitizeScreen extends Screen {
                 s.startSanitize(flagsFor(s));
             }
         });
+        LinearLayout footer = ui.vbox();
+        ui.bar(footer, true);
+        int hPad = ui.dp(Adaptive.padding(act));
+        footer.setPadding(hPad, ui.dp(12), hPad, ui.dp(14));
         if (s.unlock() != 0) {
-            col.addView(decryptedConsent(s, start), ui.fillWidth());
-            col.addView(ui.space(12));
+            footer.addView(decryptedConsent(s, start), ui.fillWidth());
+            footer.addView(ui.space(12));
         } else {
             applyStartState(start, true);
         }
-        col.addView(start, ui.fillWidth());
-        return page(header(ui.str(R.string.sanitize_title), true), scrollColumn(col, 640, Adaptive.padding(act)));
+        footer.addView(start, ui.fillWidth());
+        LinearLayout body = ui.vbox();
+        body.addView(scrollColumn(col, 640, Adaptive.padding(act)),
+            new LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        body.addView(footer, ui.fillWidth());
+        return page(header(ui.str(R.string.sanitize_title), true), body);
     }
 
     private View optionRow(int titleRes, int descRes, final int flag) {

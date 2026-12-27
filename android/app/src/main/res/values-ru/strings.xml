@@ -205,6 +205,8 @@
     <string name="search_filter_desc">Показывать только подходящие строки</string>
     <string name="pictures_show">Показать изображения</string>
     <string name="pictures_hide">Скрыть изображения</string>
+    <string name="pictures_short_show">Картинки</string>
+    <string name="pictures_short_hide">Скрыть</string>
     <string name="grid_header_desc">Названия столбцов</string>
     <string name="search_count">%1$d из %2$d</string>
     <string name="search_count_capped">%1$d из %2$d+</string>
@@ -363,6 +365,8 @@
     <string name="diag_selftest_running">Выполняется…</string>
     <string name="diag_selftest_ok">Все проверки пройдены</string>
     <string name="diag_selftest_failed">Некоторые проверки не пройдены</string>
+    <string name="diag_step_ok">Пройдено</string>
+    <string name="diag_step_failed">Ошибка</string>
     <string name="diag_copy_report">Копировать диагностический отчёт</string>
     <string name="diag_privacy">В отчёте нет документов и личных данных. Он копируется только по нажатию кнопки.</string>
 
@@ -414,11 +418,6 @@
     <string name="settings_images">Показывать картинки сразу</string>
     <string name="settings_images_desc">Картинки внутри документов раскодируются в песочнице только по нажатию. Включите, чтобы они показывались сразу при открытии документа.</string>
 
-    <!-- Local Support Reminders (Zero-Network, Local Only) -->
-    <string name="settings_reminders_title">Напоминания</string>
-    <string name="settings_reminders">Еженедельные напоминания о поддержке</string>
-    <string name="settings_reminders_desc">Показывать ненавязчивую карточку раз в 7 дней на главном экране</string>
-
     <!-- Local statistics (counted by the Rust core, kept only on this device) -->
     <string name="stats_title">Статистика</string>
     <string name="stats_opened">Открыто документов</string>
@@ -433,7 +432,7 @@
     <string name="stats_item_description">%1$s: %2$s</string>
     <string name="settings_stats_title">Счётчик Паспорта</string>
     <string name="settings_stats">Локальный счётчик Паспорта</string>
-    <string name="settings_stats_desc">По умолчанию выключен, поэтому Arca не оставляет следов того, что вы открываете. Если включить, Arca хранит на этом устройстве несколько плоских итогов «за всё время»: открытые документы, обезвреженное опасное ПО и трекеры, отклонённые файлы, стерильные копии. Без дат, без времени, без истории по дням. Выключение удаляет итоги сразу.</string>
+    <string name="settings_stats_desc">По умолчанию выключен. Хранит только общие итоги на устройстве без дат и имён файлов; выключение сразу стирает их.</string>
     <string name="settings_stats_reset">Обнулить счётчик сейчас</string>
     <string name="settings_stats_reset_title">Обнулить счётчик?</string>
     <string name="settings_stats_reset_message">Итоги, которые хранятся на этом устройстве, стираются сразу и не восстанавливаются. Ваши документы не затрагиваются.</string>

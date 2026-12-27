@@ -60,7 +60,7 @@ public final class LicensesScreen extends Screen {
     public View build() {
         LinearLayout body = ui.vbox();
         body.addView(tabBar(), ui.fillWidth());
-        body.addView(ui.divider(), ui.fillWidth());
+        body.addView(ui.divider(), Ui.lp(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1))));
         body.addView(text(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         return page(header(ui.str(R.string.licenses_title), true), body);
     }

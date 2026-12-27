@@ -254,18 +254,23 @@ public final class AboutScreen extends Screen {
 
         boolean hasHome = !c.homepage.isEmpty();
         boolean hasSource = !c.source.isEmpty();
+        boolean sameRepo = hasHome && hasSource && c.homepage.equals(c.source);
         if (hasHome || hasSource) {
             card.addView(ui.space(14));
             card.addView(ui.divider());
             card.addView(ui.space(14));
-            if (hasHome) {
-                addLabeledLink(card, ui.str(R.string.about_homepage), c.homepage);
-            }
-            if (hasHome && hasSource) {
-                card.addView(ui.space(12));
-            }
-            if (hasSource) {
+            if (sameRepo) {
                 addLabeledLink(card, ui.str(R.string.about_source), c.source);
+            } else {
+                if (hasHome) {
+                    addLabeledLink(card, ui.str(R.string.about_homepage), c.homepage);
+                }
+                if (hasHome && hasSource) {
+                    card.addView(ui.space(12));
+                }
+                if (hasSource) {
+                    addLabeledLink(card, ui.str(R.string.about_source), c.source);
+                }
             }
         }
         return card;

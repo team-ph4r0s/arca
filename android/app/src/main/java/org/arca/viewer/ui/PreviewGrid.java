@@ -183,11 +183,12 @@ final class PreviewGrid {
 
         TextView label = (TextView) row.getChildAt(0);
         ensureWidth(label, rowHeaderW);
-        label.setText(Long.toString(r.index + 1));
+        long rowNum = r.index > 0 ? r.index : 1;
+        label.setText(Long.toString(rowNum));
         label.setAlpha(r.hidden ? 0.5f : 1f);
         label.setMinHeight(rowMinHeightPx);
         label.setMinimumHeight(rowMinHeightPx);
-        label.setContentDescription(ui.str(R.string.row_dialog_title, r.index + 1));
+        label.setContentDescription(ui.str(R.string.row_dialog_title, rowNum));
         label.setOnLongClickListener(null);
         label.setLongClickable(false);
         label.setFocusable(true);
@@ -247,7 +248,8 @@ final class PreviewGrid {
                 sb.append(name).append('\n').append(Fmt.safe(cell.text));
             }
         }
-        ui.showText(act, ui.str(R.string.row_dialog_title, r.index + 1), sb.length() == 0
+        long rowNum = r.index > 0 ? r.index : 1;
+        ui.showText(act, ui.str(R.string.row_dialog_title, rowNum), sb.length() == 0
             ? ui.str(R.string.row_dialog_empty) : sb.toString(), "row");
     }
 
