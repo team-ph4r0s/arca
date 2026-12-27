@@ -1,0 +1,38 @@
+name: "Предложение (feature request)"
+description: "Идея по улучшению Arca для Android, iOS или ядра Rust"
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Arca остаётся офлайн-просмотрщиком без сетевого доступа и без лишних разрешений ОС. Опишите задачу и ожидаемый результат без личных данных и секретов.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: "Платформа / Platform"
+      options:
+        - Android
+        - iOS
+        - Core Rust
+        - Все платформы / All
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Задача или ограничение / Problem or use case"
+      description: "Какую ситуацию это решает и чего сейчас не хватает."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Предлагаемое поведение / Proposed behavior"
+      description: "Кратко опишите, как функция должна работать для пользователя или разработчика."
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Альтернативы и ограничения / Alternatives or constraints"
+      description: "Необязательно. Есть ли обходной путь или требования к совместимости, производительности и работе без сети."

@@ -10,7 +10,7 @@
      every other scheme in code too (it is exported, so any app can send it a file:// path). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.arca.viewer"
-    android:versionCode="10000"
+    android:versionCode="1000000"
     android:versionName="1.0.0">
 
     <!-- The supported API range is stated explicitly: aapt2 (build-tools 36) no longer writes a

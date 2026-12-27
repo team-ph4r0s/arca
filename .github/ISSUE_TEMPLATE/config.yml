@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "Сообщить об уязвимости (приватно) / Report a security vulnerability"
+    url: https://github.com/team-ph4r0s/arca/security/advisories/new
+    about: "Для вопросов безопасности используйте приватную форму GitHub Security Advisories, а не публичные задачи. Do not open public issues for security vulnerabilities."
+  - name: "Политика безопасности / Security policy"
+    url: https://github.com/team-ph4r0s/arca/blob/main/SECURITY.md
+    about: "Правила приватного раскрытия, поддерживаемые версии и сроки ответа."

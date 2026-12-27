@@ -1,0 +1,27 @@
+Arca opens and inspects documents, emails, and attachments completely offline. It starts from a practical assumption: any file sent to you might carry hidden scripts, trackers, or malformed structures, so an isolated engine reads it first before you ever see the report or content.
+
+How protection works
+- Offline threat X-Ray: identifies formats by file bytes rather than extension. Flags VBA and Excel 4.0 (XLM) macros, DDE formulas, OLE and ActiveX objects, PDF JavaScript and Launch actions, external links, tracking pixels, dangerous URI schemes, hidden text, and forensic metadata.
+- Ephemeral zero-import Wasm sandbox: parsers are written in safe Rust. The guest module has no imports at all — no network, no filesystem, no clock, and no IPC. After each run the sandbox instance is destroyed and its memory is cleared.
+- Android isolatedProcess: every file is parsed in a dedicated system process separated from app data and storage.
+- Zero OS permissions: the manifest requests no permissions whatsoever, including INTERNET. Files enter only via content:// URIs and the system picker, never through direct file:// paths or browsable web links.
+- Sterile copy with independent re-scan: Arca can rebuild a cleaned copy of a document and then X-Ray that copy again in a fresh sandbox. For password-protected files, a decrypted copy is created only after your explicit consent.
+
+Honest limits: a "Clean" verdict means the whole file was read unambiguously and no threats known to Arca's detectors were found. It is not a promise against unknown attacks, so viewing stays sandboxed at all times.
+
+Supported formats
+- Office and documents: Word (DOC, DOCX), Excel (XLS, XLSX), PowerPoint (PPT, PPTX), PDF, OpenDocument (ODF), RTF, Visio, Access, and EML emails.
+- Images: SVG, WebP, TIFF, PNG, JPEG, GIF, and BMP (checks headers, GPS tags, camera identity, hidden frames, and trailing polyglot data).
+- MMS and media: SMIL presentations, vCard contacts, iCalendar invites, ISOBMFF containers (MP4, 3GP, M4A, HEIC, AVIF), AMR audio, plus WAV, OGG, MP3, and Matroska.
+- Disguised executable detection: catches disguised executables, including raw DEX files and ZIP archives structured like APKs.
+
+PharosSuite integration
+Arca receives attachments and files from PharosMessages, PharosFiles, and PharosNotes over content:// handoffs with package signature verification. The PharosSuite catalog also verifies the release signature and checksum before updating.
+
+Calm interface and local control
+- 4 calm themes: Light, Paper, Dark, and OLED Black, plus System mode. On Android 12 and newer, Arca supports the Material You dynamic accent.
+- Local-only Passport counter: on by default, keeping flat all-time totals on your device (documents opened, threats and trackers neutralised, sterile copies created). No dates, no history, no file names, and nothing ever leaves the device. Turning it off or resetting erases the totals immediately.
+- 8-step Diagnostics: built-in self-test verifies sandbox module integrity, OOXML tracker detection, PDF active content blocking, disguised executable rejection, MMS and media metadata inspection, safe text extraction, sterile copy rebuild and re-check, and sandbox isolation and cleanup.
+
+Free and open source
+Arca is 100% free and open source under GNU AGPLv3 (with attribution terms under section 7). Zero ads, zero tracking, zero analytics, and zero third-party SDKs.

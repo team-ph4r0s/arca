@@ -1,0 +1,73 @@
+name: "Ошибка (bug report)"
+description: "Сообщение об ошибке в Arca для Android, iOS или ядра Rust"
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Не публикуйте здесь уязвимости безопасности — используйте [приватное сообщение об уязвимости](https://github.com/team-ph4r0s/arca/security/advisories/new) (см. `SECURITY.md`).
+        Не прикладывайте живое вредоносное ПО, секреты, токены или личные документы.
+
+        For security issues, use private reporting instead of a public issue. Do not attach live malware, secrets, or personal documents.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: "Платформа / Platform"
+      options:
+        - Android
+        - iOS
+        - Core Rust
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Версия Arca / Version"
+      description: "Номер версии из экрана «О проекте» или короткий хеш коммита (`git rev-parse --short HEAD`)."
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: device_os
+    attributes:
+      label: "Устройство и ОС / Device & OS"
+      description: "Модель устройства (или эмулятор/симулятор) и версия Android, iOS или хостовой ОС."
+      placeholder: "Pixel 7, Android 15 / iPhone 14, iOS 18.2 / Linux x86_64"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "Фрагмент отчёта «Диагностика» / Diagnostics report snippet"
+      description: "Необязательно. Вставьте результат самопроверки из экрана «Диагностика» (версия, песочница, ABI, шаги, время). Не вставляйте личные данные или содержимое документов."
+      placeholder: |
+        version: 1.0.0
+        sandbox: 1.0.0
+        abi: 10
+        permissions: 0
+        steps: 8/8 ok
+      render: text
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Шаги воспроизведения / Steps to reproduce"
+      description: "Опишите действия по порядку. Если проблема зависит от конкретного файла, опишите его структуру словами — не прикладывайте личные документы, секреты или вредоносные образцы."
+      placeholder: |
+        1. Открыть файл через ...
+        2. Перейти на экран ...
+        3. Наблюдаемый сбой
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: "Ожидаемое и фактическое поведение / Expected & actual behavior"
+      description: "Что должно было произойти и что произошло на самом деле."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: "Журналы или примечания / Logs or notes"
+      description: "Необязательно. Обезличенный фрагмент журнала (`logcat`, консоль Xcode или вывод `cargo test`). Проверьте, что в тексте нет путей к личным файлам, токенов и содержимого документов."
+      render: text

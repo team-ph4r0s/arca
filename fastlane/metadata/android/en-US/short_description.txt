@@ -1,0 +1,1 @@
+Offline document viewer and threat check in a sandbox. Zero permissions.
