@@ -13,9 +13,9 @@ Version `1.0.0` · `ABI v10` · Sandbox `1.0.0` · Package `org.arca.viewer` · 
 
 | Home and local stats | Threat X-Ray (DOCM) | PPTX slide preview | 8/8 sandbox self-test |
 | :---: | :---: | :---: | :---: |
-| ![Arca home screen with local Passport statistics on OnePlus 8 Pro](docs/assets/home-en.png) | ![Arca Threat X-Ray report inspecting a DOCM file with macros](docs/assets/xray-en.png) | ![Arca PPTX slide preview rendered safely in sandbox](docs/assets/preview-en.png) | ![Arca 8-step sandbox diagnostics passing 8 of 8 checks](docs/assets/diagnostics-en.png) |
+| ![Arca home screen with local Passport statistics on Android 15](docs/assets/home-en.png) | ![Arca Threat X-Ray report inspecting a DOCM file with macros](docs/assets/xray-en.png) | ![Arca PPTX slide preview rendered safely in sandbox](docs/assets/preview-en.png) | ![Arca 8-step sandbox diagnostics passing 8 of 8 checks](docs/assets/diagnostics-en.png) |
 
-*Screenshots captured on OnePlus 8 Pro running Arca v1.0.0 (English interface).*
+*Screenshots captured on a physical Android 15 device running Arca v1.0.0 (English interface).*
 
 <p align="center">
   <img src="docs/assets/arca-demo-en.gif" alt="Short walkthrough of Arca screens on Android" width="280">

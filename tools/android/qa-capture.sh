@@ -6,7 +6,7 @@
 # Usage:
 #   tools/android/qa-capture.sh <out-dir> <shot-name> [--no-dump]
 # Environment:
-#   ANDROID_SERIAL   device serial (default: a2c3282b)
+#   ANDROID_SERIAL   device serial (optional when exactly one device is connected)
 #   ADB_BIN          adb executable (default: adb)
 #   QA_RETRIES       retry count for flaky adb calls (default: 3)
 #
@@ -28,9 +28,18 @@ if [ "${3:-}" = "--no-dump" ]; then
     DUMP=0
 fi
 
-SERIAL="${ANDROID_SERIAL:-a2c3282b}"
+SERIAL="${ANDROID_SERIAL:-}"
 ADB="${ADB_BIN:-adb}"
 RETRIES="${QA_RETRIES:-3}"
+if [ -z "$SERIAL" ]; then
+    mapfile -t attached < <("$ADB" devices | awk 'NR>1 && $2=="device" {print $1}')
+    if [ "${#attached[@]}" -eq 1 ]; then
+        SERIAL="${attached[0]}"
+    else
+        echo "error: set ANDROID_SERIAL=<serial> (found ${#attached[@]} connected device(s))" >&2
+        exit 2
+    fi
+fi
 REMOTE_PNG="/data/local/tmp/arca-qa-${NAME}.png"
 REMOTE_XML="/data/local/tmp/arca-qa-${NAME}.xml"
 
