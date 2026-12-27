@@ -8,6 +8,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -56,6 +57,7 @@ final class PinchFrame extends FrameLayout {
                 factor *= d.getScaleFactor();
                 badge.setText(getContext().getString(R.string.zoom_value, Zoom.percent(Zoom.pinch(base, factor))));
                 badge.setVisibility(View.VISIBLE);
+                badge.bringToFront();
                 return true;
             }
 
@@ -69,6 +71,14 @@ final class PinchFrame extends FrameLayout {
                 }
             }
         });
+    }
+
+    @Override
+    public void addView(View child, int index, ViewGroup.LayoutParams params) {
+        super.addView(child, index, params);
+        if (badge != null && child != badge) {
+            badge.bringToFront();
+        }
     }
 
     @Override

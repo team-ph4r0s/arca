@@ -25,7 +25,6 @@ const SKIP_DIRS: &[&str] = &["target", "build", ".git", "tests"];
 pub const LEGACY_ALLOWLIST: &[(&str, usize)] = &[
     ("android/app/src/main/java/org/arca/viewer/Session.java", 1557),
     ("android/app/src/main/java/org/arca/viewer/core/Model.java", 994),
-    ("android/app/src/main/java/org/arca/viewer/ui/PreviewScreen.java", 2015),
     ("crates/arca-container/src/cfb/mod.rs", 810),
     ("crates/arca-container/src/jet/mod.rs", 1568),
     ("crates/arca-container/src/zip/mod.rs", 1023),
