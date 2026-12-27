@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPLv3 section 7: see LICENSE_ADDITIONAL_TERMS.md in the repository root.
 
+import CoreFoundation
 import Foundation
 
 /// The vector drawing of one page, as produced by the sandboxed renderer (`ARCA_OP_RENDER`).
@@ -184,14 +185,19 @@ public struct PageDrawing: Sendable, Equatable {
             primitives: prims)
     }
 
+    private static func numericValue(_ value: Any?) -> NSNumber? {
+        guard let number = value as? NSNumber else { return nil }
+        return CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() ? nil : number
+    }
+
     private static func finiteDouble(_ value: Any?) -> Double {
-        guard let value, !(value is Bool), let number = value as? NSNumber else { return 0 }
+        guard let number = numericValue(value) else { return 0 }
         let v = number.doubleValue
         return v.isFinite ? v : 0
     }
 
     private static func uint32Value(_ value: Any?) -> UInt32 {
-        guard let value, !(value is Bool), let number = value as? NSNumber else { return 0 }
+        guard let number = numericValue(value) else { return 0 }
         return UInt32(truncatingIfNeeded: number.uint64Value)
     }
 
@@ -234,12 +240,12 @@ public struct PageDrawing: Sendable, Equatable {
         guard cList.count >= minCoords else { return nil }
         var coords = [Double](repeating: 0, count: 6)
         for i in 0..<min(cList.count, 6) {
-            let item = cList[i]
-            if item is Bool || !(item is NSNumber) {
+            guard let number = numericValue(cList[i]) else {
                 if i < minCoords { return nil }
                 break
             }
-            coords[i] = finiteDouble(item)
+            let v = number.doubleValue
+            coords[i] = v.isFinite ? v : 0
         }
         guard let sList = m["s"] as? [Any], sList.count >= 2 else { return nil }
         var offsets: [Double] = []
@@ -251,10 +257,10 @@ public struct PageDrawing: Sendable, Equatable {
         for entry in sList {
             if offsets.count >= maxGradientStops { break }
             guard let pair = entry as? [Any], pair.count >= 2,
-                !(pair[0] is Bool), pair[0] is NSNumber,
-                !(pair[1] is Bool), pair[1] is NSNumber
+                let offNum = numericValue(pair[0]),
+                let colNum = numericValue(pair[1])
             else { continue }
-            var off = finiteDouble(pair[0])
+            var off = offNum.doubleValue.isFinite ? offNum.doubleValue : 0
             if off < 0 {
                 off = 0
             } else if off > 1 {
@@ -265,7 +271,7 @@ public struct PageDrawing: Sendable, Equatable {
             }
             prev = off
             offsets.append(off)
-            colors.append(uint32Value(pair[1]))
+            colors.append(UInt32(truncatingIfNeeded: colNum.uint64Value))
         }
         guard offsets.count >= 2 else { return nil }
         return Gradient(isRadial: isRadial, coords: coords, offsets: offsets, colors: colors)

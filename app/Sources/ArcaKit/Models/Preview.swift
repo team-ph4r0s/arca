@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms under AGPLv3 section 7: see LICENSE_ADDITIONAL_TERMS.md in the repository root.
 
+import CoreFoundation
 import Foundation
 
 /// Run style bitflags defined by `arca_preview::model::style`.
@@ -384,9 +385,14 @@ extension PreviewItem {
         return number.int64Value
     }
 
+    private static func numericValue(_ value: Any?) -> NSNumber? {
+        guard let number = value as? NSNumber else { return nil }
+        return CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() ? nil : number
+    }
+
     private static func doubleValue(_ value: Any?, kind: String, field: String) throws -> Double? {
         guard let value else { return nil }
-        guard !(value is Bool), let number = value as? NSNumber else {
+        guard let number = numericValue(value) else {
             throw DecodingError.invalidField(kind: kind, field: field)
         }
         let result = number.doubleValue
@@ -394,7 +400,7 @@ extension PreviewItem {
     }
 
     private static func imageIdValue(_ value: Any?) -> Int {
-        guard let value, !(value is Bool), let number = value as? NSNumber else {
+        guard let number = numericValue(value) else {
             return ImagePlaceholder.imageNone
         }
         let numeric = number.doubleValue
