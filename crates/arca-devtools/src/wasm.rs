@@ -70,7 +70,9 @@ pub fn inspect(data: &[u8]) -> Result<ModuleInfo, String> {
 /// # Errors
 /// A malformed module, a module with imports, or an unreadable file.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let [file] = args else { return Err("usage: wasm-imports <file.wasm>".into()) };
+    let [file] = args else {
+        return Err("usage: wasm-imports <file.wasm>".into());
+    };
     let path = Path::new(file);
     let data = read_file(path)?;
     let info = inspect(&data).map_err(|e| format!("{file}: {e}"))?;

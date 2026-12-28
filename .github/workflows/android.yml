@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Android: checks, the signed package, the GitHub release, and an emulator smoke run.
 #
-#   push to main / pull request  checks + package signed with a throwaway key (artifact only;
-#                                no secret is available to these runs)
+#   push to main / release/** / pull request  checks + package signed with a throwaway key
+#                                             (artifact only; no secret is available to these runs)
 #   tag v*                       checks + package signed with the release key (job package-release,
 #                                environment "release", the only job that sees the signing secrets)
 #                                + GitHub release marked as the latest one. Nothing is signed or
@@ -17,7 +17,7 @@ name: android
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     tags: ["v*"]
     paths:
       - "android/**"
@@ -341,8 +341,28 @@ jobs:
         run: |
           set -euo pipefail
           tag="$GITHUB_REF_NAME"
+          ver="${tag#v}"
           notes="docs/releases/$tag.md"
           [ -f "$notes" ] || { echo "missing $notes: write the release notes before tagging" >&2; exit 1; }
+          apk="dist/arca-$ver.apk"
+          sha_file="dist/arca-$ver.apk.sha256"
+          unsigned_sha="dist/arca-$ver.unsigned.sha256"
+          verify_txt="dist/arca-$ver.verify.txt"
+          native_sums="dist/native.SHA256SUMS"
+          for req in "$apk" "$sha_file" "$unsigned_sha" "$verify_txt" "$native_sums"; do
+            [ -s "$req" ] || { echo "::error::missing or empty release artifact: $req" >&2; exit 1; }
+          done
+          # Verify sidecar format and digest match the signed APK (PharosSuite updater contract).
+          expected_line="$(cd dist && sha256sum "arca-$ver.apk")"
+          actual_line="$(tr -d '\r' < "$sha_file")"
+          [ "$actual_line" = "$expected_line" ] || { echo "::error::$sha_file does not match deterministic sha256sum output for arca-$ver.apk" >&2; exit 1; }
+          # Defense-in-depth: confirm verification report records zero permissions / INTERNET and a signer SHA-256.
+          if grep -qiE 'uses-[a-z0-9-]*permission|android\.permission\.INTERNET' "$verify_txt"; then
+            echo "::error::unexpected permission reported in $verify_txt" >&2
+            exit 1
+          fi
+          grep -qE '^Signer #1 certificate SHA-256 digest: [0-9a-fA-F:]+$' "$verify_txt" \
+            || { echo "::error::missing Signer #1 certificate SHA-256 digest in $verify_txt" >&2; exit 1; }
           body="$RUNNER_TEMP/notes.md"
           {
             if [ "$SIGNING" != release ]; then
@@ -360,7 +380,7 @@ jobs:
             echo
             echo "## Контрольные суммы / Checksums (SHA-256)"
             echo '```'
-            (cd dist && cat ./*.apk.sha256 ./*.unsigned.sha256 native.SHA256SUMS)
+            (cd dist && cat "arca-$ver.apk.sha256" "arca-$ver.unsigned.sha256" native.SHA256SUMS)
             echo '```'
             echo
             echo "## Воспроизводимость / Reproducibility"
@@ -370,12 +390,12 @@ jobs:
             echo
             echo "## Сертификат подписи / Signing certificate"
             echo '```'
-            grep -m3 -E "Signer #1 certificate (DN|SHA-256 digest)" dist/arca-*.verify.txt || echo "(see the attached verification report)"
+            grep -m3 -E "Signer #1 certificate (DN|SHA-256 digest)" "$verify_txt" || echo "(see the attached verification report)"
             echo '```'
           } > "$body"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "Arca ${tag#v}" \
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --title "Arca $ver" \
             --notes-file "$body" --latest --verify-tag \
-            dist/arca-*.apk dist/arca-*.apk.sha256 dist/arca-*.unsigned.sha256 dist/arca-*.verify.txt dist/native.SHA256SUMS
+            "$apk" "$sha_file" "$unsigned_sha" "$verify_txt" "$native_sums"
 
   emulators:
     name: emulator API ${{ matrix.api }} · phone, tablet, foldable and flip sizes

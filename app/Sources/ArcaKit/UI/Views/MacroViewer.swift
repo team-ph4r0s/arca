@@ -3,11 +3,14 @@
 
 import SwiftUI
 
-/// Safe read-only viewer for inspected macro source code.
+/// Safe read-only viewer for inspected macro source code and static behavior notes.
 public struct MacroViewer: View {
     public let macro: MacroModule
     @EnvironmentObject private var state: AppState
     @Environment(\.dismiss) private var dismiss
+
+    @State private var didCopySource = false
+    @State private var copyResetTask: Task<Void, Never>?
 
     public init(macro: MacroModule) {
         self.macro = macro
@@ -16,138 +19,107 @@ public struct MacroViewer: View {
     public var body: some View {
         ZStack {
             state.theme.background.ignoresSafeArea()
-
             VStack(spacing: 0) {
-                // Header
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(macro.name)
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundColor(state.theme.textPrimary)
-
-                        Text("Изолированный исходный код • \(macro.language)")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(state.theme.textSecondary)
-                    }
-
-                    Spacer()
-
-                    Button {
-                        dismiss()
-                    } label: {
-                        ArcaGlyph(.close, size: 18, color: state.theme.textSecondary)
-                            .padding(8)
-                            .background(state.theme.surfaceSecondary)
-                            .clipShape(Circle())
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-                .background(state.theme.surface)
-
-                ScrollView {
+                header
+                ScrollView(.vertical, showsIndicators: true) {
                     VStack(alignment: .leading, spacing: 16) {
-                        // The "More" screen: what it is, the static trace, the indicators; the source
-                        // text is the fourth part, below. Without an explanation (an engine that does
-                        // not give one) the older reading of the intent is shown instead.
                         if let explain = macro.explain {
                             explanationSections(explain)
                         } else {
                             intentSection
                         }
-
-                        // Indicators / Badges
                         if !macro.autoExec.isEmpty || !macro.suspicious.isEmpty {
-                            badgesSection
+                            indicatorsSection
                         }
-
-                        // Source code display
-                        VStack(alignment: .leading, spacing: 0) {
-                            HStack {
-                                Text("SOURCE CODE")
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .foregroundColor(state.theme.textSecondary)
-                                Spacer()
-                                Button {
-                                    UIPasteboard.general.string = macro.source
-                                    ArcaHaptics.selection()
-                                } label: {
-                                    Text("Копировать")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundColor(state.theme.accent)
-                                }
-                            }
-                            .padding(.bottom, 8)
-
-                            Text(macro.source)
-                                .font(.system(size: 12, weight: .regular, design: .monospaced))
-                                .foregroundColor(state.theme.textPrimary)
-                                .padding(14)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(state.theme.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                .textSelection(.enabled)
-                        }
+                        sourceSection
                     }
                     .padding(20)
                 }
             }
         }
-    }
-
-    private func verdictColor(_ verdict: String) -> Color {
-        switch verdict {
-        case "Harmless": return ArcaTheme.unverifiedSlate
-        case "Hostile": return ArcaTheme.activeRed
-        default: return ArcaTheme.trackerAmber
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
         }
     }
 
-    /// Parts 1-3 of the "More" screen. Nothing is executed to produce them: the engine read the text.
-    private func explanationSections(_ explain: MacroExplain) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // 1. What it is and what it can lead to.
-            VStack(alignment: .leading, spacing: 10) {
-                sectionTitle("ЧТО ЭТО И К ЧЕМУ МОЖЕТ ПРИВЕСТИ")
-                TagChip(text: explain.title.localized, color: verdictColor(explain.verdict))
-                Text(explain.summary.localized)
-                    .font(.system(size: 14))
+    // MARK: - Header
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(macro.name.isEmpty ? label("Макрос", "Macro") : macro.name)
+                    .font(.headline.weight(.semibold))
                     .foregroundColor(state.theme.textPrimary)
-                Text(MacroBehaviorText.safeHere)
-                    .font(.system(size: 12))
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+                Text(subtitleText)
+                    .font(.footnote)
                     .foregroundColor(state.theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            Button {
+                dismiss()
+            } label: {
+                ArcaGlyph(.close, size: 18, color: state.theme.textSecondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(state.theme.surfaceSecondary)
+                    .clipShape(Circle())
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(ArcaStrings.text("common.close", language: state.appLanguage))
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(state.theme.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(state.theme.outline).frame(height: 1)
+        }
+    }
+
+    private var subtitleText: String {
+        let base = label("Изолированный исходный код", "Isolated source code")
+        return macro.language.isEmpty ? base : "\(base) · \(macro.language)"
+    }
+
+    // MARK: - Static Explanation
+
+    private func explanationSections(_ explain: MacroExplain) -> some View {
+        let tone = explainColor(explain.verdict)
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                sectionTitle(label("Что это и к чему может привести", "What it is and what it may do"))
+                StatusChip(text: localized(explain.title), color: tone, monospaced: false)
+                Text(localized(explain.summary)).font(.subheadline).foregroundColor(state.theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                Text(MacroBehaviorText.safeHere).font(.footnote).foregroundColor(state.theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
             .card(state.theme)
 
-            // 2. The static trace.
-            VStack(alignment: .leading, spacing: 8) {
-                sectionTitle("ПОШАГОВЫЙ РАЗБОР (БЕЗ ЗАПУСКА)")
-                ForEach(Array(explain.steps.enumerated()), id: \.offset) { index, step in
-                    HStack(alignment: .top, spacing: 8) {
-                        Text("\(index + 1).")
-                            .font(.system(size: 12, weight: .bold, design: .monospaced))
-                            .foregroundColor(state.theme.accent)
-                        Text(step.localized)
-                            .font(.system(size: 13))
-                            .foregroundColor(state.theme.textPrimary)
-                            .textSelection(.enabled)
+            if !explain.steps.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionTitle(label("Пошаговый разбор (без запуска)", "Step-by-step trace (without running)"))
+                    ForEach(Array(explain.steps.enumerated()), id: \.offset) { index, step in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text("\(index + 1).").font(.footnote.weight(.semibold).monospacedDigit()).foregroundColor(state.theme.accent).frame(minWidth: 20, alignment: .leading)
+                            Text(localized(step)).font(.footnote).foregroundColor(state.theme.textPrimary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
+                .card(state.theme)
             }
-            .card(state.theme)
 
-            // 3. Addresses, paths and calls.
             if !explain.iocs.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    sectionTitle("АДРЕСА, ПУТИ И ВЫЗОВЫ")
+                VStack(alignment: .leading, spacing: 10) {
+                    sectionTitle(label("Адреса, пути и вызовы", "Addresses, paths and calls"))
                     ForEach(explain.iocs) { ioc in
                         HStack(alignment: .top, spacing: 8) {
-                            TagChip(text: iocLabel(ioc.kind), color: verdictColor(explain.verdict))
-                            Text(ioc.value)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundColor(state.theme.textPrimary)
-                                .textSelection(.enabled)
+                            StatusChip(text: iocLabel(ioc.kind), color: tone, monospaced: false)
+                            Text(ioc.value).font(.system(size: 12, weight: .regular, design: .monospaced)).foregroundColor(state.theme.textPrimary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         }
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 .card(state.theme)
@@ -155,10 +127,184 @@ public struct MacroViewer: View {
         }
     }
 
-    private func sectionTitle(_ text: String) -> some View {
+    // MARK: - Behavior Breakdown Fallback
+
+    private var intentSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            StatusChip(text: MacroBehaviorText.title(intent: macro.intent), color: intentColor(macro.intent), monospaced: false)
+            Text(MacroBehaviorText.summary(intent: macro.intent))
+                .font(.subheadline)
+                .foregroundColor(state.theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if !macro.behaviors.isEmpty {
+                Divider().background(state.theme.outline).padding(.vertical, 2)
+                sectionTitle(label("Что он делает", "What it does"))
+                ForEach(macro.behaviors) { behavior in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(MacroBehaviorText.text(kind: behavior.kind))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(state.theme.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(MacroBehaviorText.place(module: macro.name, procedure: behavior.proc))
+                            .font(.caption)
+                            .foregroundColor(state.theme.textSecondary)
+                        if !behavior.detail.isEmpty {
+                            Text(behavior.detail)
+                                .font(.system(size: 12, weight: .regular, design: .monospaced))
+                                .foregroundColor(state.theme.textPrimary)
+                                .padding(.top, 2)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+
+            Divider().background(state.theme.outline).padding(.vertical, 2)
+            Text(MacroBehaviorText.safeHere)
+                .font(.footnote)
+                .foregroundColor(state.theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(MacroBehaviorText.readingNote)
+                .font(.caption)
+                .foregroundColor(state.theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .card(state.theme)
+    }
+
+    // MARK: - Indicators
+
+    private var indicatorsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !macro.autoExec.isEmpty {
+                indicatorGroup(title: label("Точки автозапуска", "Auto-run entry points"), items: macro.autoExec, color: state.theme.dangerColor)
+            }
+            if !macro.suspicious.isEmpty {
+                indicatorGroup(title: label("Подозрительные вызовы", "Suspicious calls"), items: macro.suspicious, color: state.theme.warnColor)
+            }
+        }
+        .card(state.theme)
+    }
+
+    private func indicatorGroup(title: String, items: [String], color: Color) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionTitle(title, color: color)
+            FlowLayout(spacing: 6) {
+                ForEach(items, id: \.self) { item in
+                    StatusChip(text: item, color: color, monospaced: true)
+                }
+            }
+        }
+    }
+
+    // MARK: - Source Code
+
+    private var sourceSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                sectionTitle(label("Исходный код", "Source code"))
+                Spacer(minLength: 8)
+                if !macro.source.isEmpty {
+                    copySourceButton
+                }
+            }
+
+            if macro.truncated {
+                HStack(alignment: .top, spacing: 8) {
+                    ArcaGlyph(.warning, size: 15, color: state.theme.warnColor)
+                        .accessibilityHidden(true)
+                    Text(label(
+                        "Исходный код обрезан по лимиту безопасности; показана только прочитанная часть.",
+                        "Source code exceeded the safety limit; only the portion read is shown."
+                    ))
+                    .font(.caption)
+                    .foregroundColor(state.theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(state.theme.surfaceSecondary)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .accessibilityElement(children: .combine)
+            }
+
+            if macro.source.isEmpty {
+                Text(label("Исходный код пуст.", "Source code is empty."))
+                    .font(.footnote)
+                    .foregroundColor(state.theme.textSecondary)
+                    .card(state.theme)
+            } else {
+                ScrollView([.horizontal, .vertical], showsIndicators: true) {
+                    Text(macro.source)
+                        .font(.system(size: 12, weight: .regular, design: .monospaced))
+                        .foregroundColor(state.theme.textPrimary)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .textSelection(.enabled)
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(minHeight: 160, maxHeight: 460)
+                .background(state.theme.surface)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(state.theme.outline, lineWidth: 1))
+                .accessibilityLabel(label("Текст исходного кода макроса", "Macro source code text"))
+            }
+        }
+    }
+
+    private var copySourceButton: some View {
+        let title = ArcaStrings.text(didCopySource ? "common.copied" : "common.copy", language: state.appLanguage)
+        let color = didCopySource ? state.theme.safeColor : state.theme.accent
+        return Button {
+            SafeClipboard.copy(macro.source)
+            ArcaHaptics.selection()
+            didCopySource = true
+            copyResetTask?.cancel()
+            copyResetTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled else { return }
+                didCopySource = false
+            }
+        } label: {
+            HStack(spacing: 6) {
+                ArcaGlyph(didCopySource ? .check : .copy, size: 15, color: color).accessibilityHidden(true)
+                Text(title).font(.footnote.weight(.semibold)).foregroundColor(color)
+            }
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(didCopySource ? title : label("Копировать исходный код", "Copy source code"))
+    }
+
+    // MARK: - Helpers
+
+    private func sectionTitle(_ text: String, color: Color? = nil) -> some View {
         Text(text)
-            .font(.system(size: 11, weight: .bold))
-            .foregroundColor(state.theme.textSecondary)
+            .font(.footnote.weight(.semibold))
+            .foregroundColor(color ?? state.theme.textSecondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func explainColor(_ verdict: String) -> Color {
+        switch verdict {
+        case "Harmless": return state.theme.unknownColor
+        case "Hostile": return state.theme.dangerColor
+        default: return state.theme.warnColor
+        }
+    }
+
+    private func intentColor(_ intent: String) -> Color {
+        switch intent {
+        case "Benign": return state.theme.unknownColor
+        case "Malicious": return state.theme.dangerColor
+        default: return state.theme.warnColor
+        }
     }
 
     private func iocLabel(_ kind: String) -> String {
@@ -170,100 +316,30 @@ public struct MacroViewer: View {
         }
     }
 
-    private var intentColor: Color {
-        switch macro.intent {
-        case "Benign": return ArcaTheme.unverifiedSlate
-        case "Malicious": return ArcaTheme.activeRed
-        default: return ArcaTheme.trackerAmber
-        }
+    private func localized(_ value: LocalText) -> String {
+        let primary = isRussian ? value.ru : value.en
+        return primary.isEmpty ? (isRussian ? value.en : value.ru) : primary
     }
 
-    /// What the code is (everyday automation, suspicious, harmful), what it does and where, and why
-    /// looking at it here is safe. A reading of the text, not a guarantee, and it says so.
-    private var intentSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TagChip(text: MacroBehaviorText.title(intent: macro.intent), color: intentColor)
+    private func label(_ ru: String, _ en: String) -> String { isRussian ? ru : en }
 
-            Text(MacroBehaviorText.summary(intent: macro.intent))
-                .font(.system(size: 13))
-                .foregroundColor(state.theme.textPrimary)
-
-            if !macro.behaviors.isEmpty {
-                Text("ЧТО ОН ДЕЛАЕТ")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundColor(state.theme.textSecondary)
-
-                ForEach(macro.behaviors) { behavior in
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("• " + MacroBehaviorText.text(kind: behavior.kind))
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(state.theme.textPrimary)
-                        Text(MacroBehaviorText.place(module: macro.name, procedure: behavior.proc))
-                            .font(.system(size: 11))
-                            .foregroundColor(state.theme.textSecondary)
-                        if !behavior.detail.isEmpty {
-                            Text(behavior.detail)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(state.theme.textPrimary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-            }
-
-            Text(MacroBehaviorText.safeHere)
-                .font(.system(size: 12))
-                .foregroundColor(state.theme.textPrimary)
-            Text(MacroBehaviorText.readingNote)
-                .font(.system(size: 11))
-                .foregroundColor(state.theme.textSecondary)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(state.theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var badgesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !macro.autoExec.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("ТОЧКИ АВТОЗАПУСКА")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(ArcaTheme.activeRed)
-
-                    FlowLayout(spacing: 6) {
-                        ForEach(macro.autoExec, id: \.self) { item in
-                            TagChip(text: item, color: ArcaTheme.activeRed)
-                        }
-                    }
-                }
-            }
-
-            if !macro.suspicious.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("ПОДОЗРИТЕЛЬНЫЕ ВЫЗОВЫ")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(ArcaTheme.trackerAmber)
-
-                    FlowLayout(spacing: 6) {
-                        ForEach(macro.suspicious, id: \.self) { item in
-                            TagChip(text: item, color: ArcaTheme.trackerAmber)
-                        }
-                    }
-                }
-            }
+    private var isRussian: Bool {
+        switch state.appLanguage {
+        case .russian: return true
+        case .english: return false
+        case .system: return Locale.current.language.languageCode?.identifier == "ru"
         }
     }
 }
 
-private struct TagChip: View {
+private struct StatusChip: View {
     let text: String
     let color: Color
+    let monospaced: Bool
 
     var body: some View {
         Text(text)
-            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+            .font(monospaced ? .system(size: 12, weight: .medium, design: .monospaced) : .caption.weight(.semibold))
             .foregroundColor(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
@@ -277,51 +353,34 @@ private struct FlowLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? 0
-        var height: CGFloat = 0
-        var currentX: CGFloat = 0
-        var currentY: CGFloat = 0
-        var maxHeight: CGFloat = 0
-
+        var (x, y, rowH): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
         for subview in subviews {
             let size = subview.sizeThatFits(.unspecified)
-            if currentX + size.width > width && currentX > 0 {
-                currentX = 0
-                currentY += maxHeight + spacing
-                maxHeight = 0
-            }
-            maxHeight = max(maxHeight, size.height)
-            currentX += size.width + spacing
+            if x + size.width > width && x > 0 { x = 0; y += rowH + spacing; rowH = 0 }
+            rowH = max(rowH, size.height)
+            x += size.width + spacing
         }
-        height = currentY + maxHeight
-        return CGSize(width: width, height: height)
+        return CGSize(width: width, height: y + rowH)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var currentX = bounds.minX
-        var currentY = bounds.minY
-        var maxHeight: CGFloat = 0
-
+        var (x, y, rowH): (CGFloat, CGFloat, CGFloat) = (bounds.minX, bounds.minY, 0)
         for subview in subviews {
             let size = subview.sizeThatFits(.unspecified)
-            if currentX + size.width > bounds.maxX && currentX > bounds.minX {
-                currentX = bounds.minX
-                currentY += maxHeight + spacing
-                maxHeight = 0
-            }
-            subview.place(at: CGPoint(x: currentX, y: currentY), proposal: .unspecified)
-            maxHeight = max(maxHeight, size.height)
-            currentX += size.width + spacing
+            if x + size.width > bounds.maxX && x > bounds.minX { x = bounds.minX; y += rowH + spacing; rowH = 0 }
+            subview.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
+            rowH = max(rowH, size.height)
+            x += size.width + spacing
         }
     }
 }
 
 private extension View {
-    /// The rounded surface the sections of the "More" screen sit on.
     func card(_ theme: ArcaTheme) -> some View {
-        self
-            .padding(14)
+        self.padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(theme.surface)
             .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(theme.outline, lineWidth: 1))
     }
 }

@@ -23,7 +23,9 @@ pub(crate) fn looks_like_bmp(d: &[u8]) -> bool {
         return false;
     }
     let mut c = Cursor::at(d, 10);
-    let (Some(offset), Some(dib)) = (c.u32_le(), c.u32_le()) else { return false };
+    let (Some(offset), Some(dib)) = (c.u32_le(), c.u32_le()) else {
+        return false;
+    };
     matches!(dib, 12 | 40 | 52 | 56 | 64 | 108 | 124) && to_usize(offset) >= 14 + to_usize(dib)
 }
 
@@ -86,7 +88,9 @@ fn rle_walk(
     let mut finished = false;
     loop {
         let start = p.pos();
-        let (Some(n), Some(v)) = (p.u8(), p.u8()) else { break };
+        let (Some(n), Some(v)) = (p.u8(), p.u8()) else {
+            break;
+        };
         let visible = x < w && y < h;
         if n > 0 {
             let n = usize::from(n);
@@ -117,7 +121,9 @@ fn rle_walk(
                 break;
             }
             2 => {
-                let (Some(dx), Some(dy)) = (p.u8(), p.u8()) else { break };
+                let (Some(dx), Some(dy)) = (p.u8(), p.u8()) else {
+                    break;
+                };
                 x = x.saturating_add(usize::from(dx));
                 y = y.saturating_add(usize::from(dy));
             }
@@ -328,7 +334,9 @@ pub(crate) fn decode(data: &[u8], limits: &Limits, pixels: bool) -> Result<Raw, 
         if stride > used {
             for r in 0..h {
                 let at = offset.saturating_add(r.saturating_mul(stride)).saturating_add(used);
-                let Some(pad) = data.get(at..at.saturating_add(stride - used)) else { break };
+                let Some(pad) = data.get(at..at.saturating_add(stride - used)) else {
+                    break;
+                };
                 facts.unaccounted += pad.iter().filter(|&&b| b != 0).count() as u64;
             }
         }

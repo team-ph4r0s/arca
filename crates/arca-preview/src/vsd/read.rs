@@ -379,7 +379,9 @@ impl Reader {
             return;
         }
         let version = self.version;
-        let Some(style) = self.style.as_mut() else { return };
+        let Some(style) = self.style.as_mut() else {
+            return;
+        };
         let mut counts = (Vec::new(), Vec::new());
         apply_format(style, c, version, &mut counts);
     }
@@ -475,7 +477,9 @@ impl Reader {
         let version = self.version;
         let colors_known = !self.colors.is_empty();
         let _ = colors_known;
-        let Some(b) = self.cur.and_then(|i| self.shapes.get_mut(i)) else { return };
+        let Some(b) = self.cur.and_then(|i| self.shapes.get_mut(i)) else {
+            return;
+        };
         match c.ty {
             0x9b => {
                 const NAMES: [&str; 7] =
@@ -682,8 +686,12 @@ fn attach(
         b.sheet.text = pieces(&t, &b.char_counts, &b.para_counts);
     }
     for (g, r, id) in std::mem::take(&mut b.fixups) {
-        let Some(block) = b.blocks.get(&id) else { continue };
-        let Some(row) = b.sheet.geoms.get_mut(g).and_then(|g| g.rows.get_mut(r)) else { continue };
+        let Some(block) = b.blocks.get(&id) else {
+            continue;
+        };
+        let Some(row) = b.sheet.geoms.get_mut(g).and_then(|g| g.rows.get_mut(r)) else {
+            continue;
+        };
         row.args = Some(match block {
             Block::Poly { x_type, y_type, points } => {
                 let mut a = vec![*x_type, *y_type];
@@ -897,7 +905,9 @@ fn row(b: &mut ShapeB, c: &Chunk<'_>, cut: &mut bool, unverified: &mut Option<&'
         }
         _ => {}
     }
-    let Some(g) = b.sheet.geoms.last_mut() else { return };
+    let Some(g) = b.sheet.geoms.last_mut() else {
+        return;
+    };
     if g.rows.len() >= MAX_ROWS {
         *cut = true;
         return;
@@ -933,7 +943,9 @@ fn polyline_formula(b: &[u8]) -> Formula {
         if len < 6 {
             return (None, None, None);
         }
-        let Some(cell) = b.get(pos + 5) else { return (None, None, None) };
+        let Some(cell) = b.get(pos + 5) else {
+            return (None, None, None);
+        };
         if *cell >= 2 {
             break;
         }
@@ -983,7 +995,9 @@ fn nurbs_formula(b: &[u8]) -> Formula {
         if len < 6 {
             return (None, None, None);
         }
-        let Some(cell) = b.get(pos + 5) else { return (None, None, None) };
+        let Some(cell) = b.get(pos + 5) else {
+            return (None, None, None);
+        };
         if *cell == 6 {
             break;
         }

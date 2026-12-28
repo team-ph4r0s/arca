@@ -138,7 +138,9 @@ pub fn classify(target: &str) -> TargetClass {
     {
         return TargetClass::LocalFile;
     }
-    let Some(s) = scheme(t) else { return TargetClass::Relative };
+    let Some(s) = scheme(t) else {
+        return TargetClass::Relative;
+    };
     match s.as_str() {
         "http" | "https" => {
             // WebDAV-over-HTTP to a raw IP or with credentials is still Web.
@@ -277,7 +279,9 @@ pub fn find_urls(text: &str, max: usize) -> Vec<String> {
     let lower = text.to_ascii_lowercase();
     let mut start = 0usize;
     while out.len() < max {
-        let Some(rel) = lower.get(start..).and_then(|s| s.find("http")) else { break };
+        let Some(rel) = lower.get(start..).and_then(|s| s.find("http")) else {
+            break;
+        };
         let at = start + rel;
         let tail = lower.get(at..).unwrap_or("");
         let skip = if tail.starts_with("https://") {

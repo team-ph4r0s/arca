@@ -62,7 +62,9 @@ impl Downscaler {
             return;
         }
         self.rows_seen += 1;
-        let Some(row) = row.get(..self.src_w * 4) else { return };
+        let Some(row) = row.get(..self.src_w * 4) else {
+            return;
+        };
         if self.k == 1 {
             self.out.extend_from_slice(row);
             return;

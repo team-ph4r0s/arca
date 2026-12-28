@@ -118,7 +118,9 @@ fn query_sql(p: &Preview, name: &str) -> Option<String> {
 
 #[test]
 fn queries_written_by_access_read_as_jackcess_says() {
-    let Ok(dir) = std::env::var("ARCA_ACCESS_SAMPLES") else { return };
+    let Ok(dir) = std::env::var("ARCA_ACCESS_SAMPLES") else {
+        return;
+    };
     let dir = std::path::PathBuf::from(dir);
     let mut report = String::new();
     let mut checked = 0usize;

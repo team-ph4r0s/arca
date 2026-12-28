@@ -569,3 +569,168 @@ fn random_formulas_never_panic() {
         let _ = shifted(&f, 1, 1);
     }
 }
+
+#[test]
+fn sumifs_countifs_averageifs_work() {
+    let cells = [
+        ("A1", "apple"),
+        ("A2", "apple"),
+        ("A3", "banana"),
+        ("A4", "apricot"),
+        ("A5", "apple"),
+        ("B1", "east"),
+        ("B2", "west"),
+        ("B3", "east"),
+        ("B4", "east"),
+        ("B5", "east"),
+        ("C1", "10"),
+        ("C2", "20"),
+        ("C3", "30"),
+        ("C4", "40"),
+        ("C5", "50"),
+    ];
+    // Multi-criteria matching: exact, wildcard, escape, comparison operators, case-insensitive.
+    assert_eq!(eval_with(&cells, "SUMIFS(C1:C5,A1:A5,\"apple\",B1:B5,\"east\")"), n(60.0));
+    assert_eq!(eval_with(&cells, "sumifs(C1:C5,A1:A5,\"ap*\",B1:B5,\"EAST\")"), n(100.0));
+    assert_eq!(eval_with(&cells, "SUMIFS(C1:C5,A1:A5,\"<>banana\",C1:C5,\">=20\")"), n(110.0));
+    assert_eq!(eval_with(&cells, "COUNTIFS(A1:A5,\"apple\",B1:B5,\"east\")"), n(2.0));
+    assert_eq!(eval_with(&cells, "COUNTIFS(A1:A5,\"ap?icot\",C1:C5,\">30\")"), n(1.0));
+    assert_eq!(eval_with(&cells, "COUNTIFS(A1:A5,\"=apple\",C1:C5,\"<=20\")"), n(2.0));
+    assert_eq!(eval_with(&cells, "AVERAGEIFS(C1:C5,A1:A5,\"apple\",B1:B5,\"east\")"), n(30.0));
+    assert_eq!(
+        eval_with(&cells, "AVERAGEIFS(C1:C5,A1:A5,\"cherry\",B1:B5,\"east\")"),
+        e(ErrCode::Div0)
+    );
+    // Mismatched range dimensions return #VALUE!.
+    assert_eq!(eval_with(&cells, "SUMIFS(C1:C5,A1:A4,\"apple\")"), e(ErrCode::Value));
+    assert_eq!(eval_with(&cells, "COUNTIFS(A1:A5,\"apple\",B1:B4,\"east\")"), e(ErrCode::Value));
+    assert_eq!(eval_with(&cells, "AVERAGEIFS(C1:C5,A1:A3,\"apple\")"), e(ErrCode::Value));
+    // Blank handling when all criteria match empty.
+    let sparse = [("A1", "x"), ("B1", "1"), ("B2", "10"), ("A3", "y"), ("B3", "100")];
+    assert_eq!(eval_with(&sparse, "SUMIFS(B1:B3,A1:A3,\"<>x\")"), n(110.0));
+    assert_eq!(eval_with(&sparse, "COUNTIFS(A1:A6,\"\",B1:B6,\"<>\")"), n(1.0));
+    assert_eq!(eval_with(&sparse, "COUNTIFS(A1:A10,\"\")"), n(8.0));
+    // Numbers, booleans and wildcard escaping (~).
+    let mixed = [
+        ("A1", "a*b"),
+        ("A2", "axb"),
+        ("A3", "a?b"),
+        ("B1", "TRUE"),
+        ("B2", "FALSE"),
+        ("B3", "TRUE"),
+        ("C1", "5"),
+        ("C2", "10"),
+        ("C3", "15"),
+    ];
+    assert_eq!(eval_with(&mixed, "SUMIFS(C1:C3,A1:A3,\"a~*b\",B1:B3,TRUE)"), n(5.0));
+    assert_eq!(eval_with(&mixed, "COUNTIFS(A1:A3,\"a~?b\",B1:B3,TRUE)"), n(1.0));
+    assert_eq!(eval_with(&mixed, "COUNTIFS(B1:B3,TRUE,C1:C3,\">5\")"), n(1.0));
+    assert_eq!(eval_with(&mixed, "SUMIFS(C1:C3,C1:C3,10)"), n(10.0));
+    // Up to 127 criteria pairs accepted; 128 rejected.
+    let pairs_127 = vec!["A1:A3,TRUE"; 127].join(",");
+    assert_eq!(eval_with(&mixed, &format!("COUNTIFS({pairs_127})")), n(0.0));
+    let pairs_128 = vec!["A1:A3,TRUE"; 128].join(",");
+    assert_eq!(eval_with(&mixed, &format!("COUNTIFS({pairs_128})")), None);
+}
+
+#[test]
+fn ifs_switch_ifna_work() {
+    assert_eq!(eval("IFS(FALSE,1,TRUE,2,TRUE,3)"), n(2.0));
+    assert_eq!(eval("ifs(FALSE,1/0,TRUE,42)"), n(42.0));
+    assert_eq!(eval("IFS(TRUE,1,1/0,2)"), n(1.0), "lazy evaluation");
+    assert_eq!(eval("IFS(FALSE,1,FALSE,2)"), e(ErrCode::Na));
+    assert_eq!(eval("IFS(TRUE,1,FALSE)"), e(ErrCode::Value), "odd arg count");
+    assert_eq!(eval("IFS(TRUE)"), e(ErrCode::Value), "odd arg count");
+    assert_eq!(eval("IFS(\"yes\",1)"), e(ErrCode::Value), "non-bool cond");
+    assert_eq!(eval("IFS(0,\"a\",5,\"b\")"), s("b"));
+
+    assert_eq!(eval("SWITCH(2,1,\"one\",2,\"two\",3,\"three\")"), s("two"));
+    assert_eq!(eval("switch(\"b\",\"A\",1,\"B\",2,\"other\")"), n(2.0), "case-insensitive");
+    assert_eq!(eval("SWITCH(\"ab\",\"a*\",1,\"none\")"), s("none"), "no wildcards");
+    assert_eq!(eval("SWITCH(9,1,\"a\",2,\"b\",\"default\")"), s("default"));
+    assert_eq!(eval("SWITCH(9,1,\"a\",2,\"b\")"), e(ErrCode::Na));
+    assert_eq!(eval("SWITCH(1,1,\"hit\",2,1/0)"), s("hit"), "lazy branch");
+    assert_eq!(eval("SWITCH(1,TRUE,\"bool\",1,\"num\")"), s("num"));
+    assert_eq!(eval("SWITCH(1/0,1,\"a\",\"d\")"), e(ErrCode::Div0));
+    assert_eq!(eval("_xlfn.SWITCH(3,3,\"ok\")"), s("ok"));
+
+    assert_eq!(eval("IFNA(#N/A,\"fallback\")"), s("fallback"));
+    assert_eq!(eval("ifna(NA(),99)"), n(99.0));
+    assert_eq!(eval("IFNA(1/0,\"fallback\")"), e(ErrCode::Div0));
+    assert_eq!(eval("IFNA(VALUE(\"x\"),\"fallback\")"), e(ErrCode::Value));
+    assert_eq!(eval("IFNA(42,\"fallback\")"), n(42.0));
+}
+
+#[test]
+fn xlookup_modes_work() {
+    let cells = [
+        ("A1", "30"),
+        ("B1", "thirty"),
+        ("A2", "10"),
+        ("B2", "ten"),
+        ("A3", "50"),
+        ("B3", "fifty"),
+        ("A4", "20"),
+        ("B4", "twenty"),
+        ("D1", "alpha"),
+        ("E1", "1"),
+        ("D2", "beta"),
+        ("E2", "2"),
+        ("D3", "alpha"),
+        ("E3", "3"),
+        ("D4", "a*b"),
+        ("E4", "4"),
+    ];
+    // Exact match (mode 0), case-insensitive, no wildcards.
+    assert_eq!(eval_with(&cells, "XLOOKUP(20,A1:A4,B1:B4)"), s("twenty"));
+    assert_eq!(eval_with(&cells, "_xlfn.XLOOKUP(\"BETA\",D1:D4,E1:E4)"), n(2.0));
+    assert_eq!(eval_with(&cells, "XLOOKUP(\"missing\",D1:D4,E1:E4)"), e(ErrCode::Na));
+    assert_eq!(eval_with(&cells, "XLOOKUP(\"missing\",D1:D4,E1:E4,\"nf\")"), s("nf"));
+    assert_eq!(eval_with(&cells, "XLOOKUP(\"alpha\",D1:D4,E1:E4,1/0)"), n(1.0), "lazy default");
+    assert_eq!(eval_with(&cells, "XLOOKUP(\"a*b\",D1:D4,E1:E4,\"nf\",0)"), n(4.0));
+    assert_eq!(eval_with(&cells, "XLOOKUP(\"al*\",D1:D4,E1:E4,\"nf\",0)"), s("nf"));
+    // Wildcard match (mode 2), forward and reverse.
+    assert_eq!(eval_with(&cells, "XLOOKUP(\"al*\",D1:D4,E1:E4,\"nf\",2,1)"), n(1.0));
+    assert_eq!(eval_with(&cells, "XLOOKUP(\"al*\",D1:D4,E1:E4,\"nf\",2,-1)"), n(3.0));
+    assert_eq!(eval_with(&cells, "XLOOKUP(\"a~*b\",D1:D4,E1:E4,\"nf\",2)"), n(4.0));
+    // Next smaller (-1) and next larger (1) on unsorted data.
+    assert_eq!(eval_with(&cells, "XLOOKUP(25,A1:A4,B1:B4,\"nf\",-1)"), s("twenty"));
+    assert_eq!(eval_with(&cells, "XLOOKUP(25,A1:A4,B1:B4,\"nf\",1)"), s("thirty"));
+    assert_eq!(eval_with(&cells, "XLOOKUP(5,A1:A4,B1:B4,\"nf\",-1)"), s("nf"));
+    assert_eq!(eval_with(&cells, "XLOOKUP(99,A1:A4,B1:B4,\"nf\",1)"), s("nf"));
+    // Reverse search (search_mode = -1) finds last duplicate.
+    assert_eq!(eval_with(&cells, "XLOOKUP(\"alpha\",D1:D4,E1:E4,\"nf\",0,-1)"), n(3.0));
+    // Reverse column lookup and horizontal lookup.
+    assert_eq!(eval_with(&cells, "XLOOKUP(2,E1:E4,D1:D4)"), s("beta"));
+    let row = [("G1", "k1"), ("H1", "k2"), ("G2", "v1"), ("H2", "v2")];
+    assert_eq!(eval_with(&row, "XLOOKUP(\"k2\",G1:H1,G2:H2)"), s("v2"));
+    // Error cases: mismatched lengths, 2D lookup array, invalid modes, multi-col return.
+    assert_eq!(eval_with(&cells, "XLOOKUP(10,A1:A4,B1:B3)"), e(ErrCode::Value));
+    assert_eq!(eval_with(&cells, "XLOOKUP(10,A1:B4,B1:B4)"), e(ErrCode::Value));
+    assert_eq!(eval_with(&cells, "XLOOKUP(10,A1:A4,B1:B4,\"nf\",9)"), e(ErrCode::Value));
+    assert_eq!(eval_with(&cells, "XLOOKUP(10,A1:A4,B1:B4,\"nf\",0,9)"), e(ErrCode::Value));
+    assert_eq!(eval_with(&cells, "XLOOKUP(10,A1:A4,A1:B4)"), None, "spilled array unsupported");
+}
+
+#[test]
+fn textjoin_concat_and_round_dir_work() {
+    let cells = [("A1", "a"), ("A3", "b"), ("B1", "10"), ("B2", "TRUE")];
+    assert_eq!(eval_with(&cells, "TEXTJOIN(\",\",TRUE,A1:A3)"), s("a,b"));
+    assert_eq!(eval_with(&cells, "TEXTJOIN(\",\",FALSE,A1:A3)"), s("a,,b"));
+    assert_eq!(eval_with(&cells, "textjoin(\"-\",FALSE,\"x\",\"\",\"y\")"), s("x--y"));
+    assert_eq!(eval_with(&cells, "CONCAT(A1:A3,B1:B2)"), s("ab10TRUE"));
+    assert_eq!(eval("TEXTJOIN(\"\",FALSE,REPT(\"a\",20000),REPT(\"b\",20000))"), e(ErrCode::Value));
+    assert_eq!(eval("CONCAT(REPT(\"a\",20000),REPT(\"b\",20000))"), e(ErrCode::Value));
+    assert_eq!(eval("TEXTJOIN(\"-\",FALSE,A1:A100000)"), e(ErrCode::Value));
+
+    assert_eq!(eval("ROUNDUP(3.2,0)"), n(4.0));
+    assert_eq!(eval("ROUNDUP(-3.2,0)"), n(-4.0));
+    assert_eq!(eval("ROUNDUP(1234.5,-2)"), n(1300.0));
+    assert_eq!(eval("ROUNDUP(-1234.5,-2)"), n(-1300.0));
+    assert_eq!(eval("ROUNDUP(0,2)"), n(0.0));
+    assert_eq!(eval("ROUNDDOWN(3.9,0)"), n(3.0));
+    assert_eq!(eval("ROUNDDOWN(-3.9,0)"), n(-3.0));
+    assert_eq!(eval("ROUNDDOWN(1234.5,-2)"), n(1200.0));
+    assert_eq!(eval("ROUNDDOWN(-1234.5,-2)"), n(-1200.0));
+    assert_eq!(eval("ROUNDUP(1E308,15)"), n(1e308));
+}

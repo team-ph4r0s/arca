@@ -11,9 +11,9 @@
 //! * [`api`] — the whole logic, written in safe Rust over plain Rust types and tested
 //!   natively without a JVM;
 //! * `ffi` — the JNI entry points: unwrapping Java arrays and file descriptors, calling
-//!   [`api`], wrapping the result. It is the *only* file of the workspace outside the
-//!   guest's export table that contains `unsafe` code; `tools/check-unsafe.sh` enforces
-//!   that, and the JNI tests run on a real JVM with `-Xcheck:jni`.
+//!   [`api`], wrapping the result. Outside the guest's export attributes, `unsafe` code is
+//!   permitted only here and in `crates/arca-ffi/src/ffi.rs`; `tools/check-unsafe.sh`
+//!   enforces that, and the JNI tests run on a real JVM with `-Xcheck:jni`.
 //!
 //! Document bytes can travel from a file descriptor straight into the engine, so a large
 //! file never has to exist on the Java heap, and every handle is a counter, not a pointer.

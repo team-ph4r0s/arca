@@ -99,7 +99,9 @@ impl<'a> Package<'a> {
     /// Absent, encrypted and unsupported members yield `Ok(None)` (recorded in
     /// [`Package::skipped`]); structural attacks (bombs, lying sizes) are errors.
     pub(crate) fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, PreviewError> {
-        let Some(entry) = self.zip.entry(name).cloned() else { return Ok(None) };
+        let Some(entry) = self.zip.entry(name).cloned() else {
+            return Ok(None);
+        };
         match self.zip.read(&entry, &mut self.budget) {
             Ok(data) => Ok(Some(data)),
             Err(ZipError::Encrypted(_) | ZipError::UnsupportedCompression { .. }) => {
@@ -170,7 +172,9 @@ impl<'a> Package<'a> {
     }
 
     fn load_content_types(&mut self) -> Result<(), PreviewError> {
-        let Some(bytes) = self.read("[Content_Types].xml")? else { return Ok(()) };
+        let Some(bytes) = self.read("[Content_Types].xml")? else {
+            return Ok(());
+        };
         let text = self.decode("[Content_Types].xml", &bytes)?;
         let mut rd = xml::Reader::new(&text, &self.xml_limits)
             .map_err(|e| xml_failure("[Content_Types]", &e))?;

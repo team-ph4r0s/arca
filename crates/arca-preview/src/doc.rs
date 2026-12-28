@@ -981,7 +981,9 @@ fn parse_pap(istd: u16, prl: &[u8]) -> Pap {
 
 /// The pages named by a `PlcfBte` (an array of `n + 1` file positions and `n` page numbers).
 fn fkp_pages(table: &[u8], fc: usize, lcb: usize, modern: bool) -> Vec<usize> {
-    let Some(plc) = slice(table, fc, lcb) else { return Vec::new() };
+    let Some(plc) = slice(table, fc, lcb) else {
+        return Vec::new();
+    };
     // Word 97: 4-byte page numbers (22 bits); Word 6/95: 2-byte ones.
     let width = if modern { 4 } else { 2 };
     let n = plc.len().saturating_sub(4) / (4 + width);
@@ -1008,7 +1010,9 @@ fn collect_chp(
     map: &FcMap,
     visits: &mut usize,
 ) -> (RunSet<Chp>, bool) {
-    let Some((fc, lcb)) = fib.pair(pair::PLCF_BTE_CHPX) else { return (RunSet::empty(), true) };
+    let Some((fc, lcb)) = fib.pair(pair::PLCF_BTE_CHPX) else {
+        return (RunSet::empty(), true);
+    };
     let mut out: Vec<(u32, u32, Chp)> = Vec::new();
     for pn in fkp_pages(table, fc, lcb, fib.modern) {
         let Some(page) = pn.checked_mul(PAGE).and_then(|off| slice(wd, off, PAGE)) else {
@@ -1029,7 +1033,9 @@ fn collect_chp(
             }
             let off = b * 2;
             let cb = usize::from(page.get(off).copied().unwrap_or(0));
-            let Some(prl) = slice(page, off + 1, cb) else { continue };
+            let Some(prl) = slice(page, off + 1, cb) else {
+                continue;
+            };
             let chp = if fib.modern { parse_chp(prl) } else { parse_chp(&sprm6_to_97(prl)) };
             if chp == Chp::default() {
                 continue;
@@ -1051,7 +1057,9 @@ fn collect_pap(
     map: &FcMap,
     visits: &mut usize,
 ) -> (RunSet<Pap>, bool) {
-    let Some((fc, lcb)) = fib.pair(pair::PLCF_BTE_PAPX) else { return (RunSet::empty(), true) };
+    let Some((fc, lcb)) = fib.pair(pair::PLCF_BTE_PAPX) else {
+        return (RunSet::empty(), true);
+    };
     let mut out: Vec<(u32, u32, Pap)> = Vec::new();
     for pn in fkp_pages(table, fc, lcb, fib.modern) {
         let Some(page) = pn.checked_mul(PAGE).and_then(|off| slice(wd, off, PAGE)) else {
@@ -1139,7 +1147,9 @@ fn sprm6_to_97(prl: &[u8]) -> Vec<u8> {
             (None, Some(n)) => n,
             (None, None) => break,
         };
-        let Some(arg) = slice(prl, i + 1, len) else { break };
+        let Some(arg) = slice(prl, i + 1, len) else {
+            break;
+        };
         if let Some(&(_, op97, _, widen)) = entry {
             out.extend(op97.to_le_bytes());
             out.extend(arg);
@@ -1158,20 +1168,28 @@ fn read_page(wd: &[u8], table: &[u8], fib: &Fib) -> crate::model::PageSetup {
     if !fib.modern {
         return page;
     }
-    let Some((fc, lcb)) = fib.pair(pair::PLCF_SED) else { return page };
-    let Some(plc) = slice(table, fc, lcb) else { return page };
+    let Some((fc, lcb)) = fib.pair(pair::PLCF_SED) else {
+        return page;
+    };
+    let Some(plc) = slice(table, fc, lcb) else {
+        return page;
+    };
     let n = plc.len().saturating_sub(4) / 16;
     if n == 0 {
         return page;
     }
     // n + 1 character positions, then n `Sed`s of 12 bytes: fn, fcSepx, fnMpr, fcMpr.
-    let Some(fc_sepx) = u32_le(plc, (n + 1) * 4 + 2) else { return page };
+    let Some(fc_sepx) = u32_le(plc, (n + 1) * 4 + 2) else {
+        return page;
+    };
     if fc_sepx == u32::MAX {
         return page;
     }
     let at = usz(fc_sepx);
     let cb = usize::from(u16_le(wd, at).unwrap_or(0));
-    let Some(prl) = slice(wd, at.saturating_add(2), cb) else { return page };
+    let Some(prl) = slice(wd, at.saturating_add(2), cb) else {
+        return page;
+    };
     let (mut landscape, mut cols) = (false, 1u16);
     for (op, arg) in Sprms::new(prl) {
         let v = u16_le(arg, 0).unwrap_or(0);
@@ -1257,8 +1275,12 @@ fn next_upx<'a>(std: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
 }
 
 fn parse_styles(table: &[u8], fib: &Fib) -> Vec<StyleInfo> {
-    let Some((fc, lcb)) = fib.pair(pair::STSHF) else { return Vec::new() };
-    let Some(blob) = slice(table, fc, lcb) else { return Vec::new() };
+    let Some((fc, lcb)) = fib.pair(pair::STSHF) else {
+        return Vec::new();
+    };
+    let Some(blob) = slice(table, fc, lcb) else {
+        return Vec::new();
+    };
     let cb_stshi = usize::from(u16_le(blob, 0).unwrap_or(0));
     let cstd = usize::from(u16_le(blob, 2).unwrap_or(0)).min(MAX_STYLES);
     // `cbSTDBaseInFile`: the fixed part of every STD (10 bytes in all Word versions seen).
@@ -1273,7 +1295,9 @@ fn parse_styles(table: &[u8], fib: &Fib) -> Vec<StyleInfo> {
             out.push(StyleInfo::NONE);
             continue;
         }
-        let Some(std) = slice(blob, pos, cb) else { break };
+        let Some(std) = slice(blob, pos, cb) else {
+            break;
+        };
         let w0 = u16_le(std, 0).unwrap_or(0);
         let w1 = u16_le(std, 2).unwrap_or(0);
         let w2 = u16_le(std, 4).unwrap_or(0);
@@ -1401,7 +1425,9 @@ impl Lists {
         let n = usz(u32_le(blob, 0).unwrap_or(0)).min(65_536);
         let mut counts: Vec<usize> = Vec::new();
         for i in 0..n {
-            let Some(at) = i.checked_mul(16).map(|o| o.saturating_add(4)) else { break };
+            let Some(at) = i.checked_mul(16).map(|o| o.saturating_add(4)) else {
+                break;
+            };
             let Some(lsid) = u32_le(blob, at) else { break };
             self.instances.push(Instance { lsid, ..Instance::default() });
             counts.push(usize::from(blob.get(at.saturating_add(12)).copied().unwrap_or(0)));
@@ -1424,7 +1450,9 @@ impl Lists {
                     *slot = Some(start);
                 }
                 if flags & 0x20 != 0 {
-                    let Some((level, next)) = parse_level(blob, pos) else { break 'all };
+                    let Some((level, next)) = parse_level(blob, pos) else {
+                        break 'all;
+                    };
                     pos = next;
                     if inst.formats.len() < 9 {
                         inst.formats.push((flags & 0x0F, level));
@@ -1450,7 +1478,9 @@ impl Lists {
         for (lsid, levels) in heads {
             let mut list = Vec::new();
             for _ in 0..levels {
-                let Some((level, next)) = parse_level(blob, pos) else { return };
+                let Some((level, next)) = parse_level(blob, pos) else {
+                    return;
+                };
                 pos = next;
                 list.push(level);
             }
@@ -1538,6 +1568,113 @@ fn number_text(nfc: u8, n: u32) -> String {
 // The document
 // ---------------------------------------------------------------------------------------------
 
+const MAX_BLIPS: usize = 4_096;
+
+/// Metadata of one Escher BLIP record found in a stream.
+struct BlipMeta {
+    media: &'static str,
+    bytes: u64,
+}
+
+fn blip_info(rec_type: u16, inst: u16) -> Option<(&'static str, usize)> {
+    match rec_type {
+        0xF01A => match inst {
+            0x3D4 => Some(("emf", 50)),
+            0x3D5 => Some(("emf", 66)),
+            _ => None,
+        },
+        0xF01B => match inst {
+            0x216 => Some(("wmf", 50)),
+            0x217 => Some(("wmf", 66)),
+            _ => None,
+        },
+        0xF01C => match inst {
+            0x542 => Some(("pict", 50)),
+            0x543 => Some(("pict", 66)),
+            _ => None,
+        },
+        0xF01D | 0xF02A => match inst {
+            0x46A | 0x6E2 => Some(("jpeg", 17)),
+            0x46B | 0x6E3 => Some(("jpeg", 33)),
+            _ => None,
+        },
+        0xF01E => match inst {
+            0x6E0 => Some(("png", 17)),
+            0x6E1 => Some(("png", 33)),
+            _ => None,
+        },
+        0xF01F => match inst {
+            0x7A8 => Some(("bmp", 17)),
+            0x7A9 => Some(("bmp", 33)),
+            _ => None,
+        },
+        0xF029 => match inst {
+            0x6E4 => Some(("tiff", 17)),
+            0x6E5 => Some(("tiff", 33)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn scan_escher_blips(data: &[u8]) -> Vec<BlipMeta> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos.saturating_add(8) <= data.len() && out.len() < MAX_BLIPS {
+        let Some(ver_inst) = u16_le(data, pos) else {
+            break;
+        };
+        let Some(rec_type) = u16_le(data, pos.saturating_add(2)) else {
+            break;
+        };
+        let ver = ver_inst & 0x0F;
+        let inst = ver_inst >> 4;
+        if ver == 0
+            && (0xF01A..=0xF02A).contains(&rec_type)
+            && let Some((media, hdr_len)) = blip_info(rec_type, inst)
+            && let Some(rec_len) = u32_le(data, pos.saturating_add(4))
+        {
+            let len = usz(rec_len);
+            if len >= hdr_len
+                && let Some(end) = pos.checked_add(8).and_then(|s| s.checked_add(len))
+                && end <= data.len()
+            {
+                out.push(BlipMeta { media, bytes: u64::from(rec_len) });
+                pos = end;
+                continue;
+            }
+        }
+        pos = pos.saturating_add(1);
+    }
+    out
+}
+
+fn collect_blips(cf: &CompoundFile<'_>, table_name: &str, table: &[u8]) -> Vec<BlipMeta> {
+    if let Ok(Some(data)) = read_stream(cf, "Data") {
+        let blips = scan_escher_blips(&data);
+        if !blips.is_empty() {
+            return blips;
+        }
+    }
+    let primary = if table_name == "1Table" {
+        scan_escher_blips(table)
+    } else if let Ok(Some(t1)) = read_stream(cf, "1Table") {
+        scan_escher_blips(&t1)
+    } else {
+        Vec::new()
+    };
+    if !primary.is_empty() {
+        return primary;
+    }
+    if table_name == "0Table" {
+        scan_escher_blips(table)
+    } else if let Ok(Some(t0)) = read_stream(cf, "0Table") {
+        scan_escher_blips(&t0)
+    } else {
+        Vec::new()
+    }
+}
+
 struct Env {
     text: Vec<u16>,
     chp: RunSet<Chp>,
@@ -1551,6 +1688,9 @@ struct Env {
     en_refs: Vec<u32>,
     /// Positions of the comment reference marks.
     cm_refs: Vec<u32>,
+    /// Escher BLIP records found in `Data` (or fallback `1Table` / `0Table`), 0-indexed for
+    /// 1-based `ImageInfo::id`.
+    blips: Vec<BlipMeta>,
 }
 
 impl Env {
@@ -1592,7 +1732,9 @@ impl Env {
             }
         } else {
             for _ in 0..8 {
-                let Some(s) = self.styles.get(usize::from(cur)) else { break };
+                let Some(s) = self.styles.get(usize::from(cur)) else {
+                    break;
+                };
                 match s.sti {
                     1..=9 => return ParaStyle::heading(u8::try_from(s.sti).unwrap_or(1)),
                     62 => return ParaStyle::Title,
@@ -1666,6 +1808,7 @@ struct Walker<'e, 's, 'p> {
     skipped_fields: usize,
     table: Option<TableAcc>,
     images: u32,
+    next_blip: usize,
     label: Option<(String, String)>,
     refs: u32,
     /// Prefix of the numbered tags of notes (`e` for endnotes, `c` for comments).
@@ -1692,6 +1835,7 @@ impl<'e, 's, 'p> Walker<'e, 's, 'p> {
             skipped_fields: 0,
             table: None,
             images: 0,
+            next_blip: 0,
             label: None,
             refs: 0,
             tag: "",
@@ -1811,7 +1955,9 @@ impl<'e, 's, 'p> Walker<'e, 's, 'p> {
                 self.cur_fmt = chp.run_fmt(body, sized);
                 valid = range.start..range.end.min(narrow(para_end.saturating_add(1)));
             }
-            let Some(&u) = self.env.text.get(cp) else { break };
+            let Some(&u) = self.env.text.get(cp) else {
+                break;
+            };
             cp += 1;
             let bits = chp.on;
             match u {
@@ -1929,7 +2075,18 @@ impl<'e, 's, 'p> Walker<'e, 's, 'p> {
                 self.stop = true;
             }
             for _ in 0..images {
-                if !self.sink.image(self.sec, ImageInfo::default()) {
+                let info = if let Some(meta) = self.env.blips.get(self.next_blip) {
+                    self.next_blip = self.next_blip.saturating_add(1);
+                    ImageInfo {
+                        media: meta.media.to_owned(),
+                        bytes: meta.bytes,
+                        id: narrow(self.next_blip),
+                        ..ImageInfo::default()
+                    }
+                } else {
+                    ImageInfo::default()
+                };
+                if !self.sink.image(self.sec, info) {
                     self.stop = true;
                 }
             }
@@ -2002,7 +2159,10 @@ impl<'e, 's, 'p> Walker<'e, 's, 'p> {
         if acc.rows.is_empty() {
             return;
         }
-        if !self.sink.push(self.sec, Block::Table(Table { rows: acc.rows })) {
+        if !self.sink.push(
+            self.sec,
+            Block::Table(Table { rows: acc.rows, col_widths: Vec::new(), border: 0 }),
+        ) {
             self.stop = true;
         }
     }
@@ -2066,7 +2226,9 @@ impl<'e, 's, 'p> Walker<'e, 's, 'p> {
 // ---------------------------------------------------------------------------------------------
 
 fn read_stream(cf: &CompoundFile<'_>, name: &str) -> Result<Option<Vec<u8>>, PreviewError> {
-    let Some(idx) = cf.find(name) else { return Ok(None) };
+    let Some(idx) = cf.find(name) else {
+        return Ok(None);
+    };
     cf.read_stream(idx)
         .map(Some)
         .map_err(|e| PreviewError::Malformed(format!("Word document: stream {name}: {e}")))
@@ -2074,14 +2236,18 @@ fn read_stream(cf: &CompoundFile<'_>, name: &str) -> Result<Option<Vec<u8>>, Pre
 
 /// Strings stored back to back, each a 16-bit length followed by UTF-16 (`GrpXstAtnOwners`).
 fn parse_xst_list(table: &[u8], fc: usize, lcb: usize) -> Vec<String> {
-    let Some(blob) = slice(table, fc, lcb) else { return Vec::new() };
+    let Some(blob) = slice(table, fc, lcb) else {
+        return Vec::new();
+    };
     let mut pos = 0usize;
     let mut out = Vec::new();
     while out.len() < 4_096 {
         let Some(cch) = u16_le(blob, pos) else { break };
         let cch = usize::from(cch);
         pos = pos.saturating_add(2);
-        let Some(bytes) = slice(blob, pos, cch.saturating_mul(2)) else { break };
+        let Some(bytes) = slice(blob, pos, cch.saturating_mul(2)) else {
+            break;
+        };
         let units: Vec<u16> = bytes
             .chunks_exact(2)
             .take(512)
@@ -2100,7 +2266,9 @@ fn parse_xst_list(table: &[u8], fc: usize, lcb: usize) -> Vec<String> {
 
 /// The character positions of a `Plc` without data (`n + 1` of them).
 fn plc_cps(table: &[u8], fc: usize, lcb: usize) -> Vec<u32> {
-    let Some(blob) = slice(table, fc, lcb) else { return Vec::new() };
+    let Some(blob) = slice(table, fc, lcb) else {
+        return Vec::new();
+    };
     (0..(blob.len() / 4).min(65_536)).filter_map(|i| u32_le(blob, i * 4)).collect()
 }
 
@@ -2115,14 +2283,19 @@ fn running_story(
     which: &[usize],
 ) -> Vec<Paragraph> {
     for &i in which {
-        let (Some(&a), Some(&b)) = (cps.get(i), cps.get(i + 1)) else { continue };
+        let (Some(&a), Some(&b)) = (cps.get(i), cps.get(i + 1)) else {
+            continue;
+        };
         let (a, b) = (usz(a).min(hdd), usz(b).min(hdd));
         if a >= b {
             continue;
         }
-        let Some(scratch) = sink.open_section(SectionKind::Headers, "", false) else { break };
+        let Some(scratch) = sink.open_section(SectionKind::Headers, "", false) else {
+            break;
+        };
         {
             let mut w = Walker::new(env, sink, scratch, Mode::Header);
+            w.next_blip = env.blips.len();
             w.run(start.saturating_add(a), start.saturating_add(b));
         }
         let got = sink.take_paragraphs(scratch);
@@ -2208,7 +2381,9 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
     };
     let refs_of = |index: usize, record: usize| -> Vec<u32> {
         // A `Plcf` of references: n + 1 character positions, then n fixed-size records.
-        let Some((fc, lcb)) = fib.pair(index) else { return Vec::new() };
+        let Some((fc, lcb)) = fib.pair(index) else {
+            return Vec::new();
+        };
         let n = lcb.saturating_sub(4) / record.saturating_add(4);
         let mut cps = plc_cps(&table, fc, lcb.min(n.saturating_mul(4).saturating_add(4)));
         cps.truncate(n);
@@ -2219,7 +2394,8 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
     let en_refs = refs_of(pair::PLCF_END_REF, 2);
     let cm_refs = refs_of(pair::PLCF_AND_REF, 30);
     let resolved = resolve_styles(&styles);
-    let env = Env { text, chp, pap, styles, resolved, lists, fn_refs, en_refs, cm_refs };
+    let blips = collect_blips(cf, if fib.modern { table_name } else { "" }, &table);
+    let env = Env { text, chp, pap, styles, resolved, lists, fn_refs, en_refs, cm_refs, blips };
     if !fib.modern || best_effort {
         sink.note(NoticeKind::BestEffort, "word 6/95 or damaged structure");
     }
@@ -2229,13 +2405,16 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
         found.drawings |= f.drawings;
         found.objects |= f.objects;
     };
+    let mut next_blip = 0usize;
 
     // Main text.
     let mut page = read_page(&wd, &table, &fib);
     let body_sec = sink.open_section(SectionKind::Body, "", false);
     if let Some(sec) = body_sec {
         let mut w = Walker::new(&env, sink, sec, Mode::Body);
+        w.next_blip = next_blip;
         w.run(0, fib.ccp(Story::Main));
+        next_blip = w.next_blip;
         merge(w.found);
     }
 
@@ -2248,10 +2427,12 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
         let start = fib.story_start(story);
         if let Some(sec) = sink.open_section(SectionKind::Notes, name, false) {
             let mut w = Walker::new(&env, sink, sec, Mode::Footnote);
+            w.next_blip = next_blip;
             if matches!(story, Story::Endnotes) {
                 w.tag = "e";
             }
             w.run(start, start.saturating_add(len));
+            next_blip = w.next_blip;
             merge(w.found);
             sink.drop_if_empty(sec);
         }
@@ -2283,8 +2464,10 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
                 .collect();
             if ranges.is_empty() {
                 let mut w = Walker::new(&env, sink, sec, Mode::Comment);
+                w.next_blip = next_blip;
                 w.tag = "c";
                 w.run(start, start.saturating_add(atn));
+                next_blip = w.next_blip;
                 merge(w.found);
             } else {
                 for (i, (a, b)) in ranges.iter().enumerate() {
@@ -2301,12 +2484,14 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
                         .cloned()
                         .unwrap_or_default();
                     let mut w = Walker::new(&env, sink, sec, Mode::Comment);
+                    w.next_blip = next_blip;
                     w.label = Some((format!("[c{}]", i + 1), author));
                     w.refs = narrow(i + 1);
                     w.run(
                         start.saturating_add(*a),
                         start.saturating_add(*b).min(start.saturating_add(atn)),
                     );
+                    next_blip = w.next_blip;
                     merge(w.found);
                 }
             }
@@ -2336,7 +2521,9 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
             let mut ranges: Vec<(usize, usize)> = Vec::new();
             // The first six stories hold the footnote and endnote separators.
             for i in 6..cps.len().saturating_sub(1) {
-                let (Some(&a), Some(&b)) = (cps.get(i), cps.get(i + 1)) else { break };
+                let (Some(&a), Some(&b)) = (cps.get(i), cps.get(i + 1)) else {
+                    break;
+                };
                 let (a, b) = (usz(a).min(hdd), usz(b).min(hdd));
                 if a < b {
                     ranges.push((start.saturating_add(a), start.saturating_add(b)));
@@ -2363,7 +2550,9 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
                 }
                 seen.push(key);
                 let mut w = Walker::new(&env, sink, sec, Mode::Header);
+                w.next_blip = next_blip;
                 w.run(a, b);
+                next_blip = w.next_blip;
                 merge(w.found);
             }
             sink.drop_if_empty(sec);
@@ -2379,9 +2568,30 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
         let start = fib.story_start(story);
         if let Some(sec) = sink.open_section(SectionKind::Notes, "Text boxes", false) {
             let mut w = Walker::new(&env, sink, sec, Mode::TextBox);
+            w.next_blip = next_blip;
             w.run(start, start.saturating_add(len));
+            next_blip = w.next_blip;
             merge(w.found);
             sink.drop_if_empty(sec);
+        }
+    }
+
+    // Remaining Escher BLIPs (e.g. anchored/floating drawings without inline 0x01 marks).
+    if let Some(sec) = body_sec {
+        while next_blip < env.blips.len() && !sink.is_full() {
+            let Some(meta) = env.blips.get(next_blip) else {
+                break;
+            };
+            next_blip = next_blip.saturating_add(1);
+            let info = ImageInfo {
+                media: meta.media.to_owned(),
+                bytes: meta.bytes,
+                id: narrow(next_blip),
+                ..ImageInfo::default()
+            };
+            if !sink.image(sec, info) {
+                break;
+            }
         }
     }
 
@@ -3639,8 +3849,12 @@ mod tests {
 
     #[test]
     fn mutated_real_documents_never_panic() {
-        let Ok(dir) = std::env::var("ARCA_CORPUS_DIR") else { return };
-        let Ok(data) = std::fs::read(std::path::Path::new(&dir).join("report.doc")) else { return };
+        let Ok(dir) = std::env::var("ARCA_CORPUS_DIR") else {
+            return;
+        };
+        let Ok(data) = std::fs::read(std::path::Path::new(&dir).join("report.doc")) else {
+            return;
+        };
         let cf = CompoundFile::parse(&data, crate::PreviewPolicy::default().cfb).expect("cfb");
         let wd = cf.read_stream(cf.find("WordDocument").expect("wd")).expect("read");
         let table = cf
@@ -3663,8 +3877,12 @@ mod tests {
 
     #[test]
     fn real_libreoffice_document_keeps_its_structure() {
-        let Ok(dir) = std::env::var("ARCA_CORPUS_DIR") else { return };
-        let Ok(data) = std::fs::read(std::path::Path::new(&dir).join("report.doc")) else { return };
+        let Ok(dir) = std::env::var("ARCA_CORPUS_DIR") else {
+            return;
+        };
+        let Ok(data) = std::fs::read(std::path::Path::new(&dir).join("report.doc")) else {
+            return;
+        };
         let p = ok(&data);
         let paras = paragraphs(body(&p));
         assert_eq!(

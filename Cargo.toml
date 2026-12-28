@@ -21,7 +21,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.1"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.97"
 # Placeholder identity; kept in sync with AUTHORS and arca-attribution (see AUTHORS).
@@ -49,10 +49,8 @@ arca-image = { path = "crates/arca-image" }
 arca-ffi = { path = "crates/arca-ffi" }
 
 # Wasm interpreter (no JIT: iOS forbids W^X pages for third-party apps).
-wasmi = { version = "=2.0.0", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
-wasmi_core = { version = "=2.0.0", default-features = false, features = ["std"] }
-# Streaming pull XML parser; DOCTYPE/entities are rejected by arca-container.
-quick-xml = { version = "=0.42.0", default-features = false }
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
+wasmi_core = { version = "=2.0.6", default-features = false, features = ["std"] }
 # DEFLATE; the crate is `#![forbid(unsafe_code)]`.
 miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
 # Volatile, non-elidable wiping of document buffers.

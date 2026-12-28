@@ -872,19 +872,17 @@ mod tests {
             let mut secure = SecureXmlReader::new(doc, limits()).unwrap();
             let mut reference = Vec::new();
             while let Some(item) = secure.next_item().unwrap() {
-                use quick_xml::events::Event;
+                use arca_container::xml::XmlEvent;
                 match item.event {
-                    Event::Start(e) => {
+                    XmlEvent::Start(e) => {
                         reference.push(format!("S {}", arca_container::xml::local_name(&e)));
                     }
-                    Event::Empty(e) => {
+                    XmlEvent::Empty(e) => {
                         let n = arca_container::xml::local_name(&e).to_owned();
                         reference.push(format!("E {n}"));
                         reference.push(format!("X {n}"));
                     }
-                    Event::End(e) => {
-                        let name = e.name();
-                        let full: &str = name.into_inner();
+                    XmlEvent::End(full) => {
                         reference.push(format!("X {}", local_part(full)));
                     }
                     other => {

@@ -162,10 +162,14 @@ fn type_size(typ: u16) -> usize {
 /// that would let a tag hide behind a run of filler entries.
 fn ifd(d: &[u8], o: Order, off: usize) -> (Vec<Entry>, usize) {
     let mut out = Vec::new();
-    let Some(n) = o.u16(d, off) else { return (out, 0) };
+    let Some(n) = o.u16(d, off) else {
+        return (out, 0);
+    };
     let n = usize::from(n);
     for i in 0..n {
-        let Some(e) = off.checked_add(2 + i * 12) else { return (out, 0) };
+        let Some(e) = off.checked_add(2 + i * 12) else {
+            return (out, 0);
+        };
         let (Some(tag), Some(typ), Some(count)) =
             (o.u16(d, e), o.u16(d, e.saturating_add(2)), o.u32(d, e.saturating_add(4)))
         else {
@@ -190,7 +194,9 @@ fn ifd(d: &[u8], o: Order, off: usize) -> (Vec<Entry>, usize) {
 }
 
 fn text(d: &[u8], e: &Entry) -> String {
-    let Some(raw) = d.get(e.at..e.at + e.count.min(256)) else { return String::new() };
+    let Some(raw) = d.get(e.at..e.at + e.count.min(256)) else {
+        return String::new();
+    };
     raw.iter()
         .take_while(|&&b| b != 0)
         .map(|&b| if (0x20..0x7F).contains(&b) { char::from(b) } else { '?' })

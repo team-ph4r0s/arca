@@ -48,16 +48,16 @@ a defanged sample is enough to start.
 
 | version | security fixes |
 |---|---|
-| latest release (0.8.x) and `main` | yes |
-| older 0.x releases | no — update to the latest release |
+| latest release (1.0.x) and `main` | yes |
+| older 0.x releases | no — update to 1.0.x |
 
-Until 1.0 a fix is released as a new version; older releases are not patched. Releases are signed
+Security fixes ship as a new release; older releases are not patched. Releases are signed
 with one permanent key since 0.3.0; its certificate SHA-256 is published in the README.
 
 ## Contact and response time
 
 - Private report: the "Report a vulnerability" button of
-  <https://github.com/team-ph4r0s/arca/security/advisories> (the only repository of the project;
+  <https://github.com/team-ph4r0s/arca/security/advisories/new> (the only repository of the project;
   reports to forks or to the old location are not read).
 - We acknowledge a report within **5 working days**, give a first assessment within
   **14 days**, and aim to release a fix for High and Critical issues within **30 days**
@@ -69,16 +69,16 @@ with one permanent key since 0.3.0; its certificate SHA-256 is published in the 
 
 | версия | исправления безопасности |
 |---|---|
-| последний релиз (0.8.x) и `main` | да |
-| более старые релизы 0.x | нет — обновитесь до последнего |
+| последний релиз (1.0.x) и `main` | да |
+| более старые релизы 0.x | нет — обновитесь до 1.0.x |
 
-До 1.0 исправление выходит новой версией; старые релизы не исправляются. С 0.3.0 релизы
+Исправления безопасности выходят новой версией; старые релизы не исправляются. С 0.3.0 релизы
 подписаны одним постоянным ключом; SHA-256 его сертификата опубликован в README.
 
 ## Контакт и сроки ответа
 
 - Приватное сообщение: кнопка «Report a vulnerability» на
-  <https://github.com/team-ph4r0s/arca/security/advisories> (единственный репозиторий проекта;
+  <https://github.com/team-ph4r0s/arca/security/advisories/new> (единственный репозиторий проекта;
   сообщения в форки и в старое расположение не читаются).
 - Подтверждаем получение в течение **5 рабочих дней**, даём первую оценку в течение **14 дней**,
   исправление уязвимостей High и Critical стараемся выпустить в течение **30 дней**, остальных —

@@ -39,10 +39,107 @@ public enum StatsVerdict: Int32, Sendable {
     case unverified = 4
 }
 
-/// The optional local counter. Every function takes the stored blob (empty = nothing yet) and
-/// returns the new blob; the caller stores it (and deletes it when the person turns the counter
-/// off or zeroes it).
+/// The local counter (ON by default; can be turned off or reset in Settings). Every pure function takes the stored blob
+/// (empty = nothing yet) and returns the new blob. The privacy rule mirrors Android's
+/// `Stats`/`StatsStore`: nothing is recorded while off, and turning the switch off
+/// immediately wipes all stored counters.
 public enum ArcaStats {
+    /// Shared UserDefaults key controlling whether local statistics are enabled (`true` by default).
+    public static let enabledKey = PatronStore.enabledKey
+    /// The core's counter blob never legitimately exceeds 1 KiB.
+    public static let maxBlobBytes = 1024
+
+    private static let blobKey = "arca.stats.blob"
+    private static let keychainService = "org.arca.viewer.stats"
+    private static let keychainAccount = "stats_blob_v1"
+
+    /// Whether local statistics are enabled in the given `UserDefaults` (`true` by default).
+    public static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: enabledKey) as? Bool ?? true
+    }
+
+    /// Switches optional local statistics on or off. Setting `false` immediately wipes stored counters.
+    public static func setEnabled(_ enabled: Bool, _ defaults: UserDefaults = .standard) {
+        defaults.set(enabled, forKey: enabledKey)
+        if !enabled {
+            reset(defaults)
+        }
+    }
+
+    /// Immediately deletes stored counter blobs without changing the opt-in switch.
+    public static func reset(_ defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: blobKey)
+        if defaults === UserDefaults.standard {
+            PatronStore.deleteDeviceOnly(service: keychainService, account: keychainAccount)
+            PatronStore.deleteDefaultStorage()
+        }
+    }
+
+    /// Deletes any leftover counter blob while the counter is off (safe to call at app start).
+    public static func purgeIfOff(_ defaults: UserDefaults = .standard) {
+        if !isEnabled(defaults) {
+            reset(defaults)
+        }
+    }
+
+    /// Counts a scanned document only when opt-in is enabled (best effort).
+    public static func recordScan(
+        verdict: StatsVerdict, trackers: Int32, active: Int32, defaults: UserDefaults = .standard
+    ) {
+        guard isEnabled(defaults) else { return }
+        let current = readBlob(defaults)
+        guard let next = try? recordScan(blob: current, verdict: verdict, trackers: trackers, active: active) else {
+            return
+        }
+        writeBlob(next, defaults)
+    }
+
+    /// Counts a sterile copy (`1`) or opened picture (`2`) only when opt-in is enabled (best effort).
+    public static func recordEvent(_ event: Int32, defaults: UserDefaults = .standard) {
+        guard isEnabled(defaults) else { return }
+        let current = readBlob(defaults)
+        guard let next = try? recordEvent(blob: current, event: event) else {
+            return
+        }
+        writeBlob(next, defaults)
+    }
+
+    /// Returns the stored summary, or `nil` when the counter is off or unavailable.
+    public static func summary(defaults: UserDefaults = .standard) -> StatsSummary? {
+        guard isEnabled(defaults) else { return nil }
+        return try? summary(blob: readBlob(defaults))
+    }
+
+    /// Returns the Patron Passport view, or `nil` when the counter is off or unavailable.
+    public static func passport(
+        firstUseDay: Int32, today: Int32, isRussian: Bool, defaults: UserDefaults = .standard
+    ) -> PassportInfo? {
+        guard isEnabled(defaults) else { return nil }
+        return try? passport(blob: readBlob(defaults), firstUseDay: firstUseDay, today: today, isRussian: isRussian)
+    }
+
+    private static func readBlob(_ defaults: UserDefaults) -> Data {
+        if defaults === UserDefaults.standard,
+           let keychainData = PatronStore.readDeviceOnly(service: keychainService, account: keychainAccount),
+           keychainData.count <= maxBlobBytes {
+            return keychainData
+        }
+        guard let data = defaults.data(forKey: blobKey), data.count <= maxBlobBytes else {
+            return Data()
+        }
+        return data
+    }
+
+    private static func writeBlob(_ blob: Data, _ defaults: UserDefaults) {
+        guard !blob.isEmpty, blob.count <= maxBlobBytes else { return }
+        if defaults === UserDefaults.standard,
+           PatronStore.writeDeviceOnly(blob, service: keychainService, account: keychainAccount) {
+            defaults.removeObject(forKey: blobKey)
+            return
+        }
+        defaults.set(blob, forKey: blobKey)
+    }
+
     /// Today's day number in the local calendar (for the passport's "days with Arca" line only).
     public static func localDay(_ date: Date = Date(), calendar: Calendar = .current) -> Int32 {
         let offset = calendar.timeZone.secondsFromGMT(for: date)

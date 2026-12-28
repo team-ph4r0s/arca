@@ -19,7 +19,10 @@ use arca_container::cfb::CompoundFile;
 use arca_container::text::{CodePage, decode_codepage};
 
 use crate::PreviewError;
-use crate::model::{Block, CellKind, NoticeKind, ParaStyle, Paragraph, Run, SectionKind, style};
+use crate::model::{
+    Block, CellKind, IMAGE_NONE, ImageInfo, NoticeKind, ParaStyle, Paragraph, Run, SectionKind,
+    style,
+};
 use crate::numfmt::{self, Format};
 use crate::sink::{CellLink, GridBuilder, Sink, clip_href};
 
@@ -31,6 +34,12 @@ const MAX_STRINGS: usize = 4 << 20;
 const MAX_XF: usize = 1 << 20;
 /// Most worksheets.
 const MAX_SHEETS: usize = 4_096;
+/// Most Escher BLIP images indexed from `MsoDrawingGroup`.
+const MAX_BLIPS: usize = 4_096;
+/// Most bytes concatenated from `MsoDrawingGroup` (`0x00EB`) and its `CONTINUE` records.
+const MAX_DRAWING_GROUP_BYTES: usize = 16 << 20;
+/// Maximum Escher container recursion depth.
+const MAX_ESCHER_DEPTH: usize = 16;
 
 // Record identifiers.
 const BOF: u16 = 0x0809;
@@ -62,6 +71,7 @@ const NOTE: u16 = 0x001C;
 const OBJ: u16 = 0x005D;
 const TXO: u16 = 0x01B6;
 const HLINK: u16 = 0x01B8;
+const MSO_DRAWING_GROUP: u16 = 0x00EB;
 
 fn malformed(why: &str) -> PreviewError {
     PreviewError::Malformed(format!("Excel workbook: {why}"))
@@ -184,11 +194,15 @@ impl<'a> Chunks<'a> {
         let mut units: Vec<u16> = Vec::with_capacity(cch.min(keep).min(4_096));
         let mut left = cch;
         while left > 0 {
-            let Some(part) = self.parts.get(self.ci) else { break };
+            let Some(part) = self.parts.get(self.ci) else {
+                break;
+            };
             if self.pos >= part.len() {
                 self.ci += 1;
                 self.pos = 0;
-                let Some(next) = self.parts.get(self.ci) else { break };
+                let Some(next) = self.parts.get(self.ci) else {
+                    break;
+                };
                 high = next.first().is_some_and(|f| f & 1 == 1);
                 self.pos = 1;
                 continue;
@@ -254,6 +268,73 @@ struct SheetInfo {
     name: String,
 }
 
+/// Metadata of one Escher BLIP record found in `MsoDrawingGroup`.
+struct BlipMeta {
+    media: &'static str,
+    bytes: u64,
+}
+
+fn blip_media(rec_type: u16) -> Option<&'static str> {
+    match rec_type {
+        0xF01A => Some("emf"),
+        0xF01B => Some("wmf"),
+        0xF01C => Some("pict"),
+        0xF01D | 0xF02A => Some("jpeg"),
+        0xF01E => Some("png"),
+        0xF01F => Some("bmp"),
+        0xF029 => Some("tiff"),
+        _ => None,
+    }
+}
+
+fn scan_escher_blips(data: &[u8], depth: usize, out: &mut Vec<BlipMeta>) {
+    if depth > MAX_ESCHER_DEPTH || out.len() >= MAX_BLIPS {
+        return;
+    }
+    let mut pos = 0usize;
+    while let Some(head) = slice(data, pos, 8) {
+        if out.len() >= MAX_BLIPS {
+            break;
+        }
+        let Some(ver_inst) = u16_le(head, 0) else {
+            break;
+        };
+        let Some(rec_type) = u16_le(head, 2) else {
+            break;
+        };
+        let Some(rec_len) = u32_le(head, 4) else {
+            break;
+        };
+        let ver = ver_inst & 0x0F;
+        let len = usz(rec_len);
+        let Some(start) = pos.checked_add(8) else {
+            break;
+        };
+        let Some(end) = start.checked_add(len) else {
+            break;
+        };
+        let Some(payload) = data.get(start..end) else {
+            break;
+        };
+        pos = end;
+        if let Some(media) = blip_media(rec_type) {
+            if len > 0 {
+                out.push(BlipMeta { media, bytes: u64::from(rec_len) });
+            }
+        } else if rec_type == 0xF007 {
+            // OfficeArtFBSE: 36-byte fixed header + optional cbName bytes before embedded BLIP.
+            if let Some(&cb_name) = payload.get(33) {
+                let skip = 36usize.saturating_add(usize::from(cb_name));
+                if let Some(inner) = payload.get(skip..) {
+                    scan_escher_blips(inner, depth.saturating_add(1), out);
+                }
+            }
+        } else if ver == 0x0F {
+            scan_escher_blips(payload, depth.saturating_add(1), out);
+        }
+    }
+}
+
 struct Book {
     biff8: bool,
     codepage: CodePage,
@@ -264,6 +345,8 @@ struct Book {
     xf: Vec<u16>,
     formats: BTreeMap<u16, String>,
     cache: BTreeMap<u16, Format>,
+    /// Escher BLIP records inside workbook `MsoDrawingGroup`, 0-indexed for 1-based `ImageInfo::id`.
+    images: Vec<BlipMeta>,
     max_text: usize,
 }
 
@@ -344,8 +427,10 @@ fn read_globals(data: &[u8], sink: &mut Sink<'_>) -> Result<Book, PreviewError> 
         xf: Vec::new(),
         formats: BTreeMap::new(),
         cache: BTreeMap::new(),
+        images: Vec::new(),
         max_text: sink.policy.max_cell_bytes,
     };
+    let mut drawing_group: Vec<u8> = Vec::new();
     let mut depth = 1i32;
     while let Some(rec) = rd.next_rec() {
         match rec.id {
@@ -404,6 +489,23 @@ fn read_globals(data: &[u8], sink: &mut Sink<'_>) -> Result<Book, PreviewError> 
                 parts.extend(rd.continues());
                 read_sst(&mut book, parts);
             }
+            MSO_DRAWING_GROUP => {
+                let room = MAX_DRAWING_GROUP_BYTES.saturating_sub(drawing_group.len());
+                let take = rec.data.len().min(room);
+                if let Some(chunk) = rec.data.get(..take) {
+                    drawing_group.extend_from_slice(chunk);
+                }
+                for cont in rd.continues() {
+                    let room = MAX_DRAWING_GROUP_BYTES.saturating_sub(drawing_group.len());
+                    if room == 0 {
+                        break;
+                    }
+                    let take = cont.len().min(room);
+                    if let Some(chunk) = cont.get(..take) {
+                        drawing_group.extend_from_slice(chunk);
+                    }
+                }
+            }
             XF if book.xf.len() < MAX_XF => book.xf.push(u16_le(rec.data, 2).unwrap_or(0)),
             FORMAT => {
                 if let Some(ifmt) = u16_le(rec.data, 0) {
@@ -420,6 +522,9 @@ fn read_globals(data: &[u8], sink: &mut Sink<'_>) -> Result<Book, PreviewError> 
             }
             _ => {}
         }
+    }
+    if !drawing_group.is_empty() {
+        scan_escher_blips(&drawing_group, 0, &mut book.images);
     }
     Ok(book)
 }
@@ -484,7 +589,9 @@ fn parse_sheet(
 ) -> SheetData {
     let mut out = SheetData { max_bytes, ..SheetData::default() };
     let mut rd = Reader::at(data, offset);
-    let Some(first) = rd.next_rec() else { return out };
+    let Some(first) = rd.next_rec() else {
+        return out;
+    };
     if first.id != BOF {
         return out;
     }
@@ -560,7 +667,9 @@ fn parse_sheet(
                 else {
                     continue;
                 };
-                let Some(bytes) = slice(rec.data, 6, 8) else { continue };
+                let Some(bytes) = slice(rec.data, 6, 8) else {
+                    continue;
+                };
                 let v = f64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]));
                 let (text, kind) = book.number(ixfe, v);
                 push_cell(&mut out, max_cells, row, col, kind, text);
@@ -627,7 +736,9 @@ fn parse_sheet(
                 else {
                     continue;
                 };
-                let Some(res) = slice(rec.data, 6, 8) else { continue };
+                let Some(res) = slice(rec.data, 6, 8) else {
+                    continue;
+                };
                 if u16_le(res, 6) == Some(0xFFFF) {
                     match res.first().copied().unwrap_or(0) {
                         0 => {
@@ -942,7 +1053,9 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
         } else {
             sheet.name.clone()
         };
-        let Some(sec) = sink.open_section(SectionKind::Sheet, &name, sheet.hidden) else { break };
+        let Some(sec) = sink.open_section(SectionKind::Sheet, &name, sheet.hidden) else {
+            break;
+        };
         let max_cells = sink.policy.max_grid_cells.min(sink.items_left());
         let mut sd = parse_sheet(&mut book, &data, sheet.offset, (max_cells, sink.chars_left()));
         formulas = formulas.saturating_add(sd.formulas);
@@ -1056,6 +1169,23 @@ pub(crate) fn extract(cf: &CompoundFile<'_>, sink: &mut Sink<'_>) -> Result<(), 
                 if !sink.para(sec, Paragraph::plain(line)) {
                     break;
                 }
+            }
+        }
+    }
+    if !book.images.is_empty()
+        && !sink.is_full()
+        && let Some(sec) = sink.open_section(SectionKind::Notes, "Images", false)
+    {
+        for (idx, meta) in book.images.iter().enumerate() {
+            let id = u32::try_from(idx.saturating_add(1)).unwrap_or(IMAGE_NONE);
+            let info = ImageInfo {
+                media: meta.media.to_owned(),
+                bytes: meta.bytes,
+                id,
+                ..ImageInfo::default()
+            };
+            if !sink.image(sec, info) {
+                break;
             }
         }
     }
@@ -1762,8 +1892,12 @@ mod tests {
 
     #[test]
     fn real_workbooks_from_the_corpus() {
-        let Ok(dir) = std::env::var("ARCA_CORPUS_DIR") else { return };
-        let Ok(data) = std::fs::read(std::path::Path::new(&dir).join("sheet.xls")) else { return };
+        let Ok(dir) = std::env::var("ARCA_CORPUS_DIR") else {
+            return;
+        };
+        let Ok(data) = std::fs::read(std::path::Path::new(&dir).join("sheet.xls")) else {
+            return;
+        };
         let p = ok(&data);
         assert_eq!(p.sections.iter().filter(|s| s.kind == SectionKind::Sheet).count(), 3);
         assert_eq!(cell(grid(&p, 0), 2, 0).map(|c| c.0), Some("Яблоки".into()));

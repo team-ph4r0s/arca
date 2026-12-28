@@ -32,7 +32,9 @@ const MAX_PAGES: usize = 4_096;
 const MAX_NAME: usize = 256;
 
 fn read_xml(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 
@@ -238,7 +240,9 @@ impl Handler for PageHandler {
             "Row" => {
                 let Some(row) = self.row.take() else { return };
                 let max_href = self.max_href;
-                let Some(s) = self.stack.last_mut() else { return };
+                let Some(s) = self.stack.last_mut() else {
+                    return;
+                };
                 if self.section == "Property" || self.section == "User" {
                     let label = if self.section == "User" {
                         if row.get("Prompt").is_empty() {
@@ -303,7 +307,9 @@ impl Handler for PageHandler {
         if !self.in_text {
             return Ok(());
         }
-        let Some(s) = self.stack.last_mut() else { return Ok(()) };
+        let Some(s) = self.stack.last_mut() else {
+            return Ok(());
+        };
         if s.text.len() >= self.max_text {
             self.cut = true;
             return Ok(());
@@ -533,7 +539,9 @@ pub(crate) fn extract(pkg: &mut Package<'_>, sink: &mut Sink<'_>) -> Result<(), 
         }
         let title =
             if page.background { format!("{} (background)", page.name) } else { page.name.clone() };
-        let Some(sec) = sink.open_section(SectionKind::Page, &title, false) else { break };
+        let Some(sec) = sink.open_section(SectionKind::Page, &title, false) else {
+            break;
+        };
         pictures |= has_picture(&h.top);
         reading_order(&mut h.top);
         let mut labels = BTreeMap::new();

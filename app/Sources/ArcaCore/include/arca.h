@@ -45,7 +45,7 @@ extern "C" {
  * `-status` represents an error (e.g., `-ARCA_STATUS_BAD_HANDLE` for handle errors).
  */
 /** @brief The guest ABI version this header describes (see `arca_abi_version`). */
-#define ARCA_ABI_VERSION 9
+#define ARCA_ABI_VERSION 10
 
 typedef enum ArcaStatus {
     /** @brief Operation completed successfully. */
@@ -180,7 +180,7 @@ void arca_buffer_free(ArcaBuffer buf);
  * @param max_input_mib Maximum allowed input document size in MiB (0 for default 256 MiB).
  * @param max_memory_mib Guest linear memory ceiling in MiB (0 for default 768 MiB).
  * @param scan_secs Wall-clock timeout for X-ray scans in seconds (0 for default 120s).
- * @param preview_secs Wall-clock timeout for previews in seconds (0 for default 300s).
+ * @param preview_secs Wall-clock timeout for previews in seconds (0 for default 180s).
  * @return ARCA_STATUS_OK (0) on success, or an error status code.
  */
 int32_t arca_init(
@@ -195,6 +195,18 @@ int32_t arca_init(
  * @return 1 if guest is present, 0 otherwise.
  */
 int32_t arca_has_guest(void);
+
+/**
+ * @brief Verifies the embedded WebAssembly guest against its build-time SHA-256 and prepares it
+ *        in memory once per process, avoiding repeated validation on each `arca_run`.
+ *
+ * Idempotent and safe to call before `arca_init`. Later runs still re-hash the module and use
+ * the prepared copy only if the bytes match.
+ *
+ * @return ARCA_STATUS_OK (0) on success, ARCA_STATUS_NOT_READY (13) if no guest is embedded,
+ *         or ARCA_STATUS_FAULT (9) if validation fails.
+ */
+int32_t arca_preload_guest(void);
 
 /**
  * @brief The guest ABI version the library was built with.
@@ -327,7 +339,8 @@ void arca_job_free(int64_t job);
  * @param job Cancellation job handle.
  * @param doc Document handle.
  * @param op Operation code (from `ArcaOp`).
- * @param flags Operation-specific bitmask flags (e.g., `ARCA_FLAG_SANITIZE_ALL`).
+ * @param flags Operation-specific bitmask flags (e.g., `ARCA_FLAG_SANITIZE_ALL`). For
+ *              `ARCA_OP_IMAGE`, interpreted as the raw unsigned 32-bit image identifier.
  * @return Positive outcome handle on success, or negative `-status` on error.
  */
 int64_t arca_run(int64_t job, int64_t doc, int32_t op, int32_t flags);
@@ -665,7 +678,8 @@ int32_t arca_extra_support(ArcaBuffer *out);
  *
  * @param which License selector: `0` = GNU AGPLv3, `1` = Additional Terms (Russian), `2` = English.
  * @param[out] out Receives the text buffer. Caller must free with `arca_buffer_free`.
- * @return ARCA_STATUS_OK (0) on success, or an error status code.
+ * @return ARCA_STATUS_OK (0) on success, ARCA_STATUS_BAD_ARGUMENT (12) if `which` is out of
+ *         range, or another error status code.
  */
 int32_t arca_license_text(int32_t which, ArcaBuffer *out);
 

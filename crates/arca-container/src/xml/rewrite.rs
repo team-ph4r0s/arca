@@ -7,9 +7,10 @@
 //! This is the round-trip preservation property the sanitizer (and the future
 //! editor) relies on.
 
-use quick_xml::events::{BytesStart, Event};
-
-use super::{SecureXmlReader, XmlError, XmlItem, XmlLimits, split_qname};
+use super::{
+    SecureXmlReader, StartTag, XmlError, XmlEvent, XmlItem, XmlLimits, split_qname,
+    unescape_attr_into,
+};
 
 /// What to do with one event.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +64,7 @@ where
 
     while let Some(item) = reader.next_item()? {
         if let Some(d) = skipping {
-            if matches!(item.event, Event::End(_)) && item.depth == d {
+            if matches!(item.event, XmlEvent::End(_)) && item.depth == d {
                 skipping = None;
             }
             continue;
@@ -72,7 +73,7 @@ where
             .get(item.span.clone())
             .ok_or_else(|| XmlError::Malformed("span outside source".into()))?;
         match &item.event {
-            Event::Start(e) => {
+            XmlEvent::Start(e) => {
                 let local = super::local_name(e).to_owned();
                 let action = policy(&item, &Context { ancestors: &names })?;
                 match action {
@@ -93,7 +94,7 @@ where
                     Action::Drop => skipping = Some(item.depth),
                 }
             }
-            Event::End(_) => {
+            XmlEvent::End(_) => {
                 let unwrapped =
                     frames.pop().ok_or_else(|| XmlError::Malformed("unbalanced end tag".into()))?;
                 names.pop();
@@ -127,22 +128,19 @@ pub enum AttrAction {
 /// Kept attributes retain their original escaped value; the quoting is
 /// normalised to double quotes.
 #[must_use]
-pub fn rebuild_tag<F>(e: &BytesStart<'_>, empty: bool, mut decide: F) -> String
+pub fn rebuild_tag<F>(e: &StartTag<'_>, empty: bool, mut decide: F) -> String
 where
     F: FnMut(Option<&str>, &str, &str) -> AttrAction,
 {
-    let name: &str = e.name().into_inner();
+    let name = e.name();
     let mut out = String::with_capacity(64);
     out.push('<');
     out.push_str(name);
-    for a in e.attributes().flatten() {
-        let key: &str = a.key.into_inner();
+    let mut unescaped = String::new();
+    for (key, raw_value) in e.attributes() {
         let (prefix, local) = split_qname(key);
-        let raw_value: &str = &a.value;
-        let unescaped = a
-            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-            .map(|v| v.into_owned())
-            .unwrap_or_default();
+        unescaped.clear();
+        let _ = unescape_attr_into(raw_value, &mut unescaped);
         match decide(prefix, local, &unescaped) {
             AttrAction::Keep => {
                 out.push(' ');
@@ -182,9 +180,9 @@ mod tests {
     fn accept_revisions_drop_attributes() {
         let out = rewrite(DOC, XmlLimits::default(), |item, _| {
             Ok(match &item.event {
-                Event::Start(e) if super::super::local_name(e) == "del" => Action::Drop,
-                Event::Start(e) if super::super::local_name(e) == "ins" => Action::Unwrap,
-                Event::Start(e) if super::super::local_name(e) == "p" => {
+                XmlEvent::Start(e) if super::super::local_name(e) == "del" => Action::Drop,
+                XmlEvent::Start(e) if super::super::local_name(e) == "ins" => Action::Unwrap,
+                XmlEvent::Start(e) if super::super::local_name(e) == "p" => {
                     Action::Replace(rebuild_tag(e, false, |_, l, _| {
                         if l.starts_with("rsid") { AttrAction::Drop } else { AttrAction::Keep }
                     }))
@@ -208,7 +206,7 @@ mod tests {
         let src = r#"<a k='x"y' z="1"/>"#;
         let out = rewrite(src, XmlLimits::default(), |item, _| {
             Ok(match &item.event {
-                Event::Empty(e) => Action::Replace(rebuild_tag(e, true, |_, l, _| {
+                XmlEvent::Empty(e) => Action::Replace(rebuild_tag(e, true, |_, l, _| {
                     if l == "z" { AttrAction::Set("<&>".into()) } else { AttrAction::Keep }
                 })),
                 _ => Action::Keep,
@@ -223,7 +221,7 @@ mod tests {
     fn context_tracks_ancestors() {
         let mut seen = Vec::new();
         rewrite("<a><b><c/></b></a>", XmlLimits::default(), |item, ctx| {
-            if let Event::Empty(_) = item.event {
+            if let XmlEvent::Empty(_) = item.event {
                 seen.push(ctx.ancestors.to_vec());
                 assert!(ctx.inside("a"));
                 assert_eq!(ctx.parent(), Some("b"));

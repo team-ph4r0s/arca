@@ -3,38 +3,29 @@
 
 package org.arca.viewer.ui;
 
+import android.content.res.ColorStateList;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
+import org.arca.viewer.Engine;
 import org.arca.viewer.MainActivity;
 import org.arca.viewer.Native;
 import org.arca.viewer.R;
 import org.arca.viewer.Session;
 import org.arca.viewer.core.Fmt;
 
-import java.util.Locale;
-
-/** Progress while the file is read and X-rayed in the sandbox; the error page if that failed. */
+/** Progress while the file is read and inspected in the sandbox; the error page if that failed. */
 public final class ScanScreen extends Screen {
-    private final Handler ticker = new Handler(Looper.getMainLooper());
-    private TextView elapsed;
-    private final Runnable tick = new Runnable() {
-        @Override
-        public void run() {
-            if (elapsed == null) {
-                return;
-            }
-            long s = Math.max(0, SystemClock.elapsedRealtime() - Session.get().startedAt()) / 1000;
-            elapsed.setText(String.format(Locale.getDefault(), "%02d:%02d", s / 60, s % 60));
-            ticker.postDelayed(this, 500);
-        }
-    };
+    private final Handler handler = new Handler(Looper.getMainLooper());
 
     public ScanScreen(MainActivity act) {
         super(act);
@@ -46,7 +37,7 @@ public final class ScanScreen extends Screen {
         switch (s.phase()) {
             case READY:
                 // Defer: replacing the route from inside build() would re-enter the activity.
-                ticker.post(new Runnable() {
+                handler.post(new Runnable() {
                     @Override
                     public void run() {
                         if (Session.get().phase() == Session.Phase.READY) {
@@ -58,10 +49,12 @@ public final class ScanScreen extends Screen {
             case FAILED:
                 return failed(s);
             case IDLE:
-                ticker.post(new Runnable() {
+                handler.post(new Runnable() {
                     @Override
                     public void run() {
-                        act.home();
+                        if (Session.get().phase() == Session.Phase.IDLE) {
+                            act.home();
+                        }
                     }
                 });
                 return new View(act);
@@ -73,104 +66,114 @@ public final class ScanScreen extends Screen {
     private View working(Session s) {
         LinearLayout col = ui.vbox();
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(ui.dp(24), ui.dp(24), ui.dp(24), ui.dp(24));
-
-        ProgressBar bar = new ProgressBar(act);
-        bar.setIndeterminate(true);
-        bar.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ui.color(R.color.arca_primary)));
-        col.addView(bar, new LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)));
-        col.addView(ui.space(20));
-
-        boolean reading = s.phase() == Session.Phase.READING;
-        TextView title = ui.heading(ui.str(reading ? R.string.scan_reading : R.string.scan_inspecting), Ui.TITLE);
-        title.setGravity(Gravity.CENTER);
-        col.addView(title, ui.fillWidth());
-        col.addView(ui.space(6));
+        int padH = Adaptive.padding(act);
+        col.setPadding(ui.dp(padH), ui.dp(24), ui.dp(padH), ui.dp(24));
 
         String name = s.name().isEmpty() ? "…" : Fmt.safe(s.name());
-        TextView file = ui.text(name, Ui.BODY);
+        TextView file = ui.text(name, Ui.TITLE);
         file.setGravity(Gravity.CENTER);
+        file.setSingleLine(true);
+        file.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         col.addView(file, ui.fillWidth());
         if (s.size() >= 0) {
+            col.addView(ui.space(4));
             TextView size = ui.text(Fmt.size(s.size()), Ui.SMALL);
             size.setGravity(Gravity.CENTER);
             col.addView(size, ui.fillWidth());
         }
-        col.addView(ui.space(12));
 
-        elapsed = ui.text("00:00", Ui.MONO);
-        elapsed.setGravity(Gravity.CENTER);
-        // The clock runs only while this very view is on screen: a screen that is rebuilt
-        // (rotation, folding, a new phase) or left must not leave its ticker behind.
-        elapsed.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-            @Override
-            public void onViewAttachedToWindow(View v) {
-                ticker.removeCallbacks(tick);
-                ticker.post(tick);
-            }
+        col.addView(ui.space(24));
+        col.addView(ui.divider());
+        col.addView(ui.space(28));
 
-            @Override
-            public void onViewDetachedFromWindow(View v) {
-                ticker.removeCallbacks(tick);
-            }
-        });
-        col.addView(elapsed, ui.fillWidth());
-        col.addView(ui.space(12));
+        ProgressBar bar = new ProgressBar(act);
+        bar.setIndeterminate(true);
+        bar.setIndeterminateTintList(ColorStateList.valueOf(ui.color(R.color.arca_primary)));
+        bar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        col.addView(bar, Ui.lp(ui.dp(44), ui.dp(44)));
+        col.addView(ui.space(20));
+
+        boolean reading = s.phase() == Session.Phase.READING;
+        TextView status = ui.text(reading ? R.string.scan_reading : R.string.scan_inspecting, Ui.BODY);
+        status.setGravity(Gravity.CENTER);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        col.addView(status, ui.fillWidth());
+        col.addView(ui.space(8));
 
         TextView note = ui.text(R.string.scan_note, Ui.CAPTION);
         note.setGravity(Gravity.CENTER);
+        note.setLineSpacing(0f, 1.25f);
         col.addView(note, ui.fillWidth());
-        col.addView(ui.space(24));
-        col.addView(ui.button(R.string.cancel, Ui.OUTLINE, R.drawable.ic_close, new View.OnClickListener() {
+        col.addView(ui.space(28));
+
+        View cancel = ui.button(R.string.cancel, Ui.OUTLINE, R.drawable.ic_close, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 Session.get().cancel();
                 act.home();
             }
-        }));
-        return page(header(ui.str(R.string.scan_title), false), centered(col, 480));
+        });
+        col.addView(cancel, ui.wrapLp());
+
+        ScrollView sv = new ScrollView(act);
+        sv.setFillViewport(true);
+        sv.setClipToPadding(false);
+        FrameLayout center = new FrameLayout(act);
+        Ui.MaxWidthFrame inner = new Ui.MaxWidthFrame(act, ui.dp(480));
+        inner.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
+        center.addView(inner, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        sv.addView(center, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT));
+        return page(header(ui.str(R.string.scan_title), false), sv);
     }
 
     private View failed(Session s) {
         Session.Failure f = s.failure();
         int status = f == null ? Native.FAILED : f.status;
+        boolean soft = status == Native.ENCRYPTED || status == Native.UNSUPPORTED;
+        boolean picture = s.isPicture();
         LinearLayout col = ui.vbox();
-        col.setPadding(ui.dp(24), ui.dp(16), ui.dp(24), ui.dp(24));
 
-        LinearLayout banner = ui.banner(status == Native.ENCRYPTED || status == Native.UNSUPPORTED
-            ? R.color.arca_unknown_container : R.color.arca_danger_container);
+        LinearLayout banner = ui.banner(soft ? R.color.arca_unknown_container : R.color.arca_danger_container);
         LinearLayout head = ui.hbox();
-        int fg = status == Native.ENCRYPTED || status == Native.UNSUPPORTED ? R.color.arca_unknown : R.color.arca_danger;
+        int fg = soft ? R.color.arca_unknown : R.color.arca_danger;
         head.addView(ui.icon(status == Native.ENCRYPTED ? R.drawable.ic_lock
             : status == Native.UNSUPPORTED ? R.drawable.ic_verdict_unknown : R.drawable.ic_verdict_danger, fg, 32));
         head.addView(ui.hspace(12));
-        TextView title = ui.heading(ui.str(Errors.title(status, org.arca.viewer.Session.get().isPicture())), Ui.TITLE);
+        TextView title = ui.heading(ui.str(Errors.title(status, picture)), Ui.TITLE);
         title.setTextColor(ui.color(fg));
+        title.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         head.addView(title, ui.weight(1f));
         banner.addView(head);
         banner.addView(ui.space(8));
-        banner.addView(ui.text(Errors.text(status, org.arca.viewer.Session.get().isPicture()), Ui.BODY));
+        banner.addView(ui.text(Errors.text(status, picture), Ui.BODY));
         if (status == Native.TOO_LARGE) {
             banner.addView(ui.space(6));
-            banner.addView(ui.text(ui.str(R.string.err_too_large_limit, org.arca.viewer.Engine.maxInputMiB()), Ui.SMALL));
+            banner.addView(ui.text(ui.str(R.string.err_too_large_limit, Engine.maxInputMiB()), Ui.SMALL));
         }
         col.addView(banner, ui.fillWidth());
 
         if (!s.name().isEmpty()) {
-            col.addView(ui.space(12));
+            col.addView(ui.space(16));
             col.addView(fact(ui.str(R.string.file_label), Fmt.safe(s.name()), false));
+            col.addView(ui.space(4));
+            col.addView(ui.divider());
+            col.addView(ui.space(4));
+        } else {
+            col.addView(ui.space(12));
         }
-        col.addView(ui.space(8));
         String technical = Errors.code(status) + (f == null || f.technical.isEmpty() ? "" : ": " + Fmt.safe(f.technical));
         col.addView(fact(ui.str(R.string.technical_label), technical, true));
-        col.addView(ui.space(20));
+        col.addView(ui.space(24));
         col.addView(ui.button(R.string.back_home, Ui.PRIMARY, 0, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 act.home();
             }
         }), ui.fillWidth());
-        return page(header(ui.str(R.string.scan_title), true), scrollColumn(col, 560, 8));
+        return page(header(ui.str(R.string.scan_title), true), scrollColumn(col, 560, Adaptive.padding(act)));
     }
 
     @Override
@@ -180,6 +183,6 @@ public final class ScanScreen extends Screen {
 
     @Override
     public void onLeave() {
-        ticker.removeCallbacks(tick);
+        handler.removeCallbacksAndMessages(null);
     }
 }

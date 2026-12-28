@@ -29,13 +29,9 @@
     <string name="home_blurb">Choose a file. Arca checks it in an isolated sandbox, explains what it finds and shows a preview for supported formats. Macros and scripts stay inactive.</string>
     <string name="home_open">Open a document</string>
     <string name="home_drop_hint">You can also drop a file onto this window or share it to Arca from another app.</string>
-    <string name="home_engine_ready">Sandbox is ready</string>
     <string name="home_engine_failed">Sandbox could not start</string>
     <string name="home_engine_starting">Starting the sandbox…</string>
-    <string name="home_engine_detail">Engine %1$s · module %2$s</string>
     <string name="home_no_network">This app has no network permission. Documents never leave your device.</string>
-    <string name="passport_fallback_title">Patron Passport</string>
-    <string name="passport_fallback_body">Arca is free software made by people who ask for nothing in return but support. See who they are and how to help.</string>
     <string name="stat_trackers">Hidden trackers</string>
     <string name="stat_active">Active threats</string>
     <string name="stat_findings">Findings</string>
@@ -60,7 +56,7 @@
     <string name="err_unsupported_title">Not a supported document</string>
     <string name="err_unsupported_text">Arca does not know how to read this kind of file, so it shows nothing from it. The file has not been opened or run.</string>
     <string name="err_encrypted_title">Document is encrypted</string>
-    <string name="err_encrypted_text">The content is protected by a password, so it cannot be inspected without it. Arca asks for a password only to open the file inside its sandbox; it never keeps it. The only password Arca tries by itself is the one Excel applies without asking (“VelvetSweatshop”), as Excel does.</string>
+    <string name="err_encrypted_text">The content is protected by a password, so it cannot be inspected without it. Arca asks for a password only to open the file inside its sandbox and never keeps it. The only password Arca tries automatically is Excel’s built-in default password, as Excel does.</string>
     <string name="err_wrong_password_title">Wrong password</string>
     <string name="err_wrong_password_text">The password does not open this document. Nothing was opened.</string>
     <string name="err_decrypted_copy_title">The copy would not be encrypted</string>
@@ -119,8 +115,6 @@
     <string name="preview_blocked_rejected">A rejected file is not displayed.</string>
     <string name="preview_not_available">A preview is not available for this format.</string>
     <string name="action_sanitize">Create a sterile copy</string>
-    <string name="sanitize_blocked_rejected">A rejected file cannot be rebuilt.</string>
-    <string name="sanitize_not_available">A sterile copy is not available for this format.</string>
 
     <!-- Result: tabs and lists -->
     <string name="tab_findings">Findings</string>
@@ -128,7 +122,6 @@
     <string name="tab_links">Links</string>
     <string name="tab_meta">Metadata</string>
     <string name="tab_embedded">Embedded</string>
-    <string name="tab_details">Details</string>
     <string name="nothing_found">Nothing to report here.</string>
     <string name="show_more">Show more (%1$d left)</string>
     <string name="category_other">Other</string>
@@ -214,6 +207,8 @@
     <string name="search_filter_desc">Show only the rows that match</string>
     <string name="pictures_show">Show images</string>
     <string name="pictures_hide">Hide images</string>
+    <string name="pictures_short_show">Images</string>
+    <string name="pictures_short_hide">Hide</string>
     <string name="grid_header_desc">Column names</string>
     <string name="search_count">%1$d of %2$d</string>
     <string name="search_count_capped">%1$d of %2$d+</string>
@@ -237,7 +232,11 @@
     <string name="headings_none">This document has no headings.</string>
     <string name="headings_scanning">Reading the document…</string>
     <string name="headings_capped">Only the first %1$d headings are listed.</string>
+    <string name="fullscreen_enter">Full screen</string>
+    <string name="fullscreen_exit">Exit full screen</string>
     <string name="notices_summary">What this preview leaves out: %1$d</string>
+    <string name="notices_expand">Expand</string>
+    <string name="notices_collapse">Collapse</string>
     <string name="notice_truncated_preview">The document is very long, so only the first part is shown.</string>
     <string name="section_body">Document</string>
     <string name="section_sheet">Sheet %1$d</string>
@@ -322,19 +321,13 @@
     <string name="theme_dark">Dark</string>
     <string name="settings_palette_light">Light palettes</string>
     <string name="settings_palette_dark">Dark palettes</string>
-    <string name="settings_palette_system_note">With “System” the light palette is used by day and the dark one at night, as the system switches.</string>
-    <string name="palette_alabaster">Alabaster Studio</string>
-    <string name="palette_obsidian">Obsidian Vault</string>
-    <string name="palette_cashmere">Cashmere &amp; Cappuccino</string>
-    <string name="palette_nordic">Nordic Pearl</string>
-    <string name="palette_sage">Sage &amp; Linen</string>
-    <string name="palette_rose">Rose Quartz Daylight</string>
-    <string name="palette_sierra">Sierra Blue &amp; Slate</string>
-    <string name="palette_emerald">Emerald SecOps</string>
-    <string name="palette_desert">Desert Titanium</string>
-    <string name="palette_amethyst">Midnight Amethyst</string>
-    <string name="settings_glass">Liquid Glass</string>
-    <string name="settings_glass_desc">A frosted-glass material laid over whichever palette you chose: translucent panels with a gloss, a light edge and a soft shadow, over a blurred wash of the palette’s colours. It never changes the palette. Off by default.</string>
+    <string name="settings_palette_system_note">Follows your device appearance automatically.</string>
+    <string name="palette_light">Light</string>
+    <string name="palette_paper">Paper</string>
+    <string name="palette_dark">Dark</string>
+    <string name="palette_oled">OLED Black</string>
+    <string name="settings_dynamic_accent">System accent color</string>
+    <string name="settings_dynamic_accent_desc">Use colors from your device wallpaper (Android 12+).</string>
     <string name="settings_language">Language</string>
     <string name="lang_system">System</string>
     <string name="lang_ru" translatable="false">Русский</string>
@@ -358,10 +351,12 @@
     <string name="diag_limits">Limits</string>
     <string name="diag_limits_value">file up to %1$s, sandbox memory up to %2$s</string>
     <string name="diag_isolation">Isolation</string>
-    <string name="diag_isolation_process">Process (SELinux isolated_app) + Wasm</string>
-    <string name="diag_isolation_separate">Separate process (not isolated by this system) + Wasm</string>
-    <string name="diag_isolation_in_process">In-Process Wasm</string>
+    <string name="diag_isolation_process">Isolated process + sandbox</string>
+    <string name="diag_isolation_separate">Separate process (not isolated by this system) + sandbox</string>
+    <string name="diag_isolation_in_process">In-process sandbox</string>
     <string name="diag_isolation_unknown">Decided when the first document is opened</string>
+    <string name="diag_permissions">Permissions</string>
+    <string name="diag_permissions_value">0 — no network access</string>
     <string name="diag_build_kind">Build</string>
     <string name="diag_build_release">Release</string>
     <string name="diag_build_dev">Test build</string>
@@ -378,6 +373,18 @@
     <string name="diag_selftest_running">Running…</string>
     <string name="diag_selftest_ok">All checks passed</string>
     <string name="diag_selftest_failed">Some checks failed</string>
+    <string name="diag_selftest_summary">%1$d / %2$d passed · %3$d ms</string>
+    <string name="diag_step_ok">Passed</string>
+    <string name="diag_step_failed">Failed</string>
+    <string name="diag_step_ms">%1$d ms</string>
+    <string name="diag_step_guest_integrity">Sandbox module integrity</string>
+    <string name="diag_step_ooxml_tracker_scan">Hidden tracker detection (OOXML)</string>
+    <string name="diag_step_pdf_active_neutralize">Active content blocking (PDF)</string>
+    <string name="diag_step_disguised_exec_reject">Disguised executable rejection</string>
+    <string name="diag_step_mms_media_inspect">MMS and media metadata inspection</string>
+    <string name="diag_step_preview_extract">Safe text extraction</string>
+    <string name="diag_step_sanitize_verify">Sterile copy rebuild and re-check</string>
+    <string name="diag_step_isolation_cleanup">Sandbox isolation and cleanup</string>
     <string name="diag_copy_report">Copy the diagnostic report</string>
     <string name="diag_privacy">The report contains no documents and no personal data. It is copied only when you press the button.</string>
 
@@ -394,6 +401,8 @@
     <string name="reading_slider">Position in the section</string>
     <string name="reading_progress">Section %1$d of %2$d · %3$d%%</string>
     <string name="pages_slider">Page</string>
+    <string name="pages_goto">Go to page</string>
+    <string name="pages_goto_hint">Page number (1–%1$d)</string>
     <string name="pages_loading">Drawing the page in the sandbox…</string>
     <string name="pages_failed">This page could not be drawn.</string>
     <string name="pages_too_large">Page too large to show</string>
@@ -405,7 +414,7 @@
     <string name="image_hide">Hide picture</string>
     <string name="image_loading">Decoding the picture in the sandbox…</string>
     <string name="image_failed">The picture could not be shown.</string>
-    <string name="image_unsupported">This kind of picture is not shown (for example WebP, TIFF, SVG or EMF).</string>
+    <string name="image_unsupported">This kind of picture is not shown (for example EMF, WMF or HEIC).</string>
     <string name="image_title">Picture</string>
     <string name="image_zoom_hint">Pinch to zoom, double-tap to fit</string>
     <string name="image_info_original">Original: %1$d × %2$d</string>
@@ -427,46 +436,6 @@
     <string name="settings_images">Show pictures at once</string>
     <string name="settings_images_desc">Pictures inside documents are decoded in the sandbox only when you tap them. Turn on to show them as soon as a document opens.</string>
 
-    <!-- Local Support Reminders (Zero-Network, Local Only) -->
-    <string name="support_card_open">Support</string>
-    <string name="support_card_later">Later</string>
-    <string name="support_card_fallback">Arca is free and has no ads. If it helps you, you can support the developers.</string>
-    <string name="support_card_title">Support Arca</string>
-    <string name="support_msg_01">That PDF could have been carrying a zero-day exploit, but it died quietly inside our air-gapped Wasm sandbox. Buy our digital bomb squad a coffee!</string>
-    <string name="support_msg_02">Just like legendary WinRAR: we will never lock features behind a paywall or nag you into a subscription. But tossing a coin to your SecOps engineers grants +1000 karma.</string>
-    <string name="support_msg_03">Good news: the sketchy macro in that spreadsheet was neutralized. Bad news: the developers are running dangerously low on espresso. Care to refuel the tank?</string>
-    <string name="support_msg_04">Arca requests exactly ZERO permissions from your OS. We don’t even know who you are—and we like it that way. Support truly private open-source software!</string>
-    <string name="support_msg_05">While mainstream office suites phone home to thirty ad-tech servers before rendering a comma, we don’t even have the INTERNET permission. Keep independent code alive!</string>
-    <string name="support_msg_06">Zero tracking pixels got through. Whoever sent you that document still has no idea if you opened it. Consider us your personal digital alibi.</string>
-    <string name="support_msg_07">Built in 100%% memory-safe Rust with zero legacy C/C++ parsers. Because buffer overflows belong in history books, not on your phone. Support paranoid engineering!</string>
-    <string name="support_msg_08">Opening mysterious attachments from group chats is an extreme sport. Opening them in Arca is just Tuesday. Chip in to keep the strongbox evolving!</string>
-    <string name="support_msg_09">Our engineers are so paranoid that the host doesn’t even trust its own sandbox’s output. Help us fund our next batch of titanium-grade tinfoil hats.</string>
-    <string name="support_msg_10">Another week, zero successful exploits! If Arca saved your sanity (or your device) recently, consider visiting our support page.</string>
-    <string name="support_msg_11">You just inspected a relational Access database on a mobile phone without uploading a single byte to the cloud. In the Middle Ages that was witchcraft; today it’s FOSS!</string>
-    <string name="support_msg_12">White-on-white text? VeryHidden spreadsheet tabs? Nothing escapes the Threat X-Ray. If you appreciate forensic clarity, support the team behind it.</string>
-    <string name="support_msg_13">0%% ads, 0%% analytics, 0%% venture capital strings attached, 100%% respect for your sovereignty. Arca thrives solely on community patronage.</string>
-    <string name="support_msg_14">If office documents could talk, half of them would be reading your metadata to data brokers. We politely put them in a soundproof Wasm room.</string>
-    <string name="support_msg_15">Our One-Tap Sterile Copy leaves documents cleaner than a Swiss operating theater: zero author trails, zero printer paths, zero hidden revisions.</string>
-    <string name="support_msg_16">We can’t sell your data even if someone offered us a billion dollars—because we literally never collect it. Our only business model is building great security tools.</string>
-    <string name="support_msg_17">A 100:1 decompression zip bomb? That’s just a light morning stretch for our fuel-metered sandbox. Support the shield that guards your RAM!</string>
-    <string name="support_msg_18">Notice how quiet it is in here? No pop-up ads, no dark-pattern upsells, no background telemetry daemons. If you value digital peace, support Pharos.</string>
-    <string name="support_msg_19">Even if someone sends you a haunted binary document straight out of 1998, we’ll dissect it safely without letting a single byte touch system decoders.</string>
-    <string name="support_msg_20">Standard office app: “Let’s fetch this remote template over SMB!” Arca: “Nobody moves, drop the NTLM hash and step away from the socket!” Support your pocket firewall.</string>
-    <string name="support_msg_21">This weekly note is gentler than a cat asking for breakfast at 6 AM. No paywalls, no guilt trips—just an honest link if you’d like to back the project.</string>
-    <string name="support_msg_22">We ditched bloated third-party UI frameworks and wrote our own dependency-free stack so supply-chain attacks have nowhere to hide. Handcrafted security takes love!</string>
-    <string name="support_msg_23">What you read is strictly your business. We don’t log your activity timeline or study your behavior inside the app. Pure zero-trust viewing, zero strings attached.</string>
-    <string name="support_msg_24">Visio diagrams, spreadsheets, slide decks, and databases—all rendered inside an air-gapped vault. Help us forge even stronger walls for the next release!</string>
-    <string name="support_msg_25">Exploit brokers pay millions for image and font parser bugs. We decode pixels in safe Rust inside WebAssembly so they can cry into their keyboards instead.</string>
-    <string name="support_msg_26">No “Pro Tier”, no artificial limits, no fine print. Every security feature in Arca is free forever, because safety shouldn’t be a luxury.</string>
-    <string name="support_msg_27">They say bug-free software is a myth, but software stripped of network sockets, filesystem access, and system calls comes pretty darn close.</string>
-    <string name="support_msg_28">Forensic scan complete: this app contains 100%% independent engineering and 0%% corporate surveillance. Fuel the FOSS rebellion!</string>
-    <string name="support_msg_29">Every donation to the Pharos team is deterministically compiled into stricter fuzzing harnesses, faster parsers, and cleaner page rendering.</string>
-    <string name="support_msg_30">You trust Arca to inspect your riskiest files; we trust the community to keep this project independent. Thank you for standing with open-source security!</string>
-    <string name="support_msg_privacy">True Zero-Trust: Arca has no internet access, collects zero telemetry, never studies or logs your in-app behavior, and sells zero ads. We build this solely to keep you safe.</string>
-    <string name="settings_reminders_title">Reminders</string>
-    <string name="settings_reminders">Weekly support reminders</string>
-    <string name="settings_reminders_desc">Show a non-intrusive card once every 7 days on the home screen</string>
-
     <!-- Local statistics (counted by the Rust core, kept only on this device) -->
     <string name="stats_title">Statistics</string>
     <string name="stats_opened">Documents opened</string>
@@ -481,7 +450,7 @@
     <string name="stats_item_description">%1$s: %2$s</string>
     <string name="settings_stats_title">Passport counter</string>
     <string name="settings_stats">Local Passport counter</string>
-    <string name="settings_stats_desc">Off by default, so Arca leaves no trace of what you open. When you turn it on, Arca keeps a few flat all-time totals on this device: documents opened, dangerous software and trackers neutralised, files rejected, sterile copies. No dates, no times, no history by day. Turning it off deletes the totals at once.</string>
+    <string name="settings_stats_desc">On by default. Keeps flat all-time totals locally with no dates or file names; turning it off deletes them immediately.</string>
     <string name="settings_stats_reset">Zero the counter now</string>
     <string name="settings_stats_reset_title">Zero the counter?</string>
     <string name="settings_stats_reset_message">The totals stored on this device are erased at once and cannot be restored. Your documents are not affected.</string>

@@ -1,0 +1,206 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Additional terms under AGPLv3 section 7: see LICENSE_ADDITIONAL_TERMS.md in the repository root. */
+
+/* App */
+"app.name" = "Arca";
+
+/* Common */
+"common.ok" = "OK";
+"common.cancel" = "Cancel";
+"common.close" = "Close";
+"common.back" = "Back";
+"common.copy" = "Copy";
+"common.copied" = "Copied";
+"common.retry" = "Try again";
+"common.open" = "Open";
+"common.done" = "Done";
+"common.save" = "Save";
+"common.share" = "Share";
+"common.delete" = "Delete";
+"common.search" = "Search";
+
+/* Home */
+"home.title" = "Inspect and preview documents";
+"home.subtitle" = "Choose a file. Arca checks it in an isolated sandbox, explains what it finds and shows a preview for supported formats. Macros and scripts stay inactive.";
+"home.open_file" = "Open a document";
+"home.drop_hint" = "You can also drop a file onto this window or share it to Arca from another app.";
+"home.privacy_note" = "This app has no network permission. Documents never leave your device.";
+"home.stats_checked" = "Documents checked";
+"home.stats_blocked" = "Active threats blocked";
+"home.stats_neutralized" = "Trackers neutralised";
+"home.stats_pages" = "Pages viewed";
+"home.about" = "About and support";
+"home.settings" = "Settings";
+
+/* Scan and Password */
+"scan.title" = "Checking";
+"scan.note" = "The document is only read as data in an isolated sandbox. Nothing in it is opened, run or loaded from the network.";
+"scan.cancel" = "Cancel";
+"scan.password_title" = "Password protected";
+"scan.password_wrong" = "That password does not open the document. Try again.";
+"scan.password_hint" = "Password for this document";
+"scan.password_unlock" = "Open";
+"scan.decrypted_title" = "The copy would not be encrypted";
+"scan.decrypted_body" = "This document was opened with a password. Its sterile copy would be saved without that password: anyone who gets the copy can read it. Arca makes such a copy only after you agree.";
+"scan.decrypted_confirm" = "I understand: make a copy without encryption";
+"scan.error_title" = "Checking failed";
+
+/* Verdict */
+"verdict.clean" = "Nothing dangerous found";
+"verdict.trackers" = "Hidden trackers found";
+"verdict.active" = "Active content found and blocked";
+"verdict.rejected" = "Dangerous or malformed file";
+"verdict.unverified" = "Could not be fully verified";
+"verdict.open_pages" = "View as pages";
+"verdict.read_text" = "Safe preview";
+"verdict.view_picture" = "Show picture";
+"verdict.sanitize" = "Create a sterile copy";
+"verdict.details_show" = "Show details";
+"verdict.details_hide" = "Hide details";
+
+/* Themes */
+"theme.title" = "Palette";
+"theme.light" = "Light";
+"theme.paper" = "Paper";
+"theme.dark" = "Dark";
+"theme.oled" = "OLED Black";
+
+/* Languages */
+"lang.title" = "Language";
+"lang.system" = "System";
+"lang.russian" = "Русский";
+"lang.english" = "English";
+
+/* Settings */
+"settings.title" = "Settings";
+"settings.appearance" = "Appearance";
+"settings.theme_mode" = "Mode";
+"settings.theme_mode.system" = "System";
+"settings.theme_mode.light" = "Light";
+"settings.theme_mode.dark" = "Dark";
+"settings.theme_mode.system_note" = "Follows your device appearance automatically.";
+"settings.text_size" = "Text size in the preview";
+"settings.language" = "Language";
+"settings.privacy" = "Privacy";
+"settings.screen_protection" = "Hide in app switcher";
+"settings.screen_protection_desc" = "Hides the document when you leave the app or open the recent-apps list. Turn off if you need to preview it there.";
+"settings.auto_images" = "Show pictures at once";
+"settings.auto_images_desc" = "Pictures inside documents are decoded in the sandbox only when you tap them. Turn on to show them as soon as a document opens.";
+"settings.reveal_hidden" = "Show hidden content by default";
+"settings.reveal_hidden_desc" = "Hidden text, sheets and slides appear in the preview marked as hidden. They can always be toggled there.";
+"settings.stats" = "Local Passport counter";
+"settings.stats_desc" = "On by default. Keeps flat all-time totals locally on this device with no dates, times, or file names. Turning it off deletes the totals at once.";
+"settings.stats_reset" = "Zero the counter now";
+"settings.diagnostics" = "Diagnostics";
+"settings.about" = "About and support";
+"settings.licenses" = "Licences";
+
+/* Pages and Slides */
+"pages.title" = "Page view";
+"pages.slides_title" = "Slides";
+"pages.mode_strip" = "Scroll through all pages";
+"pages.mode_single" = "One page at a time";
+"pages.goto" = "Go to page";
+"pages.goto_hint" = "Page number (1–%1$d)";
+"pages.prev" = "Previous page";
+"pages.next" = "Next page";
+"pages.text_tab" = "Text";
+"pages.zoom_reset" = "Reset zoom";
+
+/* Preview */
+"preview.title" = "Safe preview";
+"preview.search_placeholder" = "Find in document";
+"preview.only_matches" = "Only matches";
+"preview.contents" = "Contents and view";
+"preview.bookmarks" = "Bookmarks";
+"preview.outline" = "Headings";
+"preview.fullscreen_enter" = "Full screen";
+"preview.fullscreen_exit" = "Exit full screen";
+"preview.synthetic_legend" = "Grey italic text was composed by Arca from the data of the file (for example a rebuilt SQL query or a link between shapes). It is not text of the document.";
+"preview.pictures_show" = "Show images";
+"preview.pictures_hide" = "Hide images";
+
+/* Sterile copy */
+"sanitize.title" = "Sterile copy";
+"sanitize.action" = "Create the copy";
+"sanitize.without_encryption" = "I understand: make a copy without encryption";
+"sanitize.saved" = "Saved (%1$@).";
+
+/* About */
+"about.title" = "About and support";
+"about.subtitle" = "Offline document inspection and safe preview in an isolated sandbox.";
+"about.source_code" = "Source code";
+"about.license" = "Licence";
+"about.support_title" = "Support the project";
+"about.support_note" = "Arca is free, open source and has no ads or tracking. Support keeps development independent.";
+"about.diagnostics" = "Diagnostics";
+"about.licenses" = "Licences";
+
+/* Diagnostics */
+"diagnostics.title" = "Diagnostics";
+"diagnostics.self_test" = "Run the self-test";
+"diagnostics.self_test_running" = "Running…";
+"diagnostics.self_test_ok" = "All checks passed";
+"diagnostics.self_test_failed" = "Some checks failed";
+"diagnostics.copy_report" = "Copy the diagnostic report";
+"diagnostics.app_version" = "App version";
+"diagnostics.sandbox_version" = "Sandbox version";
+"diagnostics.isolation" = "Isolation";
+"diagnostics.isolation_value" = "In-process sandbox";
+"diagnostics.permissions" = "Permissions";
+"diagnostics.permissions_value" = "0 — no network access";
+"diagnostics.selftest_summary" = "%1$d / %2$d passed · %3$d ms";
+"diagnostics.step.guest_integrity" = "Sandbox module integrity";
+"diagnostics.step.ooxml_tracker_scan" = "Hidden tracker detection (OOXML)";
+"diagnostics.step.pdf_active_neutralize" = "Active content blocking (PDF)";
+"diagnostics.step.disguised_exec_reject" = "Disguised executable rejection";
+"diagnostics.step.mms_media_inspect" = "MMS and media metadata inspection";
+"diagnostics.step.preview_extract" = "Safe text extraction";
+"diagnostics.step.sanitize_verify" = "Sterile copy rebuild and re-check";
+"diagnostics.step.isolation_cleanup" = "Sandbox isolation and cleanup";
+
+/* Licences */
+"licenses.title" = "Licences";
+"licenses.app" = "AGPLv3";
+"licenses.notices" = "Third-party notices";
+
+/* Privacy veil */
+"privacy_veil.label" = "Document hidden";
+
+/* Image viewer */
+"image.title" = "Picture";
+"image.loading" = "Decoding the picture in the sandbox…";
+"image.failed" = "The picture could not be shown.";
+"image.unsupported" = "This kind of picture is not shown.";
+"image.zoom_reset" = "Reset zoom";
+"image.zoom_hint" = "Pinch to zoom, double-tap to fit";
+"image.hidden_parts" = "Found in the file, not shown and not kept";
+"image.info.original" = "Original";
+"image.info.reduced" = "Shown reduced to";
+"image.info.upright" = "Turned upright by the orientation in the file";
+"image.info.frames" = "Animation frames (first shown)";
+"image.info.cmyk" = "CMYK colours are converted approximately";
+"image.info.damaged" = "The picture is damaged: what could be read is shown";
+"image.info.gps" = "Location";
+"image.info.camera" = "Camera or owner";
+"image.info.software" = "Software";
+"image.info.datetime" = "Date";
+"image.info.copyright" = "Copyright";
+"image.info.serial" = "A serial number is recorded";
+"image.info.thumbnail" = "An embedded small copy of the picture";
+"image.info.maker_note" = "Camera maker notes are recorded";
+"image.info.free_text" = "Free text (description, comment, title or keywords) is recorded";
+"image.info.metadata" = "Metadata (comments, XMP, profiles)";
+"image.info.trailing" = "Data after the end of the picture";
+"image.info.unaccounted" = "Unaccounted data (private blocks, gaps or padding)";
+
+/* Links */
+"link.title" = "Address in the document";
+"link.warning_suspicious" = "This address contains non-ASCII characters and may imitate another site. Check it carefully before opening it elsewhere.";
+"link.copy" = "Copy address";
+
+/* Formats */
+"format.smil" = "SMIL presentation";
+"format.vcard" = "Contact card (vCard)";
+"format.icalendar" = "Calendar event (iCalendar)";
+"format.media_container" = "Media container";

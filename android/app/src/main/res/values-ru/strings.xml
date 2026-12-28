@@ -27,13 +27,9 @@
     <string name="home_blurb">Выберите файл. Arca проверит его в изолированной песочнице, объяснит находки и покажет предпросмотр для поддерживаемых форматов. Макросы и сценарии остаются неактивными.</string>
     <string name="home_open">Открыть документ</string>
     <string name="home_drop_hint">Файл можно также перетащить в это окно или отправить в Arca из другого приложения.</string>
-    <string name="home_engine_ready">Песочница готова</string>
     <string name="home_engine_failed">Песочница не запустилась</string>
     <string name="home_engine_starting">Запускаем песочницу…</string>
-    <string name="home_engine_detail">Движок %1$s · модуль %2$s</string>
     <string name="home_no_network">У приложения нет разрешения на сеть. Документы не покидают устройство.</string>
-    <string name="passport_fallback_title">Паспорт мецената</string>
-    <string name="passport_fallback_body">Arca — свободное ПО, его делают люди, которые просят в ответ только поддержки. Узнайте, кто они и как помочь.</string>
     <string name="stat_trackers">Скрытые трекеры</string>
     <string name="stat_active">Активные угрозы</string>
     <string name="stat_findings">Находки</string>
@@ -58,7 +54,7 @@
     <string name="err_unsupported_title">Не поддерживаемый документ</string>
     <string name="err_unsupported_text">Arca не умеет читать такой тип файлов и ничего из него не показывает. Файл не открывался и не запускался.</string>
     <string name="err_encrypted_title">Документ зашифрован</string>
-    <string name="err_encrypted_text">Содержимое защищено паролем, поэтому без него проверить его нельзя. Arca спрашивает пароль только чтобы открыть файл внутри песочницы; он нигде не сохраняется. Сама Arca пробует только пароль, который Excel ставит без спроса («VelvetSweatshop»), — так же, как сам Excel.</string>
+    <string name="err_encrypted_text">Содержимое защищено паролем, поэтому без него проверить его нельзя. Arca спрашивает пароль только чтобы открыть файл внутри песочницы и нигде его не сохраняет. Автоматически проверяется только стандартный пароль, который Excel ставит без спроса, — так же, как в самом Excel.</string>
     <string name="err_wrong_password_title">Неверный пароль</string>
     <string name="err_wrong_password_text">Этот пароль не открывает документ. Ничего не было открыто.</string>
     <string name="err_decrypted_copy_title">Копия не будет зашифрована</string>
@@ -117,8 +113,6 @@
     <string name="preview_blocked_rejected">Отклонённый файл не показывается.</string>
     <string name="preview_not_available">Для этого формата просмотр недоступен.</string>
     <string name="action_sanitize">Создать стерильную копию</string>
-    <string name="sanitize_blocked_rejected">Отклонённый файл нельзя пересобрать.</string>
-    <string name="sanitize_not_available">Для этого формата стерильная копия недоступна.</string>
 
     <!-- Результат: вкладки и списки -->
     <string name="tab_findings">Находки</string>
@@ -126,7 +120,6 @@
     <string name="tab_links">Ссылки</string>
     <string name="tab_meta">Метаданные</string>
     <string name="tab_embedded">Вложения</string>
-    <string name="tab_details">Подробности</string>
     <string name="nothing_found">Здесь сообщать не о чем.</string>
     <string name="show_more">Показать ещё (осталось %1$d)</string>
     <string name="category_other">Прочее</string>
@@ -212,6 +205,8 @@
     <string name="search_filter_desc">Показывать только подходящие строки</string>
     <string name="pictures_show">Показать изображения</string>
     <string name="pictures_hide">Скрыть изображения</string>
+    <string name="pictures_short_show">Картинки</string>
+    <string name="pictures_short_hide">Скрыть</string>
     <string name="grid_header_desc">Названия столбцов</string>
     <string name="search_count">%1$d из %2$d</string>
     <string name="search_count_capped">%1$d из %2$d+</string>
@@ -235,7 +230,11 @@
     <string name="headings_none">В документе нет заголовков.</string>
     <string name="headings_scanning">Читаем документ…</string>
     <string name="headings_capped">Показаны только первые заголовки: %1$d.</string>
+    <string name="fullscreen_enter">На весь экран</string>
+    <string name="fullscreen_exit">Выйти из полноэкранного режима</string>
     <string name="notices_summary">Чего нет в просмотре: %1$d</string>
+    <string name="notices_expand">Развернуть</string>
+    <string name="notices_collapse">Свернуть</string>
     <string name="notice_truncated_preview">Документ очень длинный, поэтому показано только его начало.</string>
     <string name="section_body">Документ</string>
     <string name="section_sheet">Лист %1$d</string>
@@ -320,19 +319,13 @@
     <string name="theme_dark">Тёмная</string>
     <string name="settings_palette_light">Светлые палитры</string>
     <string name="settings_palette_dark">Тёмные палитры</string>
-    <string name="settings_palette_system_note">В режиме «Как в системе» днём работает светлая палитра, ночью тёмная, как переключается система.</string>
-    <string name="palette_alabaster">Alabaster Studio</string>
-    <string name="palette_obsidian">Obsidian Vault</string>
-    <string name="palette_cashmere">Cashmere &amp; Cappuccino</string>
-    <string name="palette_nordic">Nordic Pearl</string>
-    <string name="palette_sage">Sage &amp; Linen</string>
-    <string name="palette_rose">Rose Quartz Daylight</string>
-    <string name="palette_sierra">Sierra Blue &amp; Slate</string>
-    <string name="palette_emerald">Emerald SecOps</string>
-    <string name="palette_desert">Desert Titanium</string>
-    <string name="palette_amethyst">Midnight Amethyst</string>
-    <string name="settings_glass">Жидкое стекло</string>
-    <string name="settings_glass_desc">Материал матового стекла поверх любой выбранной палитры: полупрозрачные панели с глянцем, светлой кромкой и мягкой тенью на размытой подложке из цветов палитры. Палитру не меняет. По умолчанию выключено.</string>
+    <string name="settings_palette_system_note">Подстраивается под тему устройства автоматически.</string>
+    <string name="palette_light">Светлая</string>
+    <string name="palette_paper">Бумага</string>
+    <string name="palette_dark">Тёмная</string>
+    <string name="palette_oled">OLED-чёрная</string>
+    <string name="settings_dynamic_accent">Системный акцент</string>
+    <string name="settings_dynamic_accent_desc">Использовать цвета обоев устройства (Android 12+).</string>
     <string name="settings_language">Язык</string>
     <string name="lang_system">Как в системе</string>
     <string name="settings_text_size">Размер текста в просмотре</string>
@@ -354,10 +347,12 @@
     <string name="diag_limits">Пределы</string>
     <string name="diag_limits_value">файл до %1$s, память песочницы до %2$s</string>
     <string name="diag_isolation">Изоляция</string>
-    <string name="diag_isolation_process">Process (SELinux isolated_app) + Wasm</string>
-    <string name="diag_isolation_separate">Отдельный процесс (система его не изолировала) + Wasm</string>
-    <string name="diag_isolation_in_process">In-Process Wasm</string>
+    <string name="diag_isolation_process">Изолированный процесс + песочница</string>
+    <string name="diag_isolation_separate">Отдельный процесс (система его не изолировала) + песочница</string>
+    <string name="diag_isolation_in_process">Песочница внутри процесса</string>
     <string name="diag_isolation_unknown">Определяется при открытии первого документа</string>
+    <string name="diag_permissions">Разрешения</string>
+    <string name="diag_permissions_value">0 — без доступа в сеть</string>
     <string name="diag_build_kind">Сборка</string>
     <string name="diag_build_release">Выпуск</string>
     <string name="diag_build_dev">Тестовая сборка</string>
@@ -374,6 +369,18 @@
     <string name="diag_selftest_running">Выполняется…</string>
     <string name="diag_selftest_ok">Все проверки пройдены</string>
     <string name="diag_selftest_failed">Некоторые проверки не пройдены</string>
+    <string name="diag_selftest_summary">Пройдено: %1$d из %2$d · %3$d мс</string>
+    <string name="diag_step_ok">Пройдено</string>
+    <string name="diag_step_failed">Ошибка</string>
+    <string name="diag_step_ms">%1$d мс</string>
+    <string name="diag_step_guest_integrity">Целостность модуля песочницы</string>
+    <string name="diag_step_ooxml_tracker_scan">Поиск скрытых трекеров (OOXML)</string>
+    <string name="diag_step_pdf_active_neutralize">Блокировка активного содержимого (PDF)</string>
+    <string name="diag_step_disguised_exec_reject">Отклонение замаскированного исполняемого файла</string>
+    <string name="diag_step_mms_media_inspect">Проверка MMS и метаданных медиа</string>
+    <string name="diag_step_preview_extract">Безопасное извлечение текста</string>
+    <string name="diag_step_sanitize_verify">Сборка и повторная проверка стерильной копии</string>
+    <string name="diag_step_isolation_cleanup">Изоляция и очистка песочницы</string>
     <string name="diag_copy_report">Копировать диагностический отчёт</string>
     <string name="diag_privacy">В отчёте нет документов и личных данных. Он копируется только по нажатию кнопки.</string>
 
@@ -390,6 +397,8 @@
     <string name="reading_slider">Положение в разделе</string>
     <string name="reading_progress">Раздел %1$d из %2$d · %3$d%%</string>
     <string name="pages_slider">Страница</string>
+    <string name="pages_goto">Перейти к странице</string>
+    <string name="pages_goto_hint">Номер страницы (1–%1$d)</string>
     <string name="pages_loading">Рисуем страницу в песочнице…</string>
     <string name="pages_failed">Эту страницу нарисовать не вышло.</string>
     <string name="pages_too_large">Страница слишком велика для показа</string>
@@ -401,7 +410,7 @@
     <string name="image_hide">Скрыть картинку</string>
     <string name="image_loading">Картинка раскодируется в песочнице…</string>
     <string name="image_failed">Картинку не удалось показать.</string>
-    <string name="image_unsupported">Такие картинки не показываются (например WebP, TIFF, SVG или EMF).</string>
+    <string name="image_unsupported">Такие картинки не показываются (например EMF, WMF или HEIC).</string>
     <string name="image_title">Картинка</string>
     <string name="image_zoom_hint">Щипок — масштаб, двойной тап — по размеру</string>
     <string name="image_info_original">Оригинал: %1$d × %2$d</string>
@@ -423,46 +432,6 @@
     <string name="settings_images">Показывать картинки сразу</string>
     <string name="settings_images_desc">Картинки внутри документов раскодируются в песочнице только по нажатию. Включите, чтобы они показывались сразу при открытии документа.</string>
 
-    <!-- Local Support Reminders (Zero-Network, Local Only) -->
-    <string name="support_card_open">Поддержать</string>
-    <string name="support_card_later">Позже</string>
-    <string name="support_card_fallback">Arca бесплатна и без рекламы. Если она вам полезна, можно поддержать разработчиков.</string>
-    <string name="support_card_title">Поддержите Arca</string>
-    <string name="support_msg_01">В этом PDF мог прятаться целый ботнет, но он бесславно погиб в нашей Wasm-песочнице. Поддержите наших цифровых сапёров чашкой кофе!</string>
-    <string name="support_msg_02">Как у легендарного WinRAR: мы никогда не заблокируем вам кнопки и не вымогаем подписку. Но если задонатите — ваша карма в ИБ вырастет на +100500.</string>
-    <string name="support_msg_03">Хорошая новость: макрос из бухгалтерского отчёта обезврежен. Плохая: у разработчиков заканчивается кофеин. Поможете пополнить запасы?</string>
-    <string name="support_msg_04">Arca просит 0 разрешений у системы. Мы даже не знаем, какой сегодня день, пока вы не откроете приложение. Зато мы знаем толк в безопасности — поддержите проект!</string>
-    <string name="support_msg_05">Пока другие приложения втихаря стучат на тридцать рекламных серверов, у нас даже нет разрешения на интернет. Честный код держится на вашей поддержке.</string>
-    <string name="support_msg_06">Ни один трекинг-пиксель не прошёл. Отправитель письма так и не узнает, прочитали вы его шедевр или нет. Считайте, мы обеспечили вам цифровое алиби!</string>
-    <string name="support_msg_07">Мы написали парсеры на чистом Safe Rust без единого сишного костыля, чтобы ваш телефон спал спокойно. Поддержите параноидальную инженерию!</string>
-    <string name="support_msg_08">Открывать странные файлы из рабочих чатов — спорт для смелых. Открывать их через Arca — спорт для умных. Подкиньте на развитие проекта!</string>
-    <string name="support_msg_09">Наши разработчики настолько параноики, что даже ответы собственной песочницы проверяют как враждебные. На новую шапочку из титановой фольги можно скинуть тут.</string>
-    <string name="support_msg_10">Семь дней полёта без единого эксплойта! Если Arca уже сберегла вам нервы — самое время заглянуть на страницу поддержки.</string>
-    <string name="support_msg_11">База Access на телефоне открылась, и ни один сервер в мире не пострадал. За такую чёрную магию в средние века сжигали, а сегодня — донатят!</string>
-    <string name="support_msg_12">Белый текст на белом фоне? Скрытые листы в таблице? От нашего Рентгена не спрятаться даже самым хитрым правкам в договоре. Поддержите разработку!</string>
-    <string name="support_msg_13">У нас в коде ровно 0%% рекламы, 0%% аналитики и 100%% уважения к вашей приватности. Проект живёт только благодаря людям вроде вас.</string>
-    <string name="support_msg_14">Если бы документы умели говорить, половина из них зачитывала бы вам права от имени рекламных трекеров. Мы вежливо заклеили им рот скотчем.</string>
-    <string name="support_msg_15">Стерильная копия в Arca чище, чем операционная в швейцарской клинике: ни метаданных автора, ни имени принтера, ни истории правок. Пользуйтесь на здоровье!</string>
-    <string name="support_msg_16">Мы не продаём ваши данные брокерам, потому что у нас их физически нет. Наш единственный бизнес-план — делать крутой софт и верить в благодарных пользователей.</string>
-    <string name="support_msg_17">Zip-бомба на гигабайт? Для нашей песочницы это просто лёгкая разминка перед завтраком. Поддержите тех, кто держит удар за ваш смартфон!</string>
-    <string name="support_msg_18">Знаете, почему в Arca так тихо? Здесь не крутятся баннеры и не шуршат фоновые сборщики метрик. Если цените тишину и безопасность — поддержите команду Pharos.</string>
-    <string name="support_msg_19">Даже если кто-то пришлёт вам документ с сюрпризом из 1999 года в старом бинарном формате — мы разберём его по винтикам без риска для системы.</string>
-    <string name="support_msg_20">Обычный офис при открытии файла: «Давайте скачаем шаблон с неизвестного сервера!». Arca при открытии файла: «Ни с места, руки за голову!». Поддержите наш цифровой спецназ.</string>
-    <string name="support_msg_21">Это еженедельное напоминание скромнее кота, который просит кушать в шесть утра. Мы не будем мяукать — просто оставим кнопку поддержки рядом.</string>
-    <string name="support_msg_22">Мы отказались от гигабайтных фреймворков и чужих библиотек, чтобы в приложении не было чужих закладок. Ручная работа требует времени — поддержите нас!</string>
-    <string name="support_msg_23">Ваш список открытых файлов — это ваше личное дело. Мы не храним историю вашей активности и не строим графиков. Только чистый просмотр и нулевое доверие к угрозам.</string>
-    <string name="support_msg_24">Схемы Visio, таблицы, презентации и базы данных — всё в одном защищённом бункере. Если бункер вам нравится, помогите нам сделать его стены ещё толще.</string>
-    <string name="support_msg_25">Хакеры тратят миллионы на поиск уязвимостей в парсерах шрифтов и картинок. Мы изолировали декодеры так, что им остаётся только грустить. Порадуйте разработчиков донатом!</string>
-    <string name="support_msg_26">Никаких подписок за «Про-функции» и звёздочек мелким шрифтом. Весь функционал Arca открыт для всех навсегда. Ваша поддержка помогает так всё и оставить.</string>
-    <string name="support_msg_27">Говорят, идеального кода не существует, но код, у которого отобрали доступ к сети, файлам и системным вызовам, чертовски к нему близок.</string>
-    <string name="support_msg_28">Мы проверили метаданные: в этом приложении обнаружено 100%% энтузиазма и 0%% корпоративной жадности. Поддержите свободный Open Source!</string>
-    <string name="support_msg_29">Каждая чашка кофе, подаренная команде Pharos, автоматически конвертируется в новые юнит-тесты, фаззинг-прогоны и поддержку сложных форматов.</string>
-    <string name="support_msg_30">Вы доверяете нам проверку самых подозрительных файлов, а мы доверяем вам судьбу этого проекта. Спасибо, что выбираете свободную и безопасную Arca!</string>
-    <string name="support_msg_privacy">Честный Zero-Trust: Arca не имеет доступа к интернету, не собирает телеметрию, не отслеживает ваши действия внутри приложения и не показывает рекламу. Мы работаем исключительно ради вашей безопасности.</string>
-    <string name="settings_reminders_title">Напоминания</string>
-    <string name="settings_reminders">Еженедельные напоминания о поддержке</string>
-    <string name="settings_reminders_desc">Показывать ненавязчивую карточку раз в 7 дней на главном экране</string>
-
     <!-- Local statistics (counted by the Rust core, kept only on this device) -->
     <string name="stats_title">Статистика</string>
     <string name="stats_opened">Открыто документов</string>
@@ -477,7 +446,7 @@
     <string name="stats_item_description">%1$s: %2$s</string>
     <string name="settings_stats_title">Счётчик Паспорта</string>
     <string name="settings_stats">Локальный счётчик Паспорта</string>
-    <string name="settings_stats_desc">По умолчанию выключен, поэтому Arca не оставляет следов того, что вы открываете. Если включить, Arca хранит на этом устройстве несколько плоских итогов «за всё время»: открытые документы, обезвреженное опасное ПО и трекеры, отклонённые файлы, стерильные копии. Без дат, без времени, без истории по дням. Выключение удаляет итоги сразу.</string>
+    <string name="settings_stats_desc">Включён по умолчанию. Хранит только общие итоги на устройстве без дат и имён файлов; выключение сразу стирает их.</string>
     <string name="settings_stats_reset">Обнулить счётчик сейчас</string>
     <string name="settings_stats_reset_title">Обнулить счётчик?</string>
     <string name="settings_stats_reset_message">Итоги, которые хранятся на этом устройстве, стираются сразу и не восстанавливаются. Ваши документы не затрагиваются.</string>

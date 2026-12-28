@@ -14,7 +14,7 @@ FROM ubuntu:24.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 ARG RUST_VERSION=1.97.0
-ARG NDK_VERSION=27.2.12479018
+ARG NDK_VERSION=27.3.13750724
 ARG CMDLINE_TOOLS=11076708
 
 RUN apt-get update -qq \
@@ -53,7 +53,7 @@ RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
  && rm /tmp/cmdline-tools.zip \
  && yes | sdkmanager --licenses >/dev/null \
  && sdkmanager --install \
-        "cmdline-tools;latest" "platform-tools" \
+        "platform-tools" \
         "platforms;android-36" "platforms;android-26" \
         "build-tools;36.0.0" "ndk;${NDK_VERSION}" >/dev/null
 

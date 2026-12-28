@@ -22,6 +22,20 @@ impl PdfBuilder {
         self.objs.push((num, body.as_bytes().to_vec(), false));
     }
 
+    /// Adds (or replaces) a non-stream dictionary object whose entries are `entries`.
+    pub(crate) fn add_dict(&mut self, num: u32, entries: &str) {
+        self.add_raw(num, &format!("<< {entries} >>"));
+    }
+
+    /// Starts a document whose catalog (`1`) and root `/Pages` (`2`) list `kids` in order.
+    pub(crate) fn with_page_kids(kids: &[u32]) -> Self {
+        let mut b = Self::new();
+        b.add_dict(1, "/Type /Catalog /Pages 2 0 R");
+        let refs: Vec<String> = kids.iter().map(|n| format!("{n} 0 R")).collect();
+        b.add_dict(2, &format!("/Type /Pages /Kids [{}] /Count {}", refs.join(" "), kids.len()));
+        b
+    }
+
     /// Adds (or replaces) a stream object. `dict_extra` is placed inside the dictionary.
     pub(crate) fn add_stream(&mut self, num: u32, dict_extra: &str, data: &[u8]) {
         self.objs.retain(|(n, _, _)| *n != num);

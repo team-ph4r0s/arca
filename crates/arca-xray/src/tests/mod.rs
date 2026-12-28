@@ -609,7 +609,9 @@ fn report_survives_the_wire() {
 /// cross-checked with independent tools (LibreOffice, olevba, pdfid ...).
 #[test]
 fn dump_fixtures_for_external_validation() {
-    let Some(dir) = std::env::var_os("ARCA_DUMP_DIR") else { return };
+    let Some(dir) = std::env::var_os("ARCA_DUMP_DIR") else {
+        return;
+    };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap();
     let samples = [

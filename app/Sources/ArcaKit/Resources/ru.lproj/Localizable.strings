@@ -1,0 +1,206 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Additional terms under AGPLv3 section 7: see LICENSE_ADDITIONAL_TERMS.md in the repository root. */
+
+/* Приложение */
+"app.name" = "Arca";
+
+/* Общее */
+"common.ok" = "ОК";
+"common.cancel" = "Отмена";
+"common.close" = "Закрыть";
+"common.back" = "Назад";
+"common.copy" = "Копировать";
+"common.copied" = "Скопировано";
+"common.retry" = "Повторить";
+"common.open" = "Открыть";
+"common.done" = "Готово";
+"common.save" = "Сохранить";
+"common.share" = "Поделиться";
+"common.delete" = "Удалить";
+"common.search" = "Поиск";
+
+/* Главный экран */
+"home.title" = "Проверка и просмотр документов";
+"home.subtitle" = "Выберите файл. Arca проверит его в изолированной песочнице, объяснит находки и покажет предпросмотр для поддерживаемых форматов. Макросы и сценарии остаются неактивными.";
+"home.open_file" = "Открыть документ";
+"home.drop_hint" = "Файл можно также перетащить в это окно или отправить в Arca из другого приложения.";
+"home.privacy_note" = "У приложения нет разрешения на сеть. Документы не покидают устройство.";
+"home.stats_checked" = "Проверено документов";
+"home.stats_blocked" = "Заблокировано угроз";
+"home.stats_neutralized" = "Обезврежено трекеров";
+"home.stats_pages" = "Просмотрено страниц";
+"home.about" = "О программе и поддержка";
+"home.settings" = "Настройки";
+
+/* Проверка и пароль */
+"scan.title" = "Проверка";
+"scan.note" = "Документ читается только как данные в изолированной песочнице. Ничто в нём не открывается, не запускается и не подгружается из сети.";
+"scan.cancel" = "Отмена";
+"scan.password_title" = "Защищён паролем";
+"scan.password_wrong" = "Этот пароль не открывает документ. Попробуйте ещё раз.";
+"scan.password_hint" = "Пароль к этому документу";
+"scan.password_unlock" = "Открыть";
+"scan.decrypted_title" = "Копия не будет зашифрована";
+"scan.decrypted_body" = "Этот документ открыт паролем. Его стерильная копия сохранится без этого пароля: прочитать её сможет любой, к кому она попадёт. Arca делает такую копию только с вашего согласия.";
+"scan.decrypted_confirm" = "Понимаю: создать копию без шифрования";
+"scan.error_title" = "Проверка не удалась";
+
+/* Вердикт */
+"verdict.clean" = "Ничего опасного не найдено";
+"verdict.trackers" = "Найдены скрытые трекеры";
+"verdict.active" = "Активное содержимое найдено и заблокировано";
+"verdict.rejected" = "Опасный или искажённый файл";
+"verdict.unverified" = "Не удалось проверить полностью";
+"verdict.open_pages" = "Показать страницами";
+"verdict.read_text" = "Безопасный просмотр";
+"verdict.view_picture" = "Показать картинку";
+"verdict.sanitize" = "Создать стерильную копию";
+"verdict.details_show" = "Показать подробности";
+"verdict.details_hide" = "Скрыть подробности";
+
+/* Палитры */
+"theme.title" = "Палитра";
+"theme.light" = "Светлая";
+"theme.paper" = "Бумага";
+"theme.dark" = "Тёмная";
+"theme.oled" = "OLED-чёрная";
+
+/* Языки */
+"lang.title" = "Язык";
+"lang.system" = "Как в системе";
+"lang.russian" = "Русский";
+"lang.english" = "English";
+
+/* Настройки */
+"settings.title" = "Настройки";
+"settings.appearance" = "Оформление";
+"settings.theme_mode" = "Режим";
+"settings.theme_mode.system" = "Как в системе";
+"settings.theme_mode.light" = "Светлый";
+"settings.theme_mode.dark" = "Тёмный";
+"settings.theme_mode.system_note" = "Подстраивается под тему устройства автоматически.";
+"settings.text_size" = "Размер текста в просмотре";
+"settings.language" = "Язык";
+"settings.privacy" = "Приватность";
+"settings.screen_protection" = "Скрывать в переключателе приложений";
+"settings.screen_protection_desc" = "Скрывает документ, когда вы сворачиваете приложение или открываете список недавних. Выключите, если нужен предпросмотр.";
+"settings.auto_images" = "Показывать картинки сразу";
+"settings.auto_images_desc" = "Картинки внутри документов раскодируются в песочнице только по нажатию. Включите, чтобы они показывались сразу при открытии документа.";
+"settings.reveal_hidden" = "Показывать скрытое по умолчанию";
+"settings.reveal_hidden_desc" = "Скрытый текст, листы и слайды появятся в просмотре с пометкой. Переключить можно и там.";
+"settings.stats" = "Локальный счётчик Паспорта";
+"settings.stats_desc" = "Включён по умолчанию. Хранит только общие итоги на этом устройстве без дат, времени и имён файлов. Выключение сразу стирает их.";
+"settings.stats_reset" = "Обнулить счётчик сейчас";
+"settings.diagnostics" = "Диагностика";
+"settings.about" = "О программе и поддержка";
+"settings.licenses" = "Лицензии";
+
+/* Страницы и слайды */
+"pages.title" = "Постраничный вид";
+"pages.slides_title" = "Слайды";
+"pages.mode_strip" = "Все страницы лентой";
+"pages.mode_single" = "По одной странице";
+"pages.goto" = "Перейти к странице";
+"pages.goto_hint" = "Номер страницы (1–%1$d)";
+"pages.prev" = "Предыдущая страница";
+"pages.next" = "Следующая страница";
+"pages.text_tab" = "Текст";
+"pages.zoom_reset" = "Сбросить масштаб";
+
+/* Просмотр */
+"preview.title" = "Безопасный просмотр";
+"preview.search_placeholder" = "Найти в документе";
+"preview.only_matches" = "Только найденное";
+"preview.contents" = "Оглавление и вид";
+"preview.bookmarks" = "Закладки";
+"preview.outline" = "Заголовки";
+"preview.fullscreen_enter" = "На весь экран";
+"preview.fullscreen_exit" = "Выйти из полноэкранного режима";
+"preview.synthetic_legend" = "Серый курсив — текст, который Arca составила сама из данных файла (например, восстановленный запрос SQL или связь между фигурами). Это не текст документа.";
+"preview.pictures_show" = "Показать изображения";
+"preview.pictures_hide" = "Скрыть изображения";
+
+/* Стерильная копия */
+"sanitize.title" = "Стерильная копия";
+"sanitize.action" = "Создать копию";
+"sanitize.without_encryption" = "Понимаю: создать копию без шифрования";
+"sanitize.saved" = "Сохранено (%1$@).";
+
+/* О программе */
+"about.title" = "О программе и поддержка";
+"about.subtitle" = "Офлайн-проверка и безопасный просмотр документов в изолированной песочнице.";
+"about.source_code" = "Исходный код";
+"about.license" = "Лицензия";
+"about.support_title" = "Поддержать проект";
+"about.support_note" = "Arca бесплатна, с открытым исходным кодом, без рекламы и слежки. Поддержка помогает развивать проект независимо.";
+"about.diagnostics" = "Диагностика";
+"about.licenses" = "Лицензии";
+
+/* Диагностика */
+"diagnostics.title" = "Диагностика";
+"diagnostics.self_test" = "Запустить самопроверку";
+"diagnostics.self_test_running" = "Выполняется…";
+"diagnostics.self_test_ok" = "Все проверки пройдены";
+"diagnostics.self_test_failed" = "Некоторые проверки не пройдены";
+"diagnostics.copy_report" = "Копировать диагностический отчёт";
+"diagnostics.app_version" = "Версия приложения";
+"diagnostics.sandbox_version" = "Версия песочницы";
+"diagnostics.isolation" = "Изоляция";
+"diagnostics.isolation_value" = "Песочница внутри процесса";
+"diagnostics.permissions" = "Разрешения";
+"diagnostics.permissions_value" = "0 — без доступа в сеть";
+"diagnostics.selftest_summary" = "Пройдено: %1$d из %2$d · %3$d мс";
+"diagnostics.step.guest_integrity" = "Целостность модуля песочницы";
+"diagnostics.step.ooxml_tracker_scan" = "Поиск скрытых трекеров (OOXML)";
+"diagnostics.step.pdf_active_neutralize" = "Блокировка активного содержимого (PDF)";
+"diagnostics.step.disguised_exec_reject" = "Отклонение замаскированного исполняемого файла";
+"diagnostics.step.mms_media_inspect" = "Проверка MMS и метаданных медиа";
+"diagnostics.step.preview_extract" = "Безопасное извлечение текста";
+"diagnostics.step.sanitize_verify" = "Сборка и повторная проверка стерильной копии";
+"diagnostics.step.isolation_cleanup" = "Изоляция и очистка песочницы";
+
+/* Лицензии */
+"licenses.title" = "Лицензии";
+"licenses.app" = "AGPLv3";
+"licenses.notices" = "Сторонние компоненты";
+
+/* Завеса конфиденциальности */
+"privacy_veil.label" = "Документ скрыт";
+
+/* Просмотр картинок */
+"image.title" = "Картинка";
+"image.loading" = "Картинка раскодируется в песочнице…";
+"image.failed" = "Картинку не удалось показать.";
+"image.unsupported" = "Такие картинки не показываются.";
+"image.zoom_reset" = "Сбросить масштаб";
+"image.zoom_hint" = "Щипок — масштаб, двойной тап — по размеру";
+"image.hidden_parts" = "Найдено в файле, не показано и не сохранено";
+"image.info.original" = "Оригинал";
+"image.info.reduced" = "Показана уменьшенной до";
+"image.info.upright" = "Повёрнута по ориентации из файла";
+"image.info.frames" = "Кадров анимации (показан первый)";
+"image.info.cmyk" = "Цвета CMYK пересчитаны приближённо";
+"image.info.damaged" = "Картинка повреждена: показано то, что удалось прочитать";
+"image.info.gps" = "Место съёмки";
+"image.info.camera" = "Камера или владелец";
+"image.info.software" = "Программа";
+"image.info.datetime" = "Дата";
+"image.info.copyright" = "Авторские права";
+"image.info.serial" = "Записан серийный номер";
+"image.info.thumbnail" = "Встроенная уменьшенная копия картинки";
+"image.info.maker_note" = "Записаны заметки производителя камеры";
+"image.info.free_text" = "В файле записан свободный текст (описание, комментарий, заголовок или ключевые слова)";
+"image.info.metadata" = "Метаданные (комментарии, XMP, профили)";
+"image.info.trailing" = "Данные после конца картинки";
+"image.info.unaccounted" = "Необъяснённые данные (частные блоки, промежутки или заполнение)";
+
+/* Ссылки */
+"link.title" = "Адрес в документе";
+"link.warning_suspicious" = "Адрес содержит символы не из ASCII и может подделывать другой сайт. Внимательно проверьте его, прежде чем открывать в другой программе.";
+"link.copy" = "Копировать адрес";
+
+/* Форматы */
+"format.smil" = "Презентация SMIL";
+"format.vcard" = "Карточка контакта (vCard)";
+"format.icalendar" = "Событие календаря (iCalendar)";
+"format.media_container" = "Медиаконтейнер";

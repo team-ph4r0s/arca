@@ -235,9 +235,22 @@ public final class CoreTest {
         eq("docx", Fmt.extensionOf("Docm"), "macro-enabled maps to macro-free extension");
         eq("", Fmt.extensionOf("Executable"), "unknown format has no extension");
         check(Fmt.mimeOf("Docx").endsWith("wordprocessingml.document"), "docx MIME");
-        eq("application/octet-stream", Fmt.mimeOf("Pdf"), "generic MIME");
+        eq("application/pdf", Fmt.mimeOf("Pdf"), "PDF MIME");
+        eq("application/vnd.oasis.opendocument.text", Fmt.mimeOf("Odt"), "ODT MIME");
+        eq("application/vnd.oasis.opendocument.spreadsheet", Fmt.mimeOf("Ods"), "ODS MIME");
+        eq("application/vnd.oasis.opendocument.presentation", Fmt.mimeOf("Odp"), "ODP MIME");
+        eq("application/vnd.oasis.opendocument.graphics", Fmt.mimeOf("Odg"), "ODG MIME");
+        eq("application/octet-stream", Fmt.mimeOf("Executable"), "generic MIME");
         eq("png", Fmt.extensionOf("Jpeg"), "the copy of a picture is a PNG");
         eq("image/png", Fmt.mimeOf("Gif"), "PNG MIME");
+        eq("smil", Fmt.extensionOf("Smil"), "SMIL extension");
+        eq("application/smil+xml", Fmt.mimeOf("Smil"), "SMIL MIME");
+        eq("vcf", Fmt.extensionOf("Vcard"), "vCard extension");
+        eq("text/vcard", Fmt.mimeOf("Vcard"), "vCard MIME");
+        eq("ics", Fmt.extensionOf("Icalendar"), "iCalendar extension");
+        eq("text/calendar", Fmt.mimeOf("Icalendar"), "iCalendar MIME");
+        eq("media", Fmt.extensionOf("MediaContainer"), "MediaContainer extension");
+        eq("application/octet-stream", Fmt.mimeOf("MediaContainer"), "MediaContainer MIME");
         check(Capabilities.isPicture("Bmp") && !Capabilities.isPicture("Pdf") && !Capabilities.isPicture(""), "picture formats");
     }
 
@@ -471,6 +484,12 @@ public final class CoreTest {
             + "\"appName\":\"Arca\",\"maxInputBytes\":10,\"maxMemoryBytes\":20}").getBytes(StandardCharsets.UTF_8));
         eq(2, ei.abi, "abi");
         eq("aarch64", ei.arch, "arch");
+        eq("", ei.sandboxVersion, "missing sandboxVersion defaults to empty");
+
+        Model.EngineInfo eiWithSandbox = Model.parseEngineInfo(("{\"engine\":\"1.0.0\",\"sandboxVersion\":\"1.0.0\",\"abi\":10,\"guestSha256\":\"g\",\"arch\":\"aarch64\",\"os\":\"android\","
+            + "\"appName\":\"Arca\",\"maxInputBytes\":10,\"maxMemoryBytes\":20}").getBytes(StandardCharsets.UTF_8));
+        eq("1.0.0", eiWithSandbox.sandboxVersion, "sandboxVersion parsed");
+        eq(10, eiWithSandbox.abi, "abi 10");
     }
 
     // ---- page cache ---------------------------------------------------------------------------
@@ -655,22 +674,59 @@ public final class CoreTest {
     static void capabilities() {
         String[] previews = {"Docx", "Xlsx", "Pptx", "Odt", "Ods", "Odp", "Doc", "Xls", "Ppt", "Pdf", "Msg",
             "Rtf", "PlainText", "Csv", "Tsv", "Markdown", "Vsdx", "Vsdm", "VisioTemplateOrStencil", "Vsd",
-            "AccessJet3", "AccessJet4", "AccessAce"};
+            "AccessJet3", "AccessJet4", "AccessAce", "Webp", "Tiff", "Svg", "Eml",
+            "Smil", "Vcard", "Icalendar"};
         for (String f : previews) {
             check(Capabilities.canPreview(f), "preview of " + f);
         }
-        String[] noPreview = {"Msi", "OleOther", "Exe", "", "docx", "Unknown"};
+        String[] noPreview = {"Msi", "OleOther", "Exe", "MediaContainer", "", "docx", "Unknown"};
         for (String f : noPreview) {
             check(!Capabilities.canPreview(f), "no preview of " + f);
         }
         String[] sterile = {"Docx", "Xlsx", "Pptx", "Docm", "Potx", "Vsdx", "Odt", "Ods", "Odp", "Pdf",
-            "Doc", "Xls", "Ppt", "Rtf", "Png", "Jpeg", "Gif", "Bmp"};
+            "Doc", "Xls", "Ppt", "Rtf", "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff", "Svg"};
         for (String f : sterile) {
             check(Capabilities.canSanitize(f), "sterile copy of " + f);
         }
-        String[] noSterile = {"Msg", "Csv", "Vsd", "Exe"};
+        String[] noSterile = {"Msg", "Eml", "Csv", "Vsd", "Exe", "Smil", "Vcard", "Icalendar", "MediaContainer"};
         for (String f : noSterile) {
             check(!Capabilities.canSanitize(f), "no sterile copy of " + f);
+        }
+        check(!Capabilities.canRender("Smil") && !Capabilities.canRender("Vcard")
+            && !Capabilities.canRender("Icalendar") && !Capabilities.canRender("MediaContainer"),
+            "MMS text and media container formats do not render page by page");
+        check(Capabilities.isPicture("Webp") && Capabilities.isPicture("Tiff"), "Webp and Tiff are raster pictures");
+        check(!Capabilities.isPicture("Svg") && !Capabilities.isPicture("Eml"), "Svg and Eml are not raster pictures");
+        check(Capabilities.canRender("Svg") && !Capabilities.canRender("Eml"), "Svg renders page by page, Eml does not");
+        String[] pictureFormats = {"Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff"};
+        for (String f : pictureFormats) {
+            check(Model.isPictureFormat(f), "Model.isPictureFormat of " + f);
+        }
+        String[] notPictureFormats = {"Svg", "Pdf", "Docx", "Eml"};
+        for (String f : notPictureFormats) {
+            check(!Model.isPictureFormat(f), "Model.isPictureFormat is false for " + f);
+        }
+        String[] preferPagesFormats = {
+            "Pdf",
+            "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm", "Odp", "Ppt",
+            "Vsdx", "Vsdm", "VisioTemplateOrStencil", "Vsd",
+            "Odg",
+            "AccessJet3", "AccessJet4", "AccessAce",
+            "Svg"
+        };
+        for (String f : preferPagesFormats) {
+            check(Capabilities.preferPages(f), "preferPages of " + f);
+        }
+        String[] noPreferPagesFormats = {
+            "Docx", "Docm", "Dotx", "Dotm", "Doc", "Odt", "Rtf",
+            "Xlsx", "Xlsm", "Xltx", "Xltm", "Xlsb", "Xlam", "Ods", "Xls",
+            "PlainText", "Csv", "Tsv", "Markdown", "Html",
+            "Msg", "Eml",
+            "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff",
+            "Unknown", "", null
+        };
+        for (String f : noPreferPagesFormats) {
+            check(!Capabilities.preferPages(f), "no preferPages of " + f);
         }
         try {
             Capabilities.previewFormats().add("Exe");
@@ -1227,6 +1283,18 @@ public final class CoreTest {
         eq(0, Colors.highlight(0xFF000000, 0xFF000000, white), "black behind black text hides it, so it is dropped");
         eq(0, Colors.highlight(0xFFFFFFFF, white, white), "white behind white text is dropped");
         eq(0, Colors.highlight(0, black, white), "no highlight");
+        // Two-arg highlight(color, dark): ensures >= 4.5:1 against the theme surface and preserves alpha.
+        eq(0, Colors.highlight(0, false), "zero color stays zero on light surface");
+        eq(0, Colors.highlight(0, true), "zero color stays zero on dark surface");
+        eq(0xFF0B6B63, Colors.highlight(0xFF0B6B63, false), "high-contrast brand teal kept on light surface");
+        eq(0xFF0B6B63, Colors.highlight(0x000B6B63, false), "absent alpha treated as opaque for non-zero color");
+        eq(0xFF4FD1C5, Colors.highlight(0xFF4FD1C5, true), "high-contrast brand teal kept on dark surface");
+        int lightAdj = Colors.highlight(0x80FFFFFF, false);
+        eq(0x80, (lightAdj >>> 24) & 0xFF, "alpha preserved on light adjustment");
+        check(Colors.contrast(lightAdj | 0xFF000000, white) >= 4.5, "adjusted light highlight reaches 4.5:1");
+        int darkAdj = Colors.highlight(0x80000000, true);
+        eq(0x80, (darkAdj >>> 24) & 0xFF, "alpha preserved on dark adjustment");
+        check(Colors.contrast(darkAdj | 0xFF000000, 0xFF191F24) >= 4.5, "adjusted dark highlight reaches 4.5:1");
     }
 
     static void pageDrawing() {
@@ -1303,6 +1371,132 @@ public final class CoreTest {
         eq(turned[4], t2[2] + t2[4], "the far end of the second axis is the old origin");
         eq(6, PageDrawing.topDown(null).length, "no matrix is the identity, not a crash");
         eq(6, PageDrawing.topDown(new float[2]).length, "a short matrix is the identity");
+
+        // Clip path ("K"): evenOdd 1 and 0, ops array, short/invalid arrays skipped.
+        PageDrawing cp = PageDrawing.parse(
+            ("{\"w\":100,\"h\":100,\"p\":["
+                + "[\"K\",1,[0,0,0,1,10,0,1,10,10,3]],"
+                + "[\"K\",0,[0,5,5,1,20,5,3]],"
+                + "[\"K\",1],"
+                + "[\"K\",1,\"bad\"]"
+                + "]}").getBytes(StandardCharsets.UTF_8));
+        eq(2, cp.prims.size(), "short and invalid clip paths are skipped");
+        eq(PageDrawing.CLIP_PATH, cp.prims.get(0).kind, "clip path kind (even-odd)");
+        eq(true, cp.prims.get(0).evenOdd, "clip path evenOdd=1");
+        eq(10, cp.prims.get(0).ops.length, "clip path ops length");
+        eq(PageDrawing.CLIP_PATH, cp.prims.get(1).kind, "clip path kind (winding)");
+        eq(false, cp.prims.get(1).evenOdd, "clip path evenOdd=0");
+        eq(7, cp.prims.get(1).ops.length, "clip path winding ops length");
+
+        // Extended path ("X"): stroke style, linear & radial gradients, canonical float[6] coords.
+        PageDrawing ex = PageDrawing.parse(
+            ("{\"w\":200,\"h\":200,\"p\":["
+                + "[\"X\",0,4278190080,2.5,1,[0,0,0,1,50,0],[4,2,1,2],1.5,1,2,10,"
+                + "{\"t\":\"l\",\"c\":[0,0,100,50],\"s\":[[0,4294901760],[1,4278190335]]}],"
+                + "[\"X\",4278255360,0,0,0,[0,10,10],[],0,0,0,4,"
+                + "{\"t\":\"r\",\"c\":[10,20,30,40,5,25],\"s\":[[0.25,4294901760],[0.75,4278255360]]}],"
+                + "[\"X\",0,0,1,0,[],[]]"
+                + "]}").getBytes(StandardCharsets.UTF_8));
+        eq(2, ex.prims.size(), "short extended path is skipped");
+        PageDrawing.Prim lin = ex.prims.get(0);
+        eq(PageDrawing.PATH_EX, lin.kind, "extended path kind");
+        eq(0xFF000000, lin.stroke, "extended path stroke");
+        eq(2.5f, lin.width, "extended path width");
+        eq(true, lin.evenOdd, "extended path evenOdd");
+        eq(4, lin.dash.length, "dash pattern length");
+        eq(4f, lin.dash[0], "dash[0]");
+        eq(2f, lin.dash[3], "dash[3]");
+        eq(1.5f, lin.dashOffset, "dashOffset");
+        eq(PageDrawing.CAP_ROUND, lin.cap, "cap round");
+        eq(PageDrawing.JOIN_BEVEL, lin.join, "join bevel");
+        eq(10f, lin.miterLimit, "miterLimit");
+        check(lin.gradient != null, "linear gradient parsed");
+        eq(false, lin.gradient.radial, "linear gradient flag");
+        eq(6, lin.gradient.coords.length, "linear gradient canonical coords length");
+        eq(100f, lin.gradient.coords[2], "linear x1");
+        eq(50f, lin.gradient.coords[3], "linear y1");
+        eq(0f, lin.gradient.coords[4], "linear missing r0 defaults to 0");
+        eq(0f, lin.gradient.coords[5], "linear missing r1 defaults to 0");
+        eq(2, lin.gradient.offsets.length, "linear stop count");
+        eq(0xFFFF0000, lin.gradient.colors[0], "linear stop 0 colour");
+        eq(0xFF0000FF, lin.gradient.colors[1], "linear stop 1 colour");
+
+        PageDrawing.Prim rad = ex.prims.get(1);
+        check(rad.gradient != null, "radial gradient parsed");
+        eq(true, rad.gradient.radial, "radial gradient flag");
+        eq(6, rad.gradient.coords.length, "radial coords length");
+        eq(10f, rad.gradient.coords[0], "radial x0");
+        eq(20f, rad.gradient.coords[1], "radial y0");
+        eq(30f, rad.gradient.coords[2], "radial x1");
+        eq(40f, rad.gradient.coords[3], "radial y1");
+        eq(5f, rad.gradient.coords[4], "radial r0");
+        eq(25f, rad.gradient.coords[5], "radial r1");
+        eq(0.25f, rad.gradient.offsets[0], "radial stop 0 offset");
+        eq(0.75f, rad.gradient.offsets[1], "radial stop 1 offset");
+
+        // Safety bounds: overflow floats clamped to 0, dash capped at 64, negatives dropped,
+        // cap/join clamped to 0..2, invalid miterLimit defaults to 4.
+        StringBuilder dashOver = new StringBuilder();
+        for (int i = 0; i < PageDrawing.MAX_DASH_LEN + 10; i++) {
+            if (i > 0) {
+                dashOver.append(',');
+            }
+            dashOver.append(i + 1);
+        }
+        StringBuilder stopsOver = new StringBuilder();
+        for (int i = 0; i < PageDrawing.MAX_GRADIENT_STOPS + 10; i++) {
+            if (i > 0) {
+                stopsOver.append(',');
+            }
+            stopsOver.append('[').append(i / 80.0f).append(",4278190080]");
+        }
+        PageDrawing bounds = PageDrawing.parse(
+            ("{\"w\":100,\"h\":100,\"p\":["
+                + "[\"X\",0,0,1,0,[],[" + dashOver + "],1e39,9,-5,-2,"
+                + "{\"t\":\"l\",\"c\":[1e39,0,1e309,10],\"s\":[[-0.5,4294901760],[0.8,4278255360],[0.3,4278190335],[1.5,4278190080]]}],"
+                + "[\"X\",0,0,1,0,[],[5,-3,1e39,2],0,0,0,1e39,"
+                + "{\"t\":\"l\",\"c\":[0,0,1,1],\"s\":[[0,4278190080]]}],"
+                + "[\"X\",0,0,1,0,[],[],0,0,0,0,"
+                + "{\"t\":\"r\",\"c\":[0,0,1,1],\"s\":[[0,4278190080],[1,4294967295]]}],"
+                + "[\"X\",0,0,1,0,[],[],0,0,0,4,"
+                + "{\"t\":\"l\",\"c\":[0,0,10,10],\"s\":[" + stopsOver + "]}],"
+                + "[\"X\",0,0,1,0,[],[],0,0,0,4,"
+                + "{\"t\":\"z\",\"c\":[0,0,10,10],\"s\":[[0,4278190080],[1,4294967295]]}]"
+                + "]}").getBytes(StandardCharsets.UTF_8));
+        eq(5, bounds.prims.size(), "all bounded extended paths parsed");
+        PageDrawing.Prim b0 = bounds.prims.get(0);
+        eq(PageDrawing.MAX_DASH_LEN, b0.dash.length, "dash entries capped at MAX_DASH_LEN");
+        eq(0f, b0.dashOffset, "overflow dashOffset clamped to 0");
+        eq(PageDrawing.CAP_SQUARE, b0.cap, "cap clamped high");
+        eq(PageDrawing.JOIN_MITER, b0.join, "join clamped low");
+        eq(4f, b0.miterLimit, "negative miterLimit defaults to 4");
+        check(b0.gradient != null, "gradient with clamped coords/offsets kept");
+        eq(0f, b0.gradient.coords[0], "float overflow coord clamped to 0");
+        eq(0f, b0.gradient.coords[2], "double overflow coord clamped to 0");
+        eq(4, b0.gradient.offsets.length, "clamped stop count");
+        eq(0f, b0.gradient.offsets[0], "negative offset clamped to 0");
+        eq(0.8f, b0.gradient.offsets[1], "stop 1 offset");
+        eq(0.8f, b0.gradient.offsets[2], "decreasing offset held non-decreasing");
+        eq(1f, b0.gradient.offsets[3], "offset > 1 clamped to 1");
+
+        PageDrawing.Prim b1 = bounds.prims.get(1);
+        eq(3, b1.dash.length, "negative dash entry dropped, overflow clamped");
+        eq(5f, b1.dash[0], "dash[0] kept");
+        eq(0f, b1.dash[1], "overflow dash clamped to 0");
+        eq(2f, b1.dash[2], "dash[2] kept");
+        eq(4f, b1.miterLimit, "overflow miterLimit defaults to 4");
+        check(b1.gradient == null, "gradient with <2 stops dropped");
+
+        PageDrawing.Prim b2 = bounds.prims.get(2);
+        eq(4f, b2.miterLimit, "zero miterLimit defaults to 4");
+        check(b2.gradient == null, "radial gradient with only 4 coords dropped");
+
+        PageDrawing.Prim b3 = bounds.prims.get(3);
+        check(b3.gradient != null, "gradient with >MAX_GRADIENT_STOPS capped");
+        eq(PageDrawing.MAX_GRADIENT_STOPS, b3.gradient.offsets.length, "stops capped at MAX_GRADIENT_STOPS");
+
+        PageDrawing.Prim b4 = bounds.prims.get(4);
+        check(b4.gradient == null, "gradient with unknown type dropped");
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1467,26 +1661,36 @@ public final class CoreTest {
                 }
             }
         }
-        eq(5, Appearance.PER_GROUP, "five palettes in each group");
-        eq(10, Appearance.COUNT, "ten palettes");
+        eq(2, Appearance.PER_GROUP, "two palettes in each group");
+        eq(4, Appearance.COUNT, "four palettes");
+        eq(0, Appearance.LIGHT, "Light index");
+        eq(1, Appearance.PAPER, "Paper index");
+        eq(2, Appearance.DARK, "Dark index");
+        eq(3, Appearance.OLED, "OLED index");
         // Wild stored numbers are brought back into the group.
         eq(0, Appearance.choice(-3), "a negative choice");
         eq(Appearance.PER_GROUP - 1, Appearance.choice(99), "a choice past the end");
-        eq(Appearance.PER_GROUP + 4, Appearance.palette(true, 0, 99), "the last dark palette");
-        // Moving from the single palette of 0.5: what was chosen still looks the same.
-        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 0}), Arrays.toString(Appearance.fromLegacy(2, Appearance.MODE_SYSTEM)), "Obsidian: dark mode, first dark palette");
-        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 1, 0}), Arrays.toString(Appearance.fromLegacy(3, Appearance.MODE_DARK)), "Cashmere forces light");
-        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 2, 0}), Arrays.toString(Appearance.fromLegacy(4, Appearance.MODE_SYSTEM)), "the old light Sierra becomes Nordic Pearl");
-        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 3}), Arrays.toString(Appearance.fromLegacy(6, Appearance.MODE_SYSTEM)), "Desert Titanium");
-        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 2}), Arrays.toString(Appearance.fromLegacy(5, Appearance.MODE_LIGHT)), "Emerald SecOps");
-        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 0, 0}), Arrays.toString(Appearance.fromLegacy(1, Appearance.MODE_DARK)), "Alabaster Studio");
+        eq(Appearance.PER_GROUP + 1, Appearance.palette(true, 0, 99), "the last dark palette");
+        // Moving from the legacy single-palette setting of 0.5-0.8 into the four grounded themes.
+        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 1}), Arrays.toString(Appearance.fromLegacy(2, Appearance.MODE_SYSTEM)), "Obsidian: dark mode, OLED");
+        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 1, 0}), Arrays.toString(Appearance.fromLegacy(3, Appearance.MODE_DARK)), "Cashmere forces light, Paper");
+        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 0, 0}), Arrays.toString(Appearance.fromLegacy(4, Appearance.MODE_SYSTEM)), "old light Sierra maps to Light");
+        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 0}), Arrays.toString(Appearance.fromLegacy(6, Appearance.MODE_SYSTEM)), "Desert maps to Dark");
+        eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 0}), Arrays.toString(Appearance.fromLegacy(5, Appearance.MODE_LIGHT)), "Emerald maps to Dark");
+        eq(Arrays.toString(new int[] {Appearance.MODE_LIGHT, 0, 0}), Arrays.toString(Appearance.fromLegacy(1, Appearance.MODE_DARK)), "Alabaster maps to Light");
         eq(Arrays.toString(new int[] {Appearance.MODE_DARK, 0, 0}), Arrays.toString(Appearance.fromLegacy(0, Appearance.MODE_DARK)), "Classic keeps the mode");
         eq(Arrays.toString(new int[] {Appearance.MODE_SYSTEM, 0, 0}), Arrays.toString(Appearance.fromLegacy(42, Appearance.MODE_SYSTEM)), "an unknown legacy number keeps the mode");
-        // Every legacy palette lands on a palette that exists, in the group its mode names.
+        // Every legacy palette lands on a valid theme in the group its resolved mode selects.
         for (int legacy = 0; legacy <= 6; legacy++) {
             int[] to = Appearance.fromLegacy(legacy, Appearance.MODE_SYSTEM);
-            int p = Appearance.palette(Appearance.dark(to[0], false), to[1], to[2]);
-            check(p >= 0 && p < Appearance.COUNT, "legacy " + legacy + " maps to a palette");
+            check(to[1] >= 0 && to[1] < Appearance.PER_GROUP, "legacy " + legacy + " light choice in range");
+            check(to[2] >= 0 && to[2] < Appearance.PER_GROUP, "legacy " + legacy + " dark choice in range");
+            for (int system = 0; system < 2; system++) {
+                boolean dark = Appearance.dark(to[0], system == 1);
+                int p = Appearance.palette(dark, to[1], to[2]);
+                check(p >= 0 && p < Appearance.COUNT, "legacy " + legacy + " maps to a palette");
+                check(Appearance.isDarkPalette(p) == dark, "legacy " + legacy + " preserves group polarity");
+            }
         }
     }
 

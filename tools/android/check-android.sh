@@ -14,24 +14,41 @@
 #   4. the pure-Java core is tested on the JVM (android/core-test)
 #
 # Environment:
-#   ANDROID_JAR_MIN      android.jar of API 26      (default: $ARCA_ANDROID_JARS/android-26/android.jar)
-#   ANDROID_JAR_TARGET   android.jar of API 36      (default: $ARCA_ANDROID_JARS/android-36/android.jar)
+#   ANDROID_JAR_MIN      android.jar of API 26      (default: $ARCA_ANDROID_JARS/android-26/android.jar
+#                                                    or $ANDROID_HOME/platforms/android-26/android.jar)
+#   ANDROID_JAR_TARGET   android.jar of API 36      (default: $ARCA_ANDROID_JARS/android-36/android.jar
+#                                                    or $ANDROID_HOME/platforms/android-36/android.jar)
 #   ARCA_ANDROID_JARS    directory holding android-NN/android.jar
+#   CARGO_TARGET_DIR     Cargo target directory     (default: $ROOT/target)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP="$ROOT/android/app/src/main"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 JARS="${ARCA_ANDROID_JARS:-}"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 MIN_JAR="${ANDROID_JAR_MIN:-}"
 TARGET_JAR="${ANDROID_JAR_TARGET:-}"
-for d in "$JARS/android-platforms/android-26" "$JARS/android-26"; do
-    [ -z "$MIN_JAR" ] && [ -f "$d/android.jar" ] && MIN_JAR="$d/android.jar"
+for d in \
+    "${JARS:+$JARS/android-platforms/android-26}" \
+    "${JARS:+$JARS/android-26}" \
+    "${SDK:+$SDK/platforms/android-26}" \
+    "/root/android-sdk/platforms/android-26" \
+    "/opt/android-sdk/platforms/android-26" \
+    "/opt/jars/android-26"; do
+    [ -n "$d" ] && [ -z "$MIN_JAR" ] && [ -f "$d/android.jar" ] && MIN_JAR="$d/android.jar"
 done
-for d in "$JARS/aosp-android-jar/android-36" "$JARS/android-36"; do
-    [ -z "$TARGET_JAR" ] && [ -f "$d/android.jar" ] && TARGET_JAR="$d/android.jar"
+for d in \
+    "${JARS:+$JARS/aosp-android-jar/android-36}" \
+    "${JARS:+$JARS/android-36}" \
+    "${SDK:+$SDK/platforms/android-36}" \
+    "/root/android-sdk/platforms/android-36" \
+    "/opt/android-sdk/platforms/android-36" \
+    "/opt/jars/android-36"; do
+    [ -n "$d" ] && [ -z "$TARGET_JAR" ] && [ -f "$d/android.jar" ] && TARGET_JAR="$d/android.jar"
 done
-[ -f "${MIN_JAR:-/nonexistent}" ] || { echo "check-android: android.jar for API 26 not found (set ANDROID_JAR_MIN)" >&2; exit 2; }
-[ -f "${TARGET_JAR:-/nonexistent}" ] || { echo "check-android: android.jar for API 36 not found (set ANDROID_JAR_TARGET)" >&2; exit 2; }
+[ -f "${MIN_JAR:-/nonexistent}" ] || { echo "check-android: android.jar for API 26 not found (set ANDROID_JAR_MIN, ARCA_ANDROID_JARS, or ANDROID_HOME)" >&2; exit 2; }
+[ -f "${TARGET_JAR:-/nonexistent}" ] || { echo "check-android: android.jar for API 36 not found (set ANDROID_JAR_TARGET, ARCA_ANDROID_JARS, or ANDROID_HOME)" >&2; exit 2; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

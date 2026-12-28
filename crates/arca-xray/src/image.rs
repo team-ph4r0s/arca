@@ -27,6 +27,8 @@ fn appended_kind(tail: &[u8]) -> Option<&'static str> {
         Some("a Windows program")
     } else if starts(b"\x7FELF") {
         Some("a Linux program")
+    } else if starts(b"dex\n") || starts(b"dey\n") {
+        Some("an Android Dalvik executable")
     } else if starts(b"Rar!") || starts(b"7z\xBC\xAF") {
         Some("a compressed archive")
     } else if starts(b"\xD0\xCF\x11\xE0") {
@@ -203,6 +205,8 @@ mod tests {
         assert_eq!(appended_kind(b"PK\x03\x04rest"), Some("a ZIP archive"));
         assert_eq!(appended_kind(b"%PDF-1.7"), Some("a PDF document"));
         assert_eq!(appended_kind(b"MZ\x90\0"), Some("a Windows program"));
+        assert_eq!(appended_kind(b"dex\n035\0"), Some("an Android Dalvik executable"));
+        assert_eq!(appended_kind(b"dey\n036\0"), Some("an Android Dalvik executable"));
         assert_eq!(appended_kind(b"<SCRIPT>alert(1)"), Some("a script"));
         assert_eq!(appended_kind(b"\0\0\0\0padding"), None);
         assert_eq!(appended_kind(b""), None);

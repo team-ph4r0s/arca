@@ -17,6 +17,8 @@ use crate::model::{FileFormat, ImageInfo, SectionKind};
 use crate::sink::Sink;
 use crate::{PreviewError, PreviewPolicy};
 
+mod ole_blips;
+
 /// Why a picture could not be produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PictureError {
@@ -69,11 +71,15 @@ pub(crate) fn extract_file(
 ) -> Result<(), PreviewError> {
     let facts = arca_image::inspect(data, &Limits::default())
         .map_err(|e| PreviewError::Malformed(e.to_string()))?;
-    let Some(sec) = sink.open_section(SectionKind::Page, "", false) else { return Ok(()) };
+    let Some(sec) = sink.open_section(SectionKind::Page, "", false) else {
+        return Ok(());
+    };
     let media = match format {
         FileFormat::Png => "png",
         FileFormat::Jpeg => "jpeg",
         FileFormat::Gif => "gif",
+        FileFormat::Webp => "webp",
+        FileFormat::Tiff => "tiff",
         _ => "bmp",
     };
     let info = ImageInfo {
@@ -98,7 +104,9 @@ pub(crate) fn natural_sizes(
     policy: &PreviewPolicy,
 ) -> Vec<(u32, u32, u32)> {
     let mut out = Vec::new();
-    let Ok(doc) = detect::open(data, policy) else { return out };
+    let Ok(doc) = detect::open(data, policy) else {
+        return out;
+    };
     match doc {
         Doc::Rtf(file) => {
             for &id in ids {
@@ -156,6 +164,16 @@ pub fn picture(data: &[u8], id: u32, policy: &PreviewPolicy) -> Result<Image, Pi
                 pkg.read_by_id(id).map_err(from_preview)?.ok_or(PictureError::Missing)?;
             Cow::Owned(bytes)
         }
+        Doc::Cfb { cf, format } => match format {
+            FileFormat::Doc | FileFormat::Xls | FileFormat::Ppt | FileFormat::Msg => {
+                Cow::Owned(ole_blips::extract_ole_picture(&cf, format, id)?)
+            }
+            _ => {
+                return Err(PictureError::Unsupported(
+                    "the pictures of this kind of document are not shown yet".into(),
+                ));
+            }
+        },
         _ => {
             return Err(PictureError::Unsupported(
                 "the pictures of this kind of document are not shown yet".into(),

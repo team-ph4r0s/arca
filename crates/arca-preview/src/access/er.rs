@@ -7,7 +7,7 @@
 
 use super::db::{Db, IndexKind, Object, OpenError, Table};
 use super::{Rel, is_user_object, kind, read_relationships};
-use crate::page::{PageModel, Prim, op, style};
+use crate::page::{MAX_PRIMS, PageModel, Prim, cap, join, op, style};
 use crate::sink::{CleanCounts, clean_text};
 use crate::{PreviewError, PreviewPolicy};
 use std::collections::BTreeSet;
@@ -22,19 +22,45 @@ const MAX_NAME: usize = 36;
 const MAX_PER_ROW: usize = 8;
 
 const MARGIN: f32 = 30.0;
-const TITLE: f32 = 34.0;
+const TITLE: f32 = 38.0;
+const FOOTER: f32 = 18.0;
 const GAP_X: f32 = 64.0;
 const GAP_Y: f32 = 36.0;
-const HEADER: f32 = 20.0;
-const LINE: f32 = 13.0;
+const HEADER: f32 = 22.0;
+const LINE: f32 = 15.0;
 const FONT: f32 = 9.0;
+const CARD_RADIUS: f32 = 4.0;
+const BEZIER_KAPPA: f32 = 0.552_284_8;
+/// `grbit` bit indicating a relationship without referential integrity.
+const REL_UNENFORCED_FLAG: i64 = 0x2;
 
-const BOX_FILL: u32 = 0xFFF7_F8FA;
-const BOX_EDGE: u32 = 0xFF44_5566;
-const HEADER_FILL: u32 = 0xFFD9_E3F2;
-const INK: u32 = 0xFF1B_1F24;
-const MUTED: u32 = 0xFF5A_6572;
-const LINK: u32 = 0xFF2B_5C9E;
+const BOX_FILL: u32 = 0xFFF7_F9FA;
+const BOX_EDGE: u32 = 0xFF94_A3B8;
+const HEADER_FILL: u32 = 0xFF0B_6B63;
+const HEADER_TEXT: u32 = 0xFFFF_FFFF;
+const TITLE_ACCENT: u32 = 0xFF0D_7A70;
+const PAGE_RULE: u32 = 0xFFD0_DCD9;
+const ROW_ALT: u32 = 0xFFEE_F3F4;
+const BADGE_PK_BG: u32 = 0xFFDC_F0EE;
+const BADGE_FK_BG: u32 = 0xFFE6_ECF2;
+const HALO_FILL: u32 = 0xFFFF_FFFF;
+const INK: u32 = 0xFF18_2026;
+const MUTED: u32 = 0xFF56_6573;
+const LINK: u32 = 0xFF0B_6B63;
+const PK_INK: u32 = 0xFF08_534D;
+const FK_INK: u32 = 0xFF47_5569;
+
+fn fin_f32(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
+}
+
+fn push_prim(prims: &mut Vec<Prim>, truncated: &mut bool, p: Prim) {
+    if prims.len() >= MAX_PRIMS {
+        *truncated = true;
+    } else {
+        prims.push(p);
+    }
+}
 
 /// An f32 for a small count.
 fn count(n: usize) -> f32 {
@@ -58,7 +84,163 @@ fn text_width(s: &str, size: f32) -> f32 {
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Vec<f32> {
+    let (x, y, w, h) = (fin_f32(x), fin_f32(y), fin_f32(w).max(0.0), fin_f32(h).max(0.0));
     vec![op::MOVE, x, y, op::LINE, x + w, y, op::LINE, x + w, y + h, op::LINE, x, y + h, op::CLOSE]
+}
+
+fn rounded_rect(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Vec<f32> {
+    let (x, y, w, h) = (fin_f32(x), fin_f32(y), fin_f32(w).max(0.0), fin_f32(h).max(0.0));
+    let r = fin_f32(radius).max(0.0).min(w / 2.0).min(h / 2.0);
+    if r <= 0.01 {
+        return rect(x, y, w, h);
+    }
+    let k = r * BEZIER_KAPPA;
+    vec![
+        op::MOVE,
+        x + r,
+        y,
+        op::LINE,
+        x + w - r,
+        y,
+        op::CURVE,
+        x + w - r + k,
+        y,
+        x + w,
+        y + r - k,
+        x + w,
+        y + r,
+        op::LINE,
+        x + w,
+        y + h - r,
+        op::CURVE,
+        x + w,
+        y + h - r + k,
+        x + w - r + k,
+        y + h,
+        x + w - r,
+        y + h,
+        op::LINE,
+        x + r,
+        y + h,
+        op::CURVE,
+        x + r - k,
+        y + h,
+        x,
+        y + h - r + k,
+        x,
+        y + h - r,
+        op::LINE,
+        x,
+        y + r,
+        op::CURVE,
+        x,
+        y + r - k,
+        x + r - k,
+        y,
+        x + r,
+        y,
+        op::CLOSE,
+    ]
+}
+
+fn rounded_top_rect(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Vec<f32> {
+    let (x, y, w, h) = (fin_f32(x), fin_f32(y), fin_f32(w).max(0.0), fin_f32(h).max(0.0));
+    let r = fin_f32(radius).max(0.0).min(w / 2.0).min(h);
+    if r <= 0.01 {
+        return rect(x, y, w, h);
+    }
+    let k = r * BEZIER_KAPPA;
+    vec![
+        op::MOVE,
+        x + r,
+        y,
+        op::LINE,
+        x + w - r,
+        y,
+        op::CURVE,
+        x + w - r + k,
+        y,
+        x + w,
+        y + r - k,
+        x + w,
+        y + r,
+        op::LINE,
+        x + w,
+        y + h,
+        op::LINE,
+        x,
+        y + h,
+        op::LINE,
+        x,
+        y + r,
+        op::CURVE,
+        x,
+        y + r - k,
+        x + r - k,
+        y,
+        x + r,
+        y,
+        op::CLOSE,
+    ]
+}
+
+fn circle(cx: f32, cy: f32, radius: f32) -> Vec<f32> {
+    let (cx, cy, r) = (fin_f32(cx), fin_f32(cy), fin_f32(radius).max(0.0));
+    let k = r * BEZIER_KAPPA;
+    vec![
+        op::MOVE,
+        cx + r,
+        cy,
+        op::CURVE,
+        cx + r,
+        cy + k,
+        cx + k,
+        cy + r,
+        cx,
+        cy + r,
+        op::CURVE,
+        cx - k,
+        cy + r,
+        cx - r,
+        cy + k,
+        cx - r,
+        cy,
+        op::CURVE,
+        cx - r,
+        cy - k,
+        cx - k,
+        cy - r,
+        cx,
+        cy - r,
+        op::CURVE,
+        cx + k,
+        cy - r,
+        cx + r,
+        cy - k,
+        cx + r,
+        cy,
+        op::CLOSE,
+    ]
+}
+
+fn rel_connector_prim(ops: Vec<f32>, unenforced: bool) -> Prim {
+    if unenforced {
+        Prim::PathEx {
+            ops,
+            fill: 0,
+            stroke: LINK,
+            width: 1.15,
+            even_odd: false,
+            dash: vec![4.5, 3.0],
+            dash_offset: 0.0,
+            cap: cap::BUTT,
+            join: join::ROUND,
+            miter_limit: 4.0,
+            gradient: None,
+        }
+    } else {
+        Prim::Path { ops, fill: 0, stroke: LINK, width: 1.15, even_odd: false }
+    }
 }
 
 struct Column {
@@ -84,7 +266,7 @@ impl BoxModel {
     /// The vertical middle of the row of `column`, or of the header when the column is not drawn.
     fn row_y(&self, column: &str) -> f32 {
         match self.columns.iter().position(|c| c.name.eq_ignore_ascii_case(column)) {
-            Some(i) => self.y + HEADER + count(i) * LINE + LINE / 2.0 + 3.0,
+            Some(i) => self.y + HEADER + count(i) * LINE + LINE / 2.0 + 1.0,
             None => self.y + HEADER / 2.0,
         }
     }
@@ -126,9 +308,9 @@ fn boxes_for(
                 columns.truncate(MAX_COLUMNS);
             }
             let title = label(&o.name);
-            let mut w = text_width(&title, FONT + 2.0) + 24.0;
+            let mut w = text_width(&title, FONT + 1.5) + 24.0;
             for c in &columns {
-                w = w.max(text_width(&c.name, FONT) + 40.0);
+                w = w.max(text_width(&c.name, FONT) + 46.0);
             }
             let rows = columns.len() + usize::from(hidden_columns > 0);
             BoxModel {
@@ -139,7 +321,7 @@ fn boxes_for(
                 x: 0.0,
                 y: 0.0,
                 w: w.clamp(120.0, 300.0),
-                h: HEADER + count(rows) * LINE + 8.0,
+                h: HEADER + count(rows) * LINE + 6.0,
                 cell_col: 0,
             }
         })
@@ -232,7 +414,9 @@ fn arrange(n: usize, edges: &[(usize, usize)], per_row: usize) -> Vec<usize> {
         let mut better = false;
         for i in 0..linked {
             for j in i + 1..linked {
-                let (Some(&bi), Some(&bj)) = (order.get(i), order.get(j)) else { continue };
+                let (Some(&bi), Some(&bj)) = (order.get(i), order.get(j)) else {
+                    continue;
+                };
                 let before = cost_of(bi, &slot) + cost_of(bj, &slot);
                 slot.swap(bi, bj);
                 let after = cost_of(bi, &slot) + cost_of(bj, &slot);
@@ -320,14 +504,15 @@ pub(crate) fn render_er(
         col_x.push(x);
         x += w + GAP_X;
     }
-    let width = (x - GAP_X / 2.0 + MARGIN).max(2.0 * MARGIN + 240.0);
+    let width = fin_f32((x - GAP_X / 2.0 + MARGIN).max(2.0 * MARGIN + 240.0));
     let mut row_y = Vec::with_capacity(rows_n);
     let mut y = MARGIN + TITLE;
     for h in &row_h {
         row_y.push(y);
         y += h + GAP_Y;
     }
-    let height = (y - GAP_Y + MARGIN).max(MARGIN + TITLE + MARGIN);
+    let footer_h = if boxes.is_empty() { 0.0 } else { FOOTER };
+    let height = fin_f32((y - GAP_Y + MARGIN + footer_h).max(MARGIN + TITLE + MARGIN));
     for (i, b) in boxes.iter_mut().enumerate() {
         b.x = col_x.get(slot_of(i) % per_row).copied().unwrap_or(MARGIN);
         b.y = row_y.get(slot_of(i) / per_row).copied().unwrap_or(MARGIN + TITLE);
@@ -362,22 +547,64 @@ pub(crate) fn render_er(
     } else {
         format!("Relationships: {} tables, {} relationships", n, rels.len())
     };
-    prims.push(Prim::Text {
-        x: MARGIN,
-        y: MARGIN + 6.0,
-        size: FONT + 3.0,
-        angle: 0.0,
-        width: text_width(&heading, FONT + 3.0),
-        style: style::BOLD,
-        color: INK,
-        text: heading,
-    });
+    push_prim(
+        &mut prims,
+        &mut truncated,
+        Prim::Path {
+            ops: rounded_rect(MARGIN, MARGIN - 6.0, 3.0, 14.0, 1.5),
+            fill: TITLE_ACCENT,
+            stroke: 0,
+            width: 0.0,
+            even_odd: false,
+        },
+    );
+    push_prim(
+        &mut prims,
+        &mut truncated,
+        Prim::Text {
+            x: MARGIN + 9.0,
+            y: MARGIN + 5.0,
+            size: FONT + 3.0,
+            angle: 0.0,
+            width: text_width(&heading, FONT + 3.0),
+            style: style::BOLD,
+            color: INK,
+            text: heading,
+        },
+    );
+    push_prim(
+        &mut prims,
+        &mut truncated,
+        Prim::Path {
+            ops: vec![op::MOVE, MARGIN, MARGIN + 15.0, op::LINE, width - MARGIN, MARGIN + 15.0],
+            fill: 0,
+            stroke: PAGE_RULE,
+            width: 0.8,
+            even_odd: false,
+        },
+    );
 
-    // Lines first, so that the boxes cover their ends.
+    struct Endpoint {
+        xa: f32,
+        ya: f32,
+        side_a: f32,
+        label_a: &'static str,
+        xb: f32,
+        yb: f32,
+        side_b: f32,
+    }
+    let mut endpoints: Vec<Endpoint> = Vec::with_capacity(rels.len());
+    let mut has_unenforced = false;
+
+    // Lines first, so that the boxes cover any overlap at the routing edges.
     let find = |name: &str| boxes.iter().position(|b| b.key.eq_ignore_ascii_case(name));
     for rel in rels.values() {
-        let (Some(a), Some(b)) = (find(&rel.table), find(&rel.related)) else { continue };
-        let (Some(from), Some(to)) = (boxes.get(a), boxes.get(b)) else { continue };
+        let (Some(a), Some(b)) = (find(&rel.table), find(&rel.related)) else {
+            continue;
+        };
+        let (Some(from), Some(to)) = (boxes.get(a), boxes.get(b)) else {
+            continue;
+        };
         let (own, other) =
             rel.columns.first().map(|c| (c.1.as_str(), c.2.as_str())).unwrap_or(("", ""));
         let (ya, yb) = (from.row_y(own), to.row_y(other));
@@ -403,9 +630,9 @@ pub(crate) fn render_er(
         let lane_a = lane(&mut gutter_used, ga, 3.0, 9);
         let lane_b = if gb == ga { lane_a } else { lane(&mut gutter_used, gb, 3.0, 9) };
         let (gxa, gxb) = (gutter_x(ga) + lane_a, gutter_x(gb) + lane_b);
-        let mut ops = vec![op::MOVE, xa, ya, op::LINE, gxa, ya];
+        let mut ops = vec![op::MOVE, fin_f32(xa), fin_f32(ya), op::LINE, fin_f32(gxa), fin_f32(ya)];
         if ga == gb {
-            ops.extend([op::LINE, gxa, yb]);
+            ops.extend([op::LINE, fin_f32(gxa), fin_f32(yb)]);
         } else {
             // Across: down (or up) the gutter to a channel, along the channel, to the other gutter.
             let ch = if ra == rb {
@@ -415,55 +642,100 @@ pub(crate) fn render_er(
             } else {
                 ra
             };
-            let ych = channel_y(ch) + lane(&mut channel_used, ch, 3.0, 5);
-            ops.extend([op::LINE, gxa, ych, op::LINE, gxb, ych, op::LINE, gxb, yb]);
+            let ych = fin_f32(channel_y(ch) + lane(&mut channel_used, ch, 3.0, 5));
+            ops.extend([
+                op::LINE,
+                fin_f32(gxa),
+                ych,
+                op::LINE,
+                fin_f32(gxb),
+                ych,
+                op::LINE,
+                fin_f32(gxb),
+                fin_f32(yb),
+            ]);
         }
-        ops.extend([op::LINE, xb, yb]);
-        prims.push(Prim::Path { ops, fill: 0, stroke: LINK, width: 1.1, even_odd: false });
+        ops.extend([op::LINE, fin_f32(xb), fin_f32(yb)]);
+        let unenforced = rel.flags & REL_UNENFORCED_FLAG != 0;
+        has_unenforced |= unenforced;
+        push_prim(&mut prims, &mut truncated, rel_connector_prim(ops, unenforced));
         let one_to_one = rel.flags & 0x1 != 0;
-        let side_a = if exit_right { 1.0f32 } else { -1.0 };
-        let side_b = if enter_right { 1.0f32 } else { -1.0 };
-        let mark = |x: f32, side: f32, y: f32, text: &str| Prim::Text {
-            x: x + side * 9.0 - if side < 0.0 { 3.0 } else { 0.0 },
-            y: y - 3.0,
-            size: FONT,
-            angle: 0.0,
-            width: text_width(text, FONT),
-            style: style::BOLD,
-            color: LINK,
-            text: text.to_owned(),
-        };
-        prims.push(mark(xa, side_a, ya, if one_to_one { "1" } else { "∞" }));
-        prims.push(mark(xb, side_b, yb, "1"));
+        endpoints.push(Endpoint {
+            xa,
+            ya,
+            side_a: if exit_right { 1.0 } else { -1.0 },
+            label_a: if one_to_one { "1" } else { "∞" },
+            xb,
+            yb,
+            side_b: if enter_right { 1.0 } else { -1.0 },
+        });
     }
 
     for b in &boxes {
-        prims.push(Prim::Path {
-            ops: rect(b.x, b.y, b.w, b.h),
-            fill: BOX_FILL,
-            stroke: BOX_EDGE,
-            width: 1.0,
-            even_odd: false,
-        });
-        prims.push(Prim::Path {
-            ops: rect(b.x, b.y, b.w, HEADER),
-            fill: HEADER_FILL,
-            stroke: BOX_EDGE,
-            width: 1.0,
-            even_odd: false,
-        });
-        prims.push(Prim::Text {
-            x: b.x + 8.0,
-            y: b.y + HEADER - 6.0,
-            size: FONT + 2.0,
-            angle: 0.0,
-            width: text_width(&b.title, FONT + 2.0),
-            style: style::BOLD,
-            color: INK,
-            text: b.title.clone(),
-        });
+        push_prim(
+            &mut prims,
+            &mut truncated,
+            Prim::Path {
+                ops: rounded_rect(b.x, b.y, b.w, b.h, CARD_RADIUS),
+                fill: BOX_FILL,
+                stroke: 0,
+                width: 0.0,
+                even_odd: false,
+            },
+        );
+        for i in (1..b.columns.len()).step_by(2) {
+            let row_top = b.y + HEADER + count(i) * LINE;
+            push_prim(
+                &mut prims,
+                &mut truncated,
+                Prim::Path {
+                    ops: rect(b.x + 1.0, row_top, (b.w - 2.0).max(0.0), LINE),
+                    fill: ROW_ALT,
+                    stroke: 0,
+                    width: 0.0,
+                    even_odd: false,
+                },
+            );
+        }
+        push_prim(
+            &mut prims,
+            &mut truncated,
+            Prim::Path {
+                ops: rounded_top_rect(b.x, b.y, b.w, HEADER, CARD_RADIUS),
+                fill: HEADER_FILL,
+                stroke: 0,
+                width: 0.0,
+                even_odd: false,
+            },
+        );
+        push_prim(
+            &mut prims,
+            &mut truncated,
+            Prim::Path {
+                ops: rounded_rect(b.x, b.y, b.w, b.h, CARD_RADIUS),
+                fill: 0,
+                stroke: BOX_EDGE,
+                width: 0.9,
+                even_odd: false,
+            },
+        );
+        push_prim(
+            &mut prims,
+            &mut truncated,
+            Prim::Text {
+                x: b.x + 8.0,
+                y: b.y + HEADER - 7.0,
+                size: FONT + 1.5,
+                angle: 0.0,
+                width: text_width(&b.title, FONT + 1.5),
+                style: style::BOLD,
+                color: HEADER_TEXT,
+                text: b.title.clone(),
+            },
+        );
         for (i, c) in b.columns.iter().enumerate() {
-            let base = b.y + HEADER + count(i) * LINE + LINE;
+            let row_top = b.y + HEADER + count(i) * LINE;
+            let base = row_top + LINE - 4.0;
             let tag = match (c.primary, c.foreign) {
                 (true, true) => "PK FK",
                 (true, false) => "PK",
@@ -471,41 +743,141 @@ pub(crate) fn render_er(
                 (false, false) => "",
             };
             if !tag.is_empty() {
-                prims.push(Prim::Text {
-                    x: b.x + 5.0,
-                    y: base,
-                    size: 6.5,
-                    angle: 0.0,
-                    width: text_width(tag, 6.5),
-                    style: style::BOLD,
-                    color: MUTED,
-                    text: tag.to_owned(),
-                });
+                let pill_w = if c.primary && c.foreign { 25.0 } else { 18.0 };
+                let pill_x = b.x + 4.0;
+                let pill_y = row_top + 2.5;
+                let pill_h = (LINE - 5.0).max(4.0);
+                push_prim(
+                    &mut prims,
+                    &mut truncated,
+                    Prim::Path {
+                        ops: rounded_rect(pill_x, pill_y, pill_w, pill_h, 2.0),
+                        fill: if c.primary { BADGE_PK_BG } else { BADGE_FK_BG },
+                        stroke: 0,
+                        width: 0.0,
+                        even_odd: false,
+                    },
+                );
+                let tag_size = 6.2;
+                let tag_w = text_width(tag, tag_size);
+                push_prim(
+                    &mut prims,
+                    &mut truncated,
+                    Prim::Text {
+                        x: pill_x + (pill_w - tag_w) / 2.0,
+                        y: base - 0.8,
+                        size: tag_size,
+                        angle: 0.0,
+                        width: tag_w,
+                        style: style::BOLD,
+                        color: if c.primary { PK_INK } else { FK_INK },
+                        text: tag.to_owned(),
+                    },
+                );
             }
-            prims.push(Prim::Text {
-                x: b.x + 30.0,
-                y: base,
-                size: FONT,
-                angle: 0.0,
-                width: text_width(&c.name, FONT),
-                style: if c.primary { style::BOLD } else { 0 },
-                color: INK,
-                text: c.name.clone(),
-            });
+            push_prim(
+                &mut prims,
+                &mut truncated,
+                Prim::Text {
+                    x: b.x + 34.0,
+                    y: base,
+                    size: FONT,
+                    angle: 0.0,
+                    width: text_width(&c.name, FONT),
+                    style: if c.primary { style::BOLD } else { 0 },
+                    color: INK,
+                    text: c.name.clone(),
+                },
+            );
         }
         if b.hidden_columns > 0 {
             let more = format!("… {} more columns", b.hidden_columns);
-            prims.push(Prim::Text {
-                x: b.x + 30.0,
-                y: b.y + HEADER + count(b.columns.len()) * LINE + LINE,
+            push_prim(
+                &mut prims,
+                &mut truncated,
+                Prim::Text {
+                    x: b.x + 34.0,
+                    y: b.y + HEADER + count(b.columns.len()) * LINE + LINE - 4.0,
+                    size: FONT,
+                    angle: 0.0,
+                    width: text_width(&more, FONT),
+                    style: style::ITALIC,
+                    color: MUTED,
+                    text: more,
+                },
+            );
+        }
+    }
+
+    // Crisp anchor dots and haloed cardinality markers above card borders.
+    let mut emit_mark = |x: f32, side: f32, y: f32, text: &str| {
+        let mw = text_width(text, FONT);
+        let mx = x + side * 9.0 - if side < 0.0 { 3.0 } else { 0.0 };
+        let my = y - 3.0;
+        push_prim(
+            &mut prims,
+            &mut truncated,
+            Prim::Path {
+                ops: circle(x, y, 1.9),
+                fill: LINK,
+                stroke: 0,
+                width: 0.0,
+                even_odd: false,
+            },
+        );
+        push_prim(
+            &mut prims,
+            &mut truncated,
+            Prim::Path {
+                ops: rounded_rect(mx - 1.5, my - 7.5, mw + 3.0, 9.5, 2.0),
+                fill: HALO_FILL,
+                stroke: 0,
+                width: 0.0,
+                even_odd: false,
+            },
+        );
+        push_prim(
+            &mut prims,
+            &mut truncated,
+            Prim::Text {
+                x: mx,
+                y: my,
                 size: FONT,
                 angle: 0.0,
-                width: text_width(&more, FONT),
-                style: style::ITALIC,
+                width: mw,
+                style: style::BOLD,
+                color: LINK,
+                text: text.to_owned(),
+            },
+        );
+    };
+    for ep in &endpoints {
+        emit_mark(ep.xa, ep.side_a, ep.ya, ep.label_a);
+        emit_mark(ep.xb, ep.side_b, ep.yb, "1");
+    }
+
+    if !boxes.is_empty() {
+        let legend = if has_unenforced {
+            "PK: primary key · FK: foreign key · 1–∞: relationship · Dashed: no referential integrity"
+        } else if !rels.is_empty() {
+            "PK: primary key · FK: foreign key · 1–∞: relationship"
+        } else {
+            "PK: primary key"
+        };
+        push_prim(
+            &mut prims,
+            &mut truncated,
+            Prim::Text {
+                x: MARGIN,
+                y: height - MARGIN + 10.0,
+                size: 7.5,
+                angle: 0.0,
+                width: text_width(legend, 7.5),
+                style: 0,
                 color: MUTED,
-                text: more,
-            });
-        }
+                text: legend.to_owned(),
+            },
+        );
     }
 
     Ok(PageModel { width, height, index: 0, pages: 1, prims, truncated, approximate: false })
@@ -559,11 +931,27 @@ mod tests {
             if ops[i] == op::MOVE || ops[i] == op::LINE {
                 out.push((ops[i + 1], ops[i + 2]));
                 i += 3;
+            } else if ops[i] == op::CURVE {
+                out.push((ops[i + 5], ops[i + 6]));
+                i += 7;
             } else {
                 i += 1;
             }
         }
         out
+    }
+
+    fn bounds(ops: &[f32]) -> (f32, f32, f32, f32) {
+        let pts = corners(ops);
+        let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+        let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for (px, py) in pts {
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+        (min_x, min_y, max_x - min_x, max_y - min_y)
     }
 
     fn draw(data: &[u8]) -> Drawn {
@@ -575,14 +963,16 @@ mod tests {
         for p in &page.prims {
             match p {
                 Prim::Path { ops, fill, .. } if *fill == BOX_FILL => {
-                    let c = corners(ops);
-                    boxes.push((String::new(), c[0].0, c[0].1, c[2].0 - c[0].0, c[2].1 - c[0].1));
+                    let (x, y, w, h) = bounds(ops);
+                    boxes.push((String::new(), x, y, w, h));
                 }
                 Prim::Path { ops, fill, .. } if *fill == HEADER_FILL => {
-                    let c = corners(ops);
-                    heads.push((c[0].0, c[0].1, c[2].0 - c[0].0, c[2].1 - c[0].1));
+                    heads.push(bounds(ops));
                 }
-                Prim::Path { ops, fill: 0, stroke, .. } if *stroke == LINK => {
+                Prim::Path { ops, fill: 0, stroke, .. }
+                | Prim::PathEx { ops, fill: 0, stroke, .. }
+                    if *stroke == LINK =>
+                {
                     lines.push(corners(ops))
                 }
                 Prim::Text { text, x, y, .. } => texts.push((text.clone(), *x, *y)),
@@ -737,5 +1127,52 @@ mod tests {
         assert_eq!(arrange(3, &[], 2), vec![0, 1, 2]);
         assert_eq!(arrange(2, &[(0, 9)], 2).len(), 2);
         assert!(arrange(0, &[], 1).is_empty());
+    }
+
+    #[test]
+    fn card_paths_are_finite_and_unenforced_links_are_dashed() {
+        let res = render_er(&northwind(), 0, &PreviewPolicy::default());
+        assert!(res.is_ok());
+        if let Ok(page) = res {
+            assert!(page.width.is_finite() && page.height.is_finite());
+            assert!(page.prims.len() <= MAX_PRIMS);
+            for p in &page.prims {
+                match p {
+                    Prim::Path { ops, width, .. } => {
+                        assert!(ops.iter().all(|v| v.is_finite()) && width.is_finite());
+                    }
+                    Prim::PathEx { ops, width, dash, dash_offset, miter_limit, .. } => {
+                        assert!(ops.iter().all(|v| v.is_finite()) && width.is_finite());
+                        assert!(dash.iter().all(|v| v.is_finite() && *v > 0.0));
+                        assert!(dash_offset.is_finite() && miter_limit.is_finite());
+                    }
+                    Prim::Text { x, y, size, width, .. } => {
+                        assert!(
+                            x.is_finite() && y.is_finite() && size.is_finite() && width.is_finite()
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let ops = vec![op::MOVE, 0.0, 0.0, op::LINE, 40.0, 0.0];
+        let dashed = rel_connector_prim(ops.clone(), true);
+        assert!(matches!(
+            dashed,
+            Prim::PathEx { ref dash, stroke, fill: 0, .. }
+                if stroke == LINK && !dash.is_empty() && dash.iter().all(|d| d.is_finite() && *d > 0.0)
+        ));
+        let solid = rel_connector_prim(ops, false);
+        assert!(matches!(solid, Prim::Path { stroke, fill: 0, .. } if stroke == LINK));
+        assert_eq!(bounds(&rounded_rect(10.0, 20.0, 120.0, 60.0, 4.0)), (10.0, 20.0, 120.0, 60.0));
+        assert_eq!(
+            bounds(&rounded_top_rect(10.0, 20.0, 120.0, 22.0, 4.0)),
+            (10.0, 20.0, 120.0, 22.0)
+        );
+        let mut prims = Vec::new();
+        let mut truncated = false;
+        push_prim(&mut prims, &mut truncated, solid);
+        assert_eq!(prims.len(), 1);
+        assert!(!truncated);
     }
 }

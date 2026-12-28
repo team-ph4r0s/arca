@@ -28,24 +28,149 @@ REPORT="$OUT/report.txt"
 fails=0
 log() { printf '%s\n' "$*" | tee -a "$REPORT"; }
 fail() { log "FAIL: $*"; fails=$((fails + 1)); }
+BOOT_TIMEOUT=${ARCA_BOOT_TIMEOUT:-180}
+WAIT_DEVICE_TIMEOUT=${ARCA_WAIT_DEVICE_TIMEOUT:-60}
+ADB_RETRY_DELAY=2
+
 sh_() { adb shell "$@" | tr -d '\r'; }
 
-adb wait-for-device
-until [ "$(sh_ getprop sys.boot_completed)" = 1 ]; do sleep 2; done
-sh_ input keyevent KEYCODE_WAKEUP >/dev/null || true
+adb_state() {
+    local out
+    out=$(adb get-state 2>&1 | tr -d '\r' || true)
+    case "$out" in
+        device) printf 'device' ;;
+        *offline*) printf 'offline' ;;
+        *unauthorized*) printf 'unauthorized' ;;
+        *"no devices"*|*"not found"*) printf 'missing' ;;
+        *) printf '%s' "${out:-empty}" ;;
+    esac
+}
+
+ensure_device_online() { # ensure_device_online [timeout-seconds]
+    local timeout_s="${1:-30}"
+    local deadline=$((SECONDS + timeout_s))
+    local state
+    while [ "$SECONDS" -le "$deadline" ]; do
+        state=$(adb_state)
+        if [ "$state" = "device" ]; then
+            return 0
+        fi
+        sleep "$ADB_RETRY_DELAY"
+    done
+    return 1
+}
+
+wait_for_boot() {
+    local rc=0
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$WAIT_DEVICE_TIMEOUT" adb wait-for-device >/dev/null 2>&1 || rc=$?
+        if [ "$rc" -ne 0 ]; then
+            log "note: adb wait-for-device exited with status $rc; continuing bounded boot poll"
+        fi
+    fi
+
+    local deadline=$((SECONDS + BOOT_TIMEOUT))
+    local state boot_completed last_state="" last_err=""
+    local stable=0 offline_polls=0
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        state=$(adb_state)
+        if [ "$state" != "$last_state" ]; then
+            log "wait: adb state=$state"
+            last_state="$state"
+        fi
+        if [ "$state" != "device" ]; then
+            stable=0
+            last_err="adb state is '$state'"
+            if [ "$state" = "offline" ]; then
+                offline_polls=$((offline_polls + 1))
+                # Gently retry offline transports on slow API 36 cold boots without thrashing adbd.
+                if [ $((offline_polls % 10)) -eq 0 ]; then
+                    log "wait: still offline after ${offline_polls} polls; attempting adb reconnect offline"
+                    adb reconnect offline >/dev/null 2>&1 || true
+                fi
+            else
+                offline_polls=0
+            fi
+            sleep "$ADB_RETRY_DELAY"
+            continue
+        fi
+        offline_polls=0
+        boot_completed=$(adb shell getprop sys.boot_completed 2>&1 | tr -d '\r' || true)
+        case "$boot_completed" in
+            1)
+                if adb shell pm path android >/dev/null 2>&1; then
+                    stable=$((stable + 1))
+                    if [ "$stable" -ge 2 ]; then
+                        log "ok: device booted (sys.boot_completed=1, state=device)"
+                        return 0
+                    fi
+                else
+                    stable=0
+                    last_err="package manager not ready yet"
+                fi
+                ;;
+            *offline*|*unauthorized*|*"not found"*|*"closed"*|*"transport"*|*"error:"*)
+                stable=0
+                last_err="adb shell error: $boot_completed"
+                ;;
+            *)
+                stable=0
+                last_err="sys.boot_completed='${boot_completed:-empty}'"
+                ;;
+        esac
+        sleep "$ADB_RETRY_DELAY"
+    done
+    fail "timed out after ${BOOT_TIMEOUT}s waiting for emulator boot ($last_err; last adb state='${last_state:-empty}')"
+    log "adb devices: $(adb devices -l 2>&1 | tr '\r' ' ' || true)"
+    return 1
+}
+
+wait_for_boot || exit 1
+sh_ input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
 sh_ wm dismiss-keyguard >/dev/null 2>&1 || true
 
-API=$(sh_ getprop ro.build.version.sdk)
-log "device: Android $(sh_ getprop ro.build.version.release) (API $API), ABI $(sh_ getprop ro.product.cpu.abi), model $(sh_ getprop ro.product.model)"
-log "display: $(sh_ wm size | tr '\n' ' ') $(sh_ wm density | tr '\n' ' ')"
+API=""
+for _ in 1 2 3 4 5; do
+    ensure_device_online 30 || break
+    API=$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' || true)
+    if [[ "$API" =~ ^[0-9]+$ ]]; then
+        break
+    fi
+    sleep "$ADB_RETRY_DELAY"
+done
+if ! [[ "$API" =~ ^[0-9]+$ ]]; then
+    fail "could not read numeric ro.build.version.sdk (got '${API:-empty}')"
+    exit 1
+fi
+log "device: Android $(sh_ getprop ro.build.version.release || true) (API $API), ABI $(sh_ getprop ro.product.cpu.abi || true), model $(sh_ getprop ro.product.model || true)"
+log "display: $( (sh_ wm size || true) | tr '\n' ' ') $( (sh_ wm density || true) | tr '\n' ' ')"
 
-APK=$(ls "$DIST"/arca-*.apk 2>/dev/null | head -n1)
+APK=$(ls "$DIST"/arca-*.apk 2>/dev/null | head -n1 || true)
 [ -f "$APK" ] || { fail "no arca-*.apk in $DIST"; exit 1; }
 
 # ---- install ---------------------------------------------------------------------------------
-if adb install -r "$APK" 2>&1 | tee -a "$REPORT" | grep -q Success; then
-    log "ok: installed $(basename "$APK")"
-else
+installed=0
+for attempt in 1 2 3; do
+    if ! ensure_device_online 30; then
+        log "note: waiting for device before install (attempt $attempt/3)"
+        continue
+    fi
+    install_out=$(adb install -r "$APK" 2>&1 || true)
+    printf '%s\n' "$install_out" >> "$REPORT"
+    printf '%s\n' "$install_out"
+    if printf '%s\n' "$install_out" | grep -q Success; then
+        log "ok: installed $(basename "$APK")"
+        installed=1
+        break
+    fi
+    if printf '%s\n' "$install_out" | grep -qiE "offline|unauthorized|device not found|closed|transport|no devices"; then
+        log "note: transient adb error during install (attempt $attempt/3); retrying"
+        sleep "$ADB_RETRY_DELAY"
+        continue
+    fi
+    break
+done
+if [ "$installed" -ne 1 ]; then
     fail "install"
     exit 1
 fi
@@ -64,25 +189,89 @@ shot() { adb exec-out screencap -p > "$OUT/$1.png" 2>/dev/null || log "note: no 
 # Only this app's own process counts: a bare "FATAL EXCEPTION" is also printed for the
 # system UI or any other process of the image, which is not the app's fault (API 31 images).
 crashes() {
-    adb logcat -d -v brief 2>/dev/null | grep -E "ANR in $PKG|AndroidRuntime.*$PKG|Process: $PKG|Fatal signal.*$PKG|libc.*Fatal.*$PKG" || true
+    local log_out
+    log_out=$(adb logcat -d -v brief 2>/dev/null || true)
+    [ -n "$log_out" ] || return 0
+    printf '%s\n' "$log_out" \
+        | grep -E "ANR in $PKG|AndroidRuntime.*$PKG|Process: $PKG|Fatal signal.*$PKG|libc.*Fatal.*$PKG|FATAL EXCEPTION.*$PKG" \
+        || true
 }
-alive() { [ -n "$(sh_ pidof $PKG)" ]; }
+# Returns 0 with PID(s) on stdout when running, 1 when not running, 2 on adb transport error.
+pidof_app() {
+    local attempt out rc
+    for attempt in 1 2 3; do
+        if ! ensure_device_online 30; then
+            log "note: device offline during pidof $PKG (attempt $attempt/3)" >&2
+            continue
+        fi
+        rc=0
+        out=$(adb shell pidof "$PKG" 2>&1) || rc=$?
+        out=$(printf '%s' "$out" | tr -d '\r')
+        if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -qiE "offline|unauthorized|device not found|closed|transport|no devices|error:"; then
+            if [ -n "$out" ]; then
+                printf '%s' "$out"
+                return 0
+            fi
+            return 1
+        fi
+        if [ "$rc" -ne 0 ] && [ -z "$out" ]; then
+            return 1
+        fi
+        if printf '%s' "$out" | grep -qiE "offline|unauthorized|device not found|closed|transport|no devices|error:"; then
+            log "note: transient adb error during pidof ($out); retrying ($attempt/3)" >&2
+            sleep "$ADB_RETRY_DELAY"
+            continue
+        fi
+        return 1
+    done
+    return 2
+}
 check_state() { # check_state <label>
-    local found
+    local found pid rc
+    if ! ensure_device_online 30; then
+        fail "$1: adb device offline or unreachable (not an app crash)"
+        return 0
+    fi
     found=$(crashes)
     if [ -n "$found" ]; then
         fail "$1: crash or ANR in the log"
         printf '%s\n' "$found" | head -n 20 | tee -a "$REPORT"
-    elif ! alive; then
+        return 0
+    fi
+    rc=0
+    pid=$(pidof_app) || rc=$?
+    if [ "$rc" -eq 2 ]; then
+        fail "$1: adb device offline while checking pidof $PKG (not an app crash)"
+    elif [ "$rc" -ne 0 ] || [ -z "$pid" ]; then
         fail "$1: the process is gone"
     else
-        log "ok: $1"
+        log "ok: $1 (pid $pid)"
     fi
 }
 
 start() { # start [extra am args...]
-    adb logcat -c
-    sh_ am start -W "$@" -n "$ACT" >/dev/null
+    local attempt out rc
+    for attempt in 1 2 3; do
+        if ! ensure_device_online 30; then
+            log "note: device offline before am start (attempt $attempt/3)"
+            continue
+        fi
+        adb logcat -c >/dev/null 2>&1 || log "note: logcat -c returned nonzero"
+        rc=0
+        out=$(adb shell am start -W "$@" -n "$ACT" 2>&1) || rc=$?
+        out=$(printf '%s' "$out" | tr -d '\r')
+        if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -qE "^Error:|^Error type|Exception occurred|SecurityException|ActivityNotFoundException"; then
+            return 0
+        fi
+        if printf '%s\n' "$out" | grep -qiE "offline|unauthorized|device not found|closed|transport|no devices"; then
+            log "note: transient adb error during am start (attempt $attempt/3); retrying"
+            sleep "$ADB_RETRY_DELAY"
+            continue
+        fi
+        log "note: am start output: $out"
+        return 1
+    done
+    return 1
 }
 
 # ---- 1. cold start, then the shapes of real devices ---------------------------------------------
@@ -107,9 +296,18 @@ SIZES=(
 
 log ""
 log "== cold start"
-start
-sleep 8
-check_state "cold start"
+if start; then
+    sleep 8
+    check_state "cold start"
+else
+    fail "cold start: failed to launch $ACT"
+    if ensure_device_online 10; then
+        found=$(crashes)
+        if [ -n "$found" ]; then
+            printf '%s\n' "$found" | head -n 20 | tee -a "$REPORT"
+        fi
+    fi
+fi
 shot "00-cold-start"
 
 log ""
@@ -215,9 +413,12 @@ open_doc() { # open_doc <file> <label>
         log "skip: $f cannot be exposed through MediaStore on API $API"
         return 1
     fi
-    sh_ am force-stop $PKG >/dev/null
-    start --grant-read-uri-permission -a android.intent.action.VIEW \
-        -d "$uri" -t "$(mime_of "$f")"
+    sh_ am force-stop "$PKG" >/dev/null 2>&1 || true
+    if ! start --grant-read-uri-permission -a android.intent.action.VIEW \
+        -d "$uri" -t "$(mime_of "$f")"; then
+        fail "$label: $f: failed to launch $ACT"
+        return 1
+    fi
     sleep 10
     check_state "$label: $f"
     shot "30-$label-${f//./_}"
@@ -250,6 +451,7 @@ sh_ wm size reset >/dev/null
 sh_ wm density reset >/dev/null
 
 # ---- 4. the whole log, for a human --------------------------------------------------------------
+ensure_device_online 10 || true
 adb logcat -d -v threadtime > "$OUT/logcat.txt" 2>/dev/null || true
 grep -E "arca|Arca" "$OUT/logcat.txt" > "$OUT/logcat-arca.txt" 2>/dev/null || true
 

@@ -28,19 +28,31 @@ fn assert_unverified(r: &XRayReport, why: ThreatKind) {
 
 #[test]
 fn real_databases_are_read_completely() {
-    for (name, data, format) in
-        [("mdb", MDB, FileFormat::AccessJet4), ("accdb", ACCDB, FileFormat::AccessAce)]
-    {
+    for (name, data, format, expected_gaps) in [
+        ("mdb", MDB, FileFormat::AccessJet4, &["could not be parsed contiguously"][..]),
+        ("accdb", ACCDB, FileFormat::AccessAce, &["MSysAccessStorage"][..]),
+    ] {
+        let catalog = arca_container::jet::Db::open(data).ok().and_then(|db| db.catalog_checked());
+        assert!(
+            matches!(&catalog, Some((objects, stats)) if !objects.is_empty() && !stats.stopped),
+            "{name}: expected complete object catalog"
+        );
         let r = scan_default(data);
         assert_eq!(r.format, format, "{name}");
-        for bad in [
-            ThreatKind::MalformedContainer,
-            ThreatKind::ScanLimitReached,
-            ThreatKind::EncryptedDocument,
-        ] {
+        for bad in [ThreatKind::MalformedContainer, ThreatKind::EncryptedDocument] {
             assert!(!r.has(bad), "{name}: unexpected {bad:?}: {:#?}", r.findings);
         }
-        assert_ne!(r.verdict, Verdict::Unverified, "{name}");
+        // Both fixtures contain unread embedded/stored artifacts that must honestly emit a
+        // coverage gap rather than returning Clean.
+        assert_unverified(&r, ThreatKind::ScanLimitReached);
+        assert_ne!(r.verdict, Verdict::Clean, "{name}");
+        for needle in expected_gaps {
+            assert!(
+                r.of_kind(ThreatKind::ScanLimitReached).any(|f| f.detail.contains(needle)),
+                "{name}: expected ScanLimitReached mentioning {needle:?}; got {:#?}",
+                r.findings
+            );
+        }
     }
 }
 
@@ -100,6 +112,8 @@ fn an_unknown_version_is_unverified_not_clean() {
     let mut d = MDB.to_vec();
     d[0x14] = 0x7F;
     let r = scan_default(&d);
+    assert_eq!(r.format, FileFormat::AccessJet4);
+    assert_unverified(&r, ThreatKind::MalformedContainer);
     assert_ne!(r.verdict, Verdict::Clean, "{:#?}", r.findings);
 }
 

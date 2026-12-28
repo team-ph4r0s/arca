@@ -109,6 +109,16 @@ fn without_crypt_filter(key: &str, v: &Obj) -> Option<Obj> {
     }
 }
 
+fn write_xref_subsection(out: &mut Vec<u8>, start: u32, entries: &[Option<usize>]) {
+    out.extend_from_slice(format!("{start} {}\n", entries.len()).as_bytes());
+    for entry in entries {
+        match entry {
+            Some(off) => out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes()),
+            None => out.extend_from_slice(b"0000000000 65535 f \n"),
+        }
+    }
+}
+
 fn write_plain(pdf: &mut PdfFile<'_>) -> Result<Vec<u8>, DecryptError> {
     let encrypt_obj = match pdf.trailer.get("Encrypt") {
         Some(Obj::Ref(n, _)) => Some(*n),
@@ -150,16 +160,26 @@ fn write_plain(pdf: &mut PdfFile<'_>) -> Result<Vec<u8>, DecryptError> {
         out.extend_from_slice(&body);
         out.extend_from_slice(b"\nendobj\n");
     }
-    let size = offsets.iter().map(|(n, _)| *n).max().unwrap_or(0).saturating_add(1);
+    let mut by_number: std::collections::BTreeMap<u32, usize> = offsets.into_iter().collect();
+    // Object 0 is always the free-list head entry.
+    by_number.remove(&0);
+    let size = by_number.keys().next_back().map_or(1u64, |&n| u64::from(n) + 1);
     let xref_at = out.len();
-    out.extend_from_slice(format!("xref\n0 {size}\n").as_bytes());
-    let by_number: std::collections::BTreeMap<u32, usize> = offsets.into_iter().collect();
-    for n in 0..size {
-        match by_number.get(&n) {
-            Some(off) => out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes()),
-            None => out.extend_from_slice(b"0000000000 65535 f \n"),
+    out.extend_from_slice(b"xref\n");
+    // Emit sparse contiguous subsections so a huge object number cannot amplify the xref table.
+    let mut sub_start: u32 = 0;
+    let mut entries: Vec<Option<usize>> = vec![None];
+    for (n, off) in by_number {
+        let expected =
+            u64::from(sub_start).saturating_add(u64::try_from(entries.len()).unwrap_or(u64::MAX));
+        if u64::from(n) != expected {
+            write_xref_subsection(&mut out, sub_start, &entries);
+            entries.clear();
+            sub_start = n;
         }
+        entries.push(Some(off));
     }
+    write_xref_subsection(&mut out, sub_start, &entries);
     let mut trailer = format!("trailer\n<< /Size {size}");
     for key in ["Root", "Info"] {
         if let Some(Obj::Ref(n, _)) = pdf.trailer.get(key) {
@@ -260,5 +280,33 @@ mod tests {
             rng.mutate(&mut m, 6);
             let _ = decrypt(&m, b"user-256");
         }
+    }
+
+    #[test]
+    fn sparse_object_numbers_do_not_amplify_xref_table() {
+        let mut raw = b"%PDF-1.7\n".to_vec();
+        let o1 = raw.len();
+        raw.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        let o2 = raw.len();
+        raw.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n");
+        let o_big = raw.len();
+        raw.extend_from_slice(b"15999999 0 obj\n(sparse)\nendobj\n");
+        let xref = raw.len();
+        raw.extend_from_slice(
+            format!(
+                "xref\n0 3\n0000000000 65535 f \n{o1:010} 00000 n \n{o2:010} 00000 n \n15999999 1\n{o_big:010} 00000 n \ntrailer\n<< /Size 16000000 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let policy = PreviewPolicy::default();
+        let mut pdf = PdfFile::open(&raw, &policy).expect("open sparse pdf");
+        let out = write_plain(&mut pdf).expect("write plain");
+        assert!(out.len() < 4096, "xref should stay sparse, got {} bytes", out.len());
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("0 3\n"), "{text}");
+        assert!(text.contains("15999999 1\n"), "{text}");
+        assert!(text.contains("/Size 16000000"), "{text}");
+        let mut reopened = PdfFile::open(&out, &policy).expect("reopen sparse pdf");
+        assert_eq!(reopened.object(15_999_999).as_str(), Some(&b"sparse"[..]));
     }
 }

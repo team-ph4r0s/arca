@@ -21,7 +21,6 @@ arca-xray.workspace = true
 fuzzing = []
 
 [dev-dependencies]
-quick-xml.workspace = true
 miniz_oxide.workspace = true
 
 [lints]

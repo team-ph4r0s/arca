@@ -112,6 +112,16 @@ pub enum FileFormat {
     Zip,
     /// Native executable, script or shortcut.
     Executable,
+    /// Scalable Vector Graphics.
+    Svg,
+    /// RFC 5322 email message (`.eml`).
+    Eml,
+    /// Synchronized Multimedia Integration Language (`.smil`).
+    Smil,
+    /// vCard contact card (`.vcf`).
+    Vcard,
+    /// iCalendar event or schedule (`.ics`).
+    Icalendar,
     // ---- pictures ---------------------------------------------------------
     /// PNG picture.
     Png,
@@ -121,6 +131,12 @@ pub enum FileFormat {
     Gif,
     /// Windows bitmap.
     Bmp,
+    /// WebP picture.
+    Webp,
+    /// TIFF picture.
+    Tiff,
+    /// Binary audio, video, image container or MMS PDU.
+    MediaContainer,
 }
 
 wire_enum!(FileFormat {
@@ -132,7 +148,8 @@ wire_enum!(FileFormat {
     Doc = 50, Xls = 51, Ppt = 52, Vsd = 53, Msg = 54, EncryptedOoxml = 55, Msi = 56, OleOther = 57,
     Rtf = 60, Pdf = 61, AccessJet3 = 62, AccessJet4 = 63, AccessAce = 64, PlainText = 65, Csv = 66,
     Tsv = 67, Markdown = 68, Html = 69, FlatXml = 70, Zip = 71, Executable = 72,
-    Png = 80, Jpeg = 81, Gif = 82, Bmp = 83,
+    Svg = 73, Eml = 74, Smil = 75, Vcard = 76, Icalendar = 77,
+    Png = 80, Jpeg = 81, Gif = 82, Bmp = 83, Webp = 84, Tiff = 85, MediaContainer = 86,
 });
 
 /// High-level document family (drives which viewer the UI opens).
@@ -171,7 +188,11 @@ impl FileFormat {
             | F::Rtf
             | F::PlainText
             | F::Markdown
-            | F::FlatXml => Family::Text,
+            | F::FlatXml
+            | F::Eml
+            | F::Smil
+            | F::Vcard
+            | F::Icalendar => Family::Text,
             F::Xlsx
             | F::Xlsm
             | F::Xltx
@@ -188,7 +209,7 @@ impl FileFormat {
             F::Vsdx | F::Vsdm | F::VisioTemplateOrStencil | F::Vsd | F::Odg => Family::Diagram,
             F::AccessJet3 | F::AccessJet4 | F::AccessAce => Family::Database,
             F::Pdf | F::Xps => Family::FixedLayout,
-            F::Png | F::Jpeg | F::Gif | F::Bmp => Family::Image,
+            F::Png | F::Jpeg | F::Gif | F::Bmp | F::Webp | F::Tiff | F::Svg => Family::Image,
             F::Empty
             | F::Unknown
             | F::OpcOther
@@ -199,7 +220,8 @@ impl FileFormat {
             | F::OleOther
             | F::Html
             | F::Zip
-            | F::Executable => Family::None,
+            | F::Executable
+            | F::MediaContainer => Family::None,
         }
     }
 
@@ -271,6 +293,8 @@ pub enum Magic {
     Executable(&'static str),
     /// A picture (the format is known).
     Image(FileFormat),
+    /// Binary audio, video, image container or MMS PDU.
+    Media,
     /// Looks like UTF-8 / UTF-16 text.
     Text,
     /// Anything else.
@@ -318,9 +342,14 @@ pub fn sniff(data: &[u8]) -> Magic {
             arca_image::ImageFormat::Jpeg => FileFormat::Jpeg,
             arca_image::ImageFormat::Gif => FileFormat::Gif,
             arca_image::ImageFormat::Bmp => FileFormat::Bmp,
+            arca_image::ImageFormat::Webp => FileFormat::Webp,
+            arca_image::ImageFormat::Tiff => FileFormat::Tiff,
             // Never the answer of `sniff` (samples have no signature).
             arca_image::ImageFormat::Raw => FileFormat::Unknown,
         });
+    }
+    if crate::mms_media::sniff_media(data) {
+        return Magic::Media;
     }
     if looks_like_text(data) {
         return Magic::Text;
@@ -344,7 +373,10 @@ fn executable_magic(data: &[u8]) -> Option<&'static str> {
     if data.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE]) {
         return Some("Mach-O universal binary / Java class");
     }
-    if data.starts_with(b"#!") {
+    if data.starts_with(b"dex\n") || data.starts_with(b"dey\n") {
+        return Some("Android Dalvik executable (DEX)");
+    }
+    if data.starts_with(b"#!") && !crate::mms_media::is_amr_header(data) {
         return Some("script with interpreter line");
     }
     if data.starts_with(&LNK) {
@@ -404,6 +436,12 @@ pub fn classify_text(text: &str) -> FileFormat {
     let head = arca_container::text::truncate_utf8(text, 64 << 10);
     let trimmed = head.trim_start_matches('\u{feff}').trim_start();
     let lower: String = trimmed.chars().take(512).collect::<String>().to_ascii_lowercase();
+    if crate::eml::looks_like_eml(trimmed.as_bytes()) {
+        return FileFormat::Eml;
+    }
+    if crate::svg::looks_like_svg(trimmed) {
+        return FileFormat::Svg;
+    }
     if lower.starts_with("<!doctype html")
         || lower.starts_with("<html")
         || lower.starts_with("<script")
@@ -582,5 +620,35 @@ mod tests {
             FileFormat::Odt
         );
         assert_eq!(FileFormat::Vsdx.family(), Family::Diagram);
+        assert_eq!(FileFormat::Smil.family(), Family::Text);
+        assert_eq!(FileFormat::Vcard.family(), Family::Text);
+        assert_eq!(FileFormat::Icalendar.family(), Family::Text);
+        assert_eq!(FileFormat::MediaContainer.family(), Family::None);
+    }
+
+    #[test]
+    fn amr_dex_and_media_sniffing() {
+        for hdr in [
+            b"#!AMR\n".as_slice(),
+            b"#!AMR-WB\n",
+            b"#!AMR_MC1.0\n",
+            b"#!AMR-WB_MC1.0\n",
+            b"#!AMR\r\n",
+            b"#!AMR-WB\r\n",
+            b"#!AMR_MC1.0\r\n",
+            b"#!AMR-WB_MC1.0\r\n",
+        ] {
+            assert_eq!(sniff(hdr), Magic::Media);
+        }
+        assert_eq!(sniff(b"#!/bin/sh\n"), Magic::Executable("script with interpreter line"));
+        assert_eq!(sniff(b"dex\n035\0"), Magic::Executable("Android Dalvik executable (DEX)"));
+        assert_eq!(sniff(b"dey\n036\0"), Magic::Executable("Android Dalvik executable (DEX)"));
+        assert_eq!(sniff(b"RIFF\x24\x00\x00\x00WEBP"), Magic::Image(FileFormat::Webp));
+        assert_eq!(sniff(b"RIFF\x04\x00\x00\x00WAVE"), Magic::Media);
+        assert_eq!(sniff(b"OggS\x00"), Magic::Media);
+        assert_eq!(sniff(b"ID3\x03\x00"), Magic::Media);
+        assert_eq!(sniff(&[0x1A, 0x45, 0xDF, 0xA3]), Magic::Media);
+        assert_eq!(sniff(&[0x8C, 0x80]), Magic::Media);
+        assert_eq!(sniff(&[0x8C, 0x84]), Magic::Media);
     }
 }

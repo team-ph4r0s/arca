@@ -67,15 +67,6 @@ public final class Ui {
         return Theme.color(context, res);
     }
 
-    /** Whether the translucent "liquid glass" panels are on. */
-    public boolean glass() {
-        return Theme.glass(context);
-    }
-
-    private boolean nightMode() {
-        return Theme.dark(context);
-    }
-
     public String str(int res) {
         return context.getString(res);
     }
@@ -143,10 +134,9 @@ public final class Ui {
         Typeface face = Typeface.DEFAULT;
         switch (style) {
             case HEADLINE:
-                // The one display face of the app: a serif, set a little tight.
                 size = 26;
-                face = Typeface.create("serif", Typeface.BOLD);
-                tracking = -0.01f;
+                face = Typeface.create("sans-serif-medium", Typeface.BOLD);
+                tracking = -0.015f;
                 break;
             case TITLE:
                 size = 18;
@@ -221,27 +211,27 @@ public final class Ui {
         return new RippleDrawable(ColorStateList.valueOf(rippleColor), content, null);
     }
 
-    /** A rounded card with an outline, padded. */
+    /** A rounded card with a subtle hairline outline, padded. */
     public LinearLayout card() {
         LinearLayout l = vbox();
-        if (glass()) {
-            Theme.applyGlass(l, color(R.color.arca_surface), color(R.color.arca_primary), nightMode(), dp(22), true);
-        } else {
-            l.setBackground(rounded(color(R.color.arca_surface), color(R.color.arca_outline), 18));
-        }
+        l.setBackground(Theme.surfaceDrawable(context, color(R.color.arca_surface),
+            color(R.color.arca_outline), dp(16)));
         int p = dp(18);
         l.setPadding(p, p, p, p);
         return l;
     }
 
-    /**
-     * Gives a bar that sits against the edge of the screen (the header, the bottom bar of a reader)
-     * its material: flat surface colour, or glass without the light edge all around.
-     */
+    /** Gives a bar that sits against the edge of the screen a full-bleed surface fill. */
     public void bar(View v, boolean raised) {
-        if (glass()) {
-            Theme.applyGlass(v, color(R.color.arca_surface), color(R.color.arca_primary), nightMode(),
-                raised ? dp(18) : 0, false);
+        if (raised) {
+            android.graphics.drawable.ColorDrawable line =
+                new android.graphics.drawable.ColorDrawable(color(R.color.arca_outline));
+            android.graphics.drawable.ColorDrawable fill =
+                new android.graphics.drawable.ColorDrawable(color(R.color.arca_surface));
+            android.graphics.drawable.LayerDrawable bg =
+                new android.graphics.drawable.LayerDrawable(new Drawable[] {line, fill});
+            bg.setLayerInset(1, 0, Math.max(1, dp(1)), 0, 0);
+            v.setBackground(bg);
         } else {
             v.setBackgroundColor(color(R.color.arca_surface));
         }
@@ -250,11 +240,7 @@ public final class Ui {
     /** A card with custom fill and no outline (verdict banners). */
     public LinearLayout banner(int fillColorRes) {
         LinearLayout l = vbox();
-        if (glass()) {
-            Theme.applyGlass(l, color(fillColorRes), color(R.color.arca_primary), nightMode(), dp(24), true);
-        } else {
-            l.setBackground(rounded(color(fillColorRes), 0, 20));
-        }
+        l.setBackground(rounded(color(fillColorRes), 0, 16));
         int p = dp(16);
         l.setPadding(p, p, p, p);
         return l;
@@ -379,6 +365,8 @@ public final class Ui {
         b.setBackground(ripple(rounded(0, 0, 24)));
         b.setContentDescription(context.getString(descRes));
         b.setScaleType(ImageView.ScaleType.CENTER);
+        b.setMinimumWidth(dp(TOUCH));
+        b.setMinimumHeight(dp(TOUCH));
         b.setLayoutParams(lp(dp(TOUCH), dp(TOUCH)));
         b.setOnClickListener(debounced(l));
         hand(b);
@@ -389,16 +377,19 @@ public final class Ui {
     public TextView chip(CharSequence label, boolean selected, View.OnClickListener l) {
         TextView t = text(label, LABEL);
         t.setGravity(Gravity.CENTER);
-        t.setMinHeight(dp(40));
+        t.setMinHeight(dp(TOUCH));
+        t.setMinimumHeight(dp(TOUCH));
+        t.setMinWidth(dp(TOUCH));
+        t.setMinimumWidth(dp(TOUCH));
         t.setPadding(dp(16), dp(8), dp(16), dp(8));
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         if (selected) {
             t.setTextColor(color(R.color.arca_on_primary_container));
-            t.setBackground(ripple(rounded(color(R.color.arca_primary_container), color(R.color.arca_primary), 20)));
+            t.setBackground(ripple(rounded(color(R.color.arca_primary_container), color(R.color.arca_primary), 24)));
         } else {
             t.setTextColor(color(R.color.arca_on_surface));
-            t.setBackground(ripple(rounded(color(R.color.arca_surface_variant), 0, 20)));
+            t.setBackground(ripple(rounded(color(R.color.arca_surface_variant), 0, 24)));
         }
         t.setClickable(true);
         t.setFocusable(true);
@@ -406,6 +397,42 @@ public final class Ui {
         hand(t);
         Compat.markSelected(t, selected);
         return t;
+    }
+
+    /** Exposes expanded or collapsed state and action to screen readers (API 26+). */
+    public static void markExpandable(View v, final boolean expanded) {
+        v.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(Button.class.getName());
+                info.addAction(expanded
+                    ? android.view.accessibility.AccessibilityNodeInfo.ACTION_COLLAPSE
+                    : android.view.accessibility.AccessibilityNodeInfo.ACTION_EXPAND);
+            }
+
+            @Override
+            public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) {
+                if ((action == android.view.accessibility.AccessibilityNodeInfo.ACTION_EXPAND && !expanded)
+                    || (action == android.view.accessibility.AccessibilityNodeInfo.ACTION_COLLAPSE && expanded)) {
+                    return host.performClick();
+                }
+                return super.performAccessibilityAction(host, action, args);
+            }
+        });
+    }
+
+    /** Exposes merged checkbox state to screen readers (API 26+). */
+    public static void markCheckable(View v, final boolean checked) {
+        v.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.CheckBox.class.getName());
+                info.setCheckable(true);
+                info.setChecked(checked);
+            }
+        });
     }
 
     // ---- dialogs and clipboard --------------------------------------------------------------
@@ -457,35 +484,70 @@ public final class Ui {
         field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
             | android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        Compat.noTextClassifier(field);
         field.setHint(R.string.password_hint);
         field.setSingleLine(true);
+        field.setMinHeight(dp(TOUCH));
+        field.setMinimumHeight(dp(TOUCH));
         LinearLayout box = vbox();
         int p = dp(20);
         box.setPadding(p, dp(8), p, 0);
         if (wrong) {
             TextView err = text(R.string.password_wrong, SMALL);
             err.setTextColor(color(R.color.arca_danger));
+            err.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             box.addView(err);
         }
         box.addView(field);
-        showHardened(activity, new AlertDialog.Builder(activity)
+        final AlertDialog d = new AlertDialog.Builder(activity)
             .setTitle(R.string.password_dialog_title)
             .setView(box)
             .setPositiveButton(R.string.password_open, new DialogInterface.OnClickListener() {
                 @Override
-                public void onClick(DialogInterface d, int w) {
-                    android.text.Editable e = field.getText();
-                    char[] pw = new char[e.length()];
-                    e.getChars(0, pw.length, pw, 0);
-                    // clear() blanks the Editable in place; setText("") also drops the field's own copies.
-                    e.clear();
-                    field.setText("");
-                    if (pw.length > 0) {
-                        listener.onPassword(pw);
-                    }
+                public void onClick(DialogInterface dialog, int w) {
+                    submitPassword(field, listener);
                 }
             })
-            .setNegativeButton(R.string.cancel, null));
+            .setNegativeButton(R.string.cancel, null)
+            .create();
+        field.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, android.view.KeyEvent event) {
+                boolean submit = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == android.view.KeyEvent.ACTION_DOWN);
+                if (!submit) {
+                    return false;
+                }
+                d.dismiss();
+                submitPassword(field, listener);
+                return true;
+            }
+        });
+        d.setOnShowListener(new DialogInterface.OnShowListener() {
+            @Override
+            public void onShow(DialogInterface dialog) {
+                field.requestFocus();
+            }
+        });
+        android.view.Window w = d.getWindow();
+        if (w != null) {
+            w.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        harden(activity, d);
+        d.show();
+    }
+
+    private static void submitPassword(android.widget.EditText field, PasswordListener listener) {
+        android.text.Editable e = field.getText();
+        char[] pw = new char[e.length()];
+        e.getChars(0, pw.length, pw, 0);
+        // clear() blanks the Editable in place; setText("") also drops the field's own copies.
+        e.clear();
+        field.setText("");
+        if (pw.length > 0) {
+            listener.onPassword(pw);
+        }
     }
 
     /** A dialog with long untrusted text (a link target, say), selectable, with a Copy button. */
@@ -517,6 +579,7 @@ public final class Ui {
         int p = dp(20);
         body.setPadding(p, dp(8), p, dp(8));
         android.widget.ScrollView sv = new android.widget.ScrollView(context);
+        sv.setFocusable(true);
         if (note == null) {
             sv.addView(body);
         } else {
@@ -552,6 +615,7 @@ public final class Ui {
         int p = dp(20);
         body.setPadding(p, dp(8), p, dp(8));
         android.widget.ScrollView sv = new android.widget.ScrollView(context);
+        sv.setFocusable(true);
         sv.addView(body);
         AlertDialog.Builder b = new AlertDialog.Builder(activity)
             .setTitle(title)

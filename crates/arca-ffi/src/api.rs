@@ -14,7 +14,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use arca_engine::render::{self, lang_from_code};
-use arca_engine::{Engine, EngineConfig, Handle, Host, Status, schedule, selftest, stats};
+use arca_engine::{
+    Engine, EngineConfig, Handle, Host, PreparedGuest, Status, schedule, selftest, stats,
+};
 
 mod guest {
     include!(concat!(env!("OUT_DIR"), "/guest.rs"));
@@ -23,11 +25,36 @@ mod guest {
 pub use guest::GUEST_SHA256;
 
 static HOST: OnceLock<Host> = OnceLock::new();
+/// The guest module validated ahead of time (see [`preload_guest`]). `None` inside means it could
+/// not be prepared, and every run then validates it for itself as before.
+static PREPARED: OnceLock<Option<PreparedGuest>> = OnceLock::new();
 
 /// `true` if a guest module was embedded at build time.
 #[must_use]
 pub fn has_guest() -> bool {
     !guest::GUEST_WASM.is_empty()
+}
+
+fn prepared() -> Option<&'static PreparedGuest> {
+    PREPARED
+        .get_or_init(|| {
+            if has_guest() { Engine::prepare_guest(guest::GUEST_WASM, GUEST_SHA256) } else { None }
+        })
+        .as_ref()
+}
+
+/// Checks the embedded guest against its build-time SHA-256 and validates it in memory, once per
+/// process, so that no run has to revalidate it.
+///
+/// Idempotent and safe to call before [`init`]. Later runs still re-hash the module and use the
+/// prepared copy only if the bytes match. Returns `Status::Ok` (0) when prepared,
+/// `Status::NotReady` (13) when no guest is embedded, or `Status::Fault` (9) when validation fails.
+#[must_use]
+pub fn preload_guest() -> i32 {
+    if !has_guest() {
+        return Status::NotReady.code();
+    }
+    if prepared().is_some() { Status::Ok.code() } else { Status::Fault.code() }
 }
 
 /// `true` if the engine has been successfully initialised.
@@ -61,6 +88,10 @@ pub fn init(max_input_mib: i32, max_memory_mib: i32, scan_secs: i32, preview_sec
     let engine = match Engine::pinned(guest::GUEST_WASM, GUEST_SHA256, config) {
         Ok(engine) => engine,
         Err(status) => return status.code(),
+    };
+    let engine = match prepared() {
+        Some(p) => engine.with_prepared(p.clone()),
+        None => engine,
     };
     // A concurrent first call may win; both built the same engine.
     let _ = HOST.set(Host::new(engine));
@@ -188,11 +219,15 @@ pub fn job_free(job: i64) {
 }
 
 /// Runs an operation (blocking); returns the outcome handle or `-status`.
+///
+/// `flags` is interpreted as its raw 32-bit unsigned bit pattern so `Op::Image` can address
+/// unsigned image identifiers `>= 2^31`; other operations reject unknown bits in the engine.
 #[must_use]
 pub fn run(job: i64, doc: i64, op: i32, flags: i32) -> i64 {
-    let (Ok(op), Ok(flags)) = (u16::try_from(op), u32::try_from(flags)) else {
+    let Ok(op) = u16::try_from(op) else {
         return neg(Status::BadArgument);
     };
+    let flags = u32::from_ne_bytes(flags.to_ne_bytes());
     handle_or_status(host().and_then(|h| h.run(handle(job)?, handle(doc)?, op, flags)))
 }
 
@@ -236,12 +271,7 @@ pub fn image_pixels(outcome: i64) -> Result<Vec<u8>, Status> {
 }
 
 /// A page of preview items as a JSON array.
-pub fn preview_items(outcome: i64, section: i32, from: i64, count: i32) -> Result<Vec<u8>, Status> {
-    let (Ok(section), Ok(from), Ok(count)) =
-        (u32::try_from(section), u64::try_from(from), u32::try_from(count))
-    else {
-        return Err(Status::BadArgument);
-    };
+pub fn preview_items(outcome: i64, section: u32, from: u64, count: u32) -> Result<Vec<u8>, Status> {
     host()?.preview_items_json(handle(outcome)?, section, from, count)
 }
 

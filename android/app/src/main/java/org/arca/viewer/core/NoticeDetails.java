@@ -53,6 +53,7 @@ public final class NoticeDetails {
 
     private static final Dynamic[] DYNAMIC = {
         new Dynamic("BestEffort", "text-encoding=cp(\\d{1,6})", "text-encoding=cp{}"),
+        new Dynamic("Skipped", "encoding (.{1,64})", "encoding {}"),
         new Dynamic("Skipped", "older revisions of slides: (.{1,40})", "older revisions of slides: {}"),
         new Dynamic("Skipped", "query (.{1,300}): no definition rows", "query {}: no definition rows"),
         new Dynamic("Skipped", "table (.{1,300})", "table {}"),

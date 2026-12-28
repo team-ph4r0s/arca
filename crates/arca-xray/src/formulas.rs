@@ -73,6 +73,9 @@ pub(crate) fn may_contain_risk(formula: &str) -> bool {
 /// Records the risks and URL arguments of one formula as findings and blocked
 /// external references.
 pub(crate) fn report(ctx: &mut Ctx<'_>, formula: &str, loc: &str) {
+    if exceeds_limit(formula) {
+        add_limit_finding(ctx, loc);
+    }
     if !may_contain_risk(formula) {
         return;
     }
@@ -85,6 +88,23 @@ pub(crate) fn report(ctx: &mut Ctx<'_>, formula: &str, loc: &str) {
         }
     }
     record_urls(ctx, formula, loc);
+}
+
+/// Returns `true` when `formula` exceeds the bounded analysis length and
+/// trailing URLs or document references may not be inspected.
+pub(crate) fn exceeds_limit(formula: &str) -> bool {
+    if formula.len() <= MAX_FORMULA_CHARS {
+        return false;
+    }
+    formula.len() > MAX_FORMULA_BYTES || formula.chars().nth(MAX_FORMULA_CHARS).is_some()
+}
+
+fn add_limit_finding(ctx: &mut Ctx<'_>, loc: &str) {
+    ctx.report.add(
+        ThreatKind::ScanLimitReached,
+        loc,
+        format!("formula exceeds {MAX_FORMULA_CHARS} chars; trailing content may not be inspected"),
+    );
 }
 
 /// Strips the ODF formula namespace prefix (`of:=`, `oooc:=`, `ooow:=`).
@@ -157,6 +177,9 @@ pub(crate) fn odf_document_refs(formula: &str) -> Vec<String> {
 /// `formula` as blocked external references (with their usual findings), so
 /// the address — not only the function name — is visible in the X-ray.
 pub(crate) fn record_urls(ctx: &mut Ctx<'_>, formula: &str, loc: &str) {
+    if exceeds_limit(formula) {
+        add_limit_finding(ctx, loc);
+    }
     if !may_contain_risk(formula) {
         return;
     }
@@ -185,6 +208,41 @@ fn code_only(formula: &str) -> String {
     out
 }
 
+/// Detects `app|topic!item` DDE references in a single linear pass so an
+/// arbitrary number of harmless earlier pipes can never mask a later DDE
+/// reference or trigger quadratic scanning.
+fn has_dde_reference(code: &str) -> bool {
+    let Some(last_bang) = code.rfind('!') else {
+        return false;
+    };
+    let prefix = code.get(..last_bang).unwrap_or("");
+    let mut has_app_char = false;
+    let mut saw_ws = false;
+    for c in prefix.chars() {
+        if c == '|' {
+            if has_app_char {
+                return true;
+            }
+            has_app_char = false;
+            saw_ws = false;
+        } else if c.is_whitespace() {
+            saw_ws = true;
+        } else if c.is_alphanumeric() || matches!(c, '_' | '.' | '-') {
+            has_app_char = true;
+            saw_ws = false;
+        } else if c == '\'' {
+            if saw_ws {
+                has_app_char = false;
+                saw_ws = false;
+            }
+        } else {
+            has_app_char = false;
+            saw_ws = false;
+        }
+    }
+    false
+}
+
 /// Assesses one formula.
 pub(crate) fn assess(formula: &str) -> Vec<Risk> {
     let code = code_only(formula);
@@ -192,16 +250,7 @@ pub(crate) fn assess(formula: &str) -> Vec<Risk> {
     // DDE: `app|topic!item`, possibly with the topic in single quotes. Every
     // pipe is examined (a harmless earlier `|` must not mask a later DDE
     // reference) and blanks before the pipe are tolerated.
-    if code.match_indices('|').take(64).any(|(bar, _)| {
-        let before = code.get(..bar).unwrap_or("").trim_end();
-        let app: String = before
-            .chars()
-            .rev()
-            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '\'' | '-'))
-            .collect();
-        let after = code.get(bar + 1..).unwrap_or("");
-        !app.trim_matches('\'').is_empty() && after.contains('!')
-    }) {
+    if has_dde_reference(&code) {
         out.push(Risk::Dde);
     }
     let upper = code.to_ascii_uppercase();
@@ -217,7 +266,7 @@ pub(crate) fn assess(formula: &str) -> Vec<Risk> {
                 i += 1;
             }
             let mut j = i;
-            while bytes.get(j) == Some(&b' ') {
+            while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
                 j += 1;
             }
             if bytes.get(j) == Some(&b'(') {
@@ -265,6 +314,8 @@ pub(crate) struct UrlUse {
 
 /// Formula text analysed per call; Excel itself limits formulas to 8 192 chars.
 const MAX_FORMULA_CHARS: usize = 8_192;
+/// Byte ceiling corresponding to [`MAX_FORMULA_CHARS`] (max 4 UTF-8 bytes per char).
+const MAX_FORMULA_BYTES: usize = MAX_FORMULA_CHARS * 4;
 /// Candidate URLs reported per formula.
 const MAX_URLS_PER_FORMULA: usize = 8;
 
@@ -317,7 +368,7 @@ pub(crate) fn url_uses(formula: &str) -> Vec<UrlUse> {
             _ => continue,
         };
         let mut j = i;
-        while chars.get(j) == Some(&' ') {
+        while chars.get(j).is_some_and(|c| c.is_whitespace()) {
             j += 1;
         }
         if chars.get(j) != Some(&'(') {
@@ -578,5 +629,104 @@ mod tests {
         assert!(url_uses(&many).len() <= 8);
         let long = format!("WEBSERVICE(\"http://{}\")", "a".repeat(100_000));
         let _ = url_uses(&long); // must not blow up
+    }
+
+    fn test_ctx(policy: &crate::ScanPolicy) -> Ctx<'_> {
+        Ctx {
+            policy,
+            budget: arca_container::InflateBudget::new(
+                policy.inflate_budget,
+                policy.aggregate_ratio,
+                16 << 20,
+            ),
+            report: crate::report::ReportBuilder::new(policy.max_findings),
+            depth: 0,
+            top_format: crate::format::FileFormat::Unknown,
+            attr_collisions: true,
+        }
+    }
+
+    #[test]
+    fn whitespace_before_paren_is_detected() {
+        assert_eq!(
+            assess("WEBSERVICE\n(\"http://evil.example/\")"),
+            vec![Risk::Function("WEBSERVICE (HTTP request)")]
+        );
+        assert_eq!(
+            assess("CALL\t(\"kernel32\",\"WinExec\",\"JCJ\",\"calc\",0)"),
+            vec![Risk::Function("CALL (native DLL call)")]
+        );
+        assert_eq!(
+            assess("RTD\r(\"prog.id\",,\"x\")"),
+            vec![Risk::Function("RTD (COM real-time data server)")]
+        );
+        assert_eq!(
+            assess("EXEC\r\n(\"cmd.exe\")"),
+            vec![Risk::Function("EXEC (process execution)")]
+        );
+        assert_eq!(
+            assess("IMAGE\x0c(\"https://evil.example/p.png\")"),
+            vec![Risk::Function("IMAGE (fetches a remote picture)")]
+        );
+        assert_eq!(
+            urls("WEBSERVICE\n(\"http://evil.example/\")"),
+            vec![(UrlFunction::WebService, "http://evil.example/".to_owned())]
+        );
+        assert_eq!(
+            urls("IMAGE\t(\"https://evil.example/p.png\")"),
+            vec![(UrlFunction::Image, "https://evil.example/p.png".to_owned())]
+        );
+        assert_eq!(
+            urls("HYPERLINK\u{00a0}(\"https://evil.example/\")"),
+            vec![(UrlFunction::Hyperlink, "https://evil.example/".to_owned())]
+        );
+    }
+
+    #[test]
+    fn dde_after_more_than_64_pipes_is_detected() {
+        let many_pipes = format!("{}cmd|'/c calc'!A0", "|".repeat(80));
+        assert_eq!(assess(&many_pipes), vec![Risk::Dde]);
+
+        let many_calls = format!("{}cmd|'/c calc'!A0", "IF(1,1)|".repeat(80));
+        assert_eq!(assess(&many_calls), vec![Risk::Dde]);
+
+        let harmless = format!("{}!A0", "|".repeat(80));
+        assert!(assess(&harmless).is_empty());
+    }
+
+    #[test]
+    fn oversized_formula_reports_scan_limit_reached() {
+        let policy = crate::ScanPolicy::default();
+
+        let padded_benign = "1+".repeat(MAX_FORMULA_CHARS);
+        let mut ctx = test_ctx(&policy);
+        report(&mut ctx, &padded_benign, "xl/worksheets/sheet1.xml");
+        assert!(ctx.report.has(ThreatKind::ScanLimitReached));
+        assert!(ctx.report.facts().coverage_gap);
+
+        let padded_risk =
+            format!("{}WEBSERVICE(\"http://evil.example/\")", " ".repeat(MAX_FORMULA_CHARS + 1));
+        let mut ctx = test_ctx(&policy);
+        report(&mut ctx, &padded_risk, "xl/worksheets/sheet1.xml");
+        assert!(ctx.report.has(ThreatKind::ScanLimitReached));
+        assert!(ctx.report.has(ThreatKind::DangerousFormula));
+
+        let mut ctx = test_ctx(&policy);
+        report(&mut ctx, &"1".repeat(MAX_FORMULA_CHARS), "xl/worksheets/sheet1.xml");
+        assert!(!ctx.report.has(ThreatKind::ScanLimitReached));
+    }
+
+    #[test]
+    fn benign_formulas_stay_clean() {
+        let policy = crate::ScanPolicy::default();
+        for f in ["SUM(A1:A10)", "IF(A1>0, \"a|b\", \"c\")", "CONCATENATE(\"a\",\"b\")"] {
+            assert!(assess(f).is_empty(), "unexpected risk in {f}");
+            assert!(url_uses(f).is_empty(), "unexpected url in {f}");
+            let mut ctx = test_ctx(&policy);
+            report(&mut ctx, f, "xl/worksheets/sheet1.xml");
+            let (findings, builder) = ctx.report.into_parts();
+            assert!(findings.is_empty(), "unexpected findings in {f}");
+            assert!(!builder.facts().coverage_gap, "unexpected coverage gap in {f}");
+        }
     }
 }

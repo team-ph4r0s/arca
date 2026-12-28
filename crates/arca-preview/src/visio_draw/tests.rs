@@ -510,24 +510,21 @@ fn arrowheads_dashes_and_pictures_are_marked() {
     let shape = geometry(rows, r#"<Cell N="EndArrow" V="13"/>"#)
         .replace(r#"<Cell N="LinePattern" V="1"/>"#, r#"<Cell N="LinePattern" V="2"/>"#);
     let r = render_visio_page_noted(&one(&shape), 0, &PreviewPolicy::default()).unwrap();
-    assert_eq!(paths(&r.page).len(), 2, "the line and the arrowhead");
+    assert_eq!(paths(&r.page).len(), 1, "the arrowhead");
     assert!(r.notes.iter().any(|n| n.contains("arrowheads")));
     assert!(r.notes.iter().any(|n| n.contains("dash patterns")));
-    // The line is cut into dashes: many separate strokes, together shorter than the line.
-    let line = paths(&r.page)
-        .into_iter()
-        .find(|(_, fill, stroke, _)| *fill == 0 && *stroke != 0)
-        .expect("the dashes");
-    let moves = line.0.chunks(3).filter(|c| c[0] == op::MOVE).count();
-    assert!(moves >= 8, "{moves} dashes");
-    let mut on = 0.0f32;
-    for c in line.0.chunks(6) {
-        if c.len() == 6 && c[0] == op::MOVE && c[3] == op::LINE {
-            on += (c[4] - c[1]).hypot(c[5] - c[2]);
+    // Non-solid line patterns now emit a single Prim::PathEx with proportional positive dashes.
+    let has_dashed = r.page.prims.iter().any(|p| match p {
+        Prim::PathEx { fill, stroke, width, dash, .. } => {
+            *fill == 0
+                && *stroke != 0
+                && *width > 0.0
+                && !dash.is_empty()
+                && dash.iter().all(|d| d.is_finite() && *d > 0.0)
         }
-    }
-    let full = 4.0 * 72.0;
-    assert!(on > full * 0.4 && on < full * 0.7, "dashes cover {on} of {full} points");
+        _ => false,
+    });
+    assert!(has_dashed, "{:?}", r.page.prims);
     let pic = r#"<Shape ID="1" Type="Foreign"><Cell N="PinX" V="2"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/><Cell N="LocPinX" V="0"/><Cell N="LocPinY" V="0"/><ForeignData ForeignType="Bitmap"><Rel r:id="rId9"/></ForeignData></Shape>"#;
     let p = render(&one(pic));
     assert!(p.prims.iter().any(|q| matches!(q, Prim::Image { label, id, .. } if label == "picture (bitmap)" && *id == crate::model::IMAGE_NONE)));
@@ -826,7 +823,7 @@ fn a_flowchart_as_visio_writes_it_is_drawn_whole() {
         .prims
         .iter()
         .filter_map(|p| match p {
-            Prim::Path { fill, .. } if fill >> 24 != 0 => Some(*fill),
+            Prim::Path { fill, .. } | Prim::PathEx { fill, .. } if fill >> 24 != 0 => Some(*fill),
             _ => None,
         })
         .collect();

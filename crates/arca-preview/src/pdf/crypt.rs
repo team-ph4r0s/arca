@@ -208,6 +208,26 @@ fn method_of(d: &Dict, cf: &Dict, name: &str) -> Result<Method, DecryptError> {
     }
 }
 
+/// Strips valid PKCS#7 padding in place, leaving `data` untouched when padding is invalid.
+/// Examines up to the last 16 bytes uniformly regardless of the padding byte.
+fn strip_pkcs7_in_place(data: &mut Vec<u8>) {
+    let Some(&last) = data.last() else {
+        return;
+    };
+    let n = usize::from(last);
+    let len = data.len();
+    let mut bad = u8::from(n == 0 || n > 16 || n > len);
+    let Some(tail) = data.get(len.saturating_sub(16)..) else {
+        return;
+    };
+    for (i, &b) in tail.iter().rev().enumerate() {
+        bad |= u8::from(i < n) & u8::from(b != last);
+    }
+    if bad == 0 {
+        data.truncate(len.saturating_sub(n));
+    }
+}
+
 impl Crypt {
     /// Sets up decryption from the encryption dictionary and the first element of the file
     /// identifier. `Err(WrongPassword)` if the password opens neither the user nor the owner
@@ -281,8 +301,9 @@ impl Crypt {
                 let Some(aes) = Aes::new(&self.object_key(num, generation, method)) else {
                     return Vec::new();
                 };
-                let plain = aes.cbc_decrypt(iv, body).unwrap_or_default();
-                arca_container::crypto::aes::unpad_pkcs7(plain.clone()).unwrap_or(plain)
+                let mut plain = aes.cbc_decrypt(iv, body).unwrap_or_default();
+                strip_pkcs7_in_place(&mut plain);
+                plain
             }
         }
     }
@@ -444,5 +465,36 @@ mod tests {
         let enc = dict("<< /StmF /StdCF /CF << /StdCF << /CFM /None >> >> >>");
         let cf = enc.get("CF").and_then(Obj::as_dict).cloned().expect("CF");
         assert_eq!(method_of(&enc, &cf, "StmF"), Ok(Method::None));
+    }
+
+    #[test]
+    fn strip_pkcs7_in_place_handles_valid_and_invalid_padding() {
+        let mut empty = Vec::new();
+        strip_pkcs7_in_place(&mut empty);
+        assert!(empty.is_empty());
+
+        let mut valid_one = vec![b'a', b'b', 1];
+        strip_pkcs7_in_place(&mut valid_one);
+        assert_eq!(valid_one, b"ab");
+
+        let mut valid_block = vec![16u8; 16];
+        strip_pkcs7_in_place(&mut valid_block);
+        assert!(valid_block.is_empty());
+
+        let mut bad_zero = vec![b'a', 0];
+        strip_pkcs7_in_place(&mut bad_zero);
+        assert_eq!(bad_zero, [b'a', 0]);
+
+        let mut bad_byte = vec![b'a', 2, 3];
+        strip_pkcs7_in_place(&mut bad_byte);
+        assert_eq!(bad_byte, [b'a', 2, 3]);
+
+        let mut bad_too_long = vec![b'a', 5];
+        strip_pkcs7_in_place(&mut bad_too_long);
+        assert_eq!(bad_too_long, [b'a', 5]);
+
+        let mut bad_over_16 = vec![17u8; 17];
+        strip_pkcs7_in_place(&mut bad_over_16);
+        assert_eq!(bad_over_16.len(), 17);
     }
 }

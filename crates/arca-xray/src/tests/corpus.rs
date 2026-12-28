@@ -423,7 +423,9 @@ End Sub</script:module>"#;
             [OlePackage, ActiveXControl, ExternalObjectLink, RtfEmbeddedObject],
             || { rtf_object("Package", "\\objocx\\objlink") }
         ),
-        sample!("rtf-nonstandard-header", [ObfuscatedName], || b"{\\rtx1\\ansi hello}".to_vec()),
+        sample!("rtf-nonstandard-header", [ObfuscatedName], || {
+            b"{\\rtx1\\ansi hello}".to_vec()
+        }),
         sample!("docx-embedded-executables", [EmbeddedExecutable], || {
             docx_with(|o| {
                 o.set("word/media/image1.png", pe());
@@ -481,10 +483,9 @@ End Sub</script:module>"#;
             "frame",
             "https://evil.example/f.html"
         )),
-        sample!("docx-external-object-link", [ExternalObjectLink], || external_rel(
-            "oleObject",
-            "https://evil.example/o.sct"
-        )),
+        sample!("docx-external-object-link", [ExternalObjectLink], || {
+            external_rel("oleObject", "https://evil.example/o.sct")
+        }),
         sample!("docx-external-workbook-link", [ExternalWorkbookLink], || external_rel(
             "externalLinkPath",
             "https://evil.example/book.xlsx"
@@ -509,10 +510,9 @@ End Sub</script:module>"#;
                 "mhtml:https://evil.example/x.html!x-usc:https://evil.example/x.html",
             )
         }),
-        sample!("docx-external-hyperlink", [ExternalHyperlink], || external_rel(
-            "hyperlink",
-            "https://example.org/"
-        )),
+        sample!("docx-external-hyperlink", [ExternalHyperlink], || {
+            external_rel("hyperlink", "https://example.org/")
+        }),
         sample!("docx-xml-stylesheet", [XmlStylesheetReference, CustomXmlData], || {
             docx_with(|o| {
                 o.set(
@@ -529,10 +529,9 @@ End Sub</script:module>"#;
                 );
             })
         }),
-        sample!("docx-unknown-external-resource", [ExternalResource], || external_rel(
-            "customThing",
-            "https://evil.example/r.bin"
-        )),
+        sample!("docx-unknown-external-resource", [ExternalResource], || {
+            external_rel("customThing", "https://evil.example/r.bin")
+        }),
         sample!("docx-hyperlink-base", [HyperlinkBase], || {
             docx_with(|o| {
                 o.set(
@@ -854,7 +853,9 @@ fn verdict_invariants_hold_over_the_whole_corpus() {
 /// independent tools).
 #[test]
 fn dump_corpus() {
-    let Some(dir) = std::env::var_os("ARCA_CORPUS_OUT") else { return };
+    let Some(dir) = std::env::var_os("ARCA_CORPUS_OUT") else {
+        return;
+    };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap();
     for s in samples() {
@@ -870,7 +871,9 @@ fn dump_wire_seeds() {
     use arca_abi::envelope::{PayloadKind, seal};
     use arca_abi::wire;
 
-    let Some(dir) = std::env::var_os("ARCA_WIRE_OUT") else { return };
+    let Some(dir) = std::env::var_os("ARCA_WIRE_OUT") else {
+        return;
+    };
     let dir = std::path::PathBuf::from(dir);
     std::fs::create_dir_all(&dir).unwrap();
     for s in samples() {

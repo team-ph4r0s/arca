@@ -636,16 +636,22 @@ fn styles_gradients_and_dashes() {
 
     let grad = r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="00FF00"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst></a:gradFill>"#;
     let r = noted(&Deck::new(&[&sp(0.0, 0.0, 9.0, 9.0, "rect", grad, "")]).build(&[]), 0);
-    assert_eq!(paths(&r.page)[0].0, 0xFF00_FF00);
-    assert!(r.page.approximate && r.notes.iter().any(|n| n.contains("gradient")));
+    assert!(
+        r.page.prims.iter().any(|p| matches!(
+            p,
+            Prim::PathEx { fill: 0xFF00_FF00, gradient: Some(g), .. } if g.stops.len() >= 2
+        )),
+        "{:?}",
+        r.page.prims
+    );
 
     let dashed = r#"<a:ln w="25400"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill><a:prstDash val="dash"/></a:ln>"#;
     let r = noted(&Deck::new(&[&sp(0.0, 0.0, 9.0, 9.0, "rect", dashed, "")]).build(&[]), 0);
-    assert!(r.page.approximate && r.notes.iter().any(|n| n.contains("dashed")));
     match &r.page.prims[2] {
-        Prim::Path { stroke, width, fill, .. } => {
+        Prim::PathEx { stroke, width, fill, dash, .. } => {
             assert_eq!((*stroke, *fill), (0xFF00_00FF, 0));
             assert!((width - 2.0).abs() < 1e-6);
+            assert!(!dash.is_empty() && dash.iter().all(|d| d.is_finite() && *d > 0.0));
         }
         other => panic!("{other:?}"),
     }

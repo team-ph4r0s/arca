@@ -1,0 +1,6 @@
+Arca 1.0.0:
+- MMS and media inspection: SMIL, vCard, iCalendar, ISOBMFF, AMR, WAV, OGG, MP3, Matroska, plus disguised APK/DEX detection.
+- PharosMessages and PharosSuite integration with signature checks and content:// handoff only.
+- 4 calm themes (Light, Paper, Dark, OLED Black), System mode, and Material You accent on Android 12+.
+- 8-step sandbox Diagnostics and a local-only Passport counter (on by default, no dates or file names).
+- Sterile copy rebuilt and independently re-scanned.

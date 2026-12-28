@@ -11,12 +11,15 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use super::draw::{BLACK, Rec, Rgb, cmyk, color};
+use super::draw::{BLACK, PathStyle, Rec, Rgb, cmyk, color};
 use super::file::PdfFile;
 use super::font::Font;
-use super::lex::{Dict, Lexer, MAX_ELEMS, Obj, Stream, Tok, int_to_f64, is_ws};
+use super::lex::{Dict, Lexer, MAX_ELEMS, Obj, Stream, Tok, int_to_f64, is_delim, is_ws};
 use crate::model::{ImageInfo, style};
-use crate::page::{Prim, style as pstyle};
+use crate::page::{
+    Gradient, GradientKind, GradientStop, MAX_DASH_LEN, MAX_GRADIENT_STOPS, Prim, cap, join,
+    style as pstyle,
+};
 
 /// Largest decoded content stream (and form XObject).
 const MAX_CONTENT: usize = 96 << 20;
@@ -38,6 +41,30 @@ const MAX_FONTS: usize = 4_000;
 const MAX_LINES_PER_PAGE: usize = 200_000;
 /// Painted areas remembered for the white-text check.
 const MAX_BACKDROPS: usize = 512;
+/// Maximum bytes scanned while searching for an inline image `EI` terminator.
+const MAX_INLINE_SCAN: usize = 4 << 20;
+/// Maximum annotations drawn per page.
+const MAX_ANNOTS_DRAW: usize = 512;
+/// Deepest nesting when interpreting annotation appearance streams.
+const MAX_AP_DEPTH: usize = 8;
+/// Deepest nesting when parsing stitching shading functions.
+const MAX_FUNC_DEPTH: usize = 8;
+/// Most sub-functions inside a stitching shading function.
+const MAX_FUNC_BRANCHES: usize = 32;
+/// Maximum gradient stops sampled per shading.
+const SHADING_STOPS: usize = 9;
+/// Annotation flag: Hidden (ISO 32000-1 Table 165, bit 2).
+const ANNOT_FLAG_HIDDEN: i64 = 1 << 1;
+/// Annotation flag: NoView (ISO 32000-1 Table 165, bit 6).
+const ANNOT_FLAG_NO_VIEW: i64 = 1 << 5;
+/// Most quads rendered for a single Highlight/Underline/StrikeOut annotation fallback.
+const MAX_ANNOT_QUADS: usize = 256;
+/// Most ink strokes rendered for a single Ink annotation fallback.
+const MAX_INK_STROKES: usize = 64;
+/// Most points per ink stroke fallback.
+const MAX_INK_POINTS: usize = 4_096;
+/// Maximum characters rendered in a FreeText fallback.
+const MAX_FREETEXT_CHARS: usize = 120;
 
 /// A 2-D affine transform `[a b c d e f]` in PDF's row-vector convention.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -183,7 +210,8 @@ struct Gs {
     ctm: Mat,
     space: Space,
     white: bool,
-    alpha: f64,
+    stroke_alpha: f64,
+    fill_alpha: f64,
     font: Option<Rc<Font>>,
     size: f64,
     tc: f64,
@@ -197,6 +225,11 @@ struct Gs {
     stroke_rgb: Rgb,
     stroke_space: Space,
     line_width: f64,
+    dash: Vec<f32>,
+    dash_offset: f32,
+    line_cap: u8,
+    line_join: u8,
+    miter_limit: f32,
 }
 
 impl Gs {
@@ -205,7 +238,8 @@ impl Gs {
             ctm,
             space: Space::Gray,
             white: false,
-            alpha: 1.0,
+            stroke_alpha: 1.0,
+            fill_alpha: 1.0,
             font: None,
             size: 0.0,
             tc: 0.0,
@@ -218,6 +252,11 @@ impl Gs {
             stroke_rgb: BLACK,
             stroke_space: Space::Gray,
             line_width: 1.0,
+            dash: Vec::new(),
+            dash_offset: 0.0,
+            line_cap: cap::BUTT,
+            line_join: join::MITER,
+            miter_limit: 10.0,
         }
     }
 }
@@ -378,7 +417,32 @@ impl Interp<'_, '_> {
                     self.record(Prim::Restore);
                 }
             }
-            b"w" => self.gs.line_width = a.first().and_then(Obj::as_f64).unwrap_or(1.0).abs(),
+            b"w" => {
+                if let Some(lw) = a.first().and_then(Obj::as_f64).filter(|v| v.is_finite()) {
+                    self.gs.line_width = lw.abs();
+                }
+            }
+            b"J" => {
+                if let Some(c) = a.first().and_then(Obj::as_int).and_then(valid_cap) {
+                    self.gs.line_cap = c;
+                }
+            }
+            b"j" => {
+                if let Some(j) = a.first().and_then(Obj::as_int).and_then(valid_join) {
+                    self.gs.line_join = j;
+                }
+            }
+            b"M" => {
+                if let Some(m) =
+                    a.first().and_then(Obj::as_f64).filter(|v| v.is_finite() && *v > 0.0)
+                {
+                    #[allow(clippy::cast_possible_truncation)]
+                    {
+                        self.gs.miter_limit = m as f32;
+                    }
+                }
+            }
+            b"d" => self.set_dash(a.first(), a.get(1)),
             b"cm" => {
                 if let Some(m) = Mat::from_numbers(&nums(a)) {
                     self.gs.ctm = m.then(self.gs.ctm);
@@ -580,12 +644,7 @@ impl Interp<'_, '_> {
                     r.will_clip(true);
                 }
             }
-            b"sh" => {
-                self.bg_page = true;
-                if let Some(r) = self.rec.as_mut() {
-                    r.approximate = true;
-                }
-            }
+            b"sh" => self.draw_shading(a, res),
             // XObjects.
             b"Do" => {
                 if let Some(name) = a.first().and_then(Obj::as_name) {
@@ -685,17 +744,47 @@ impl Interp<'_, '_> {
             return;
         }
         let hidden = self.hidden_now();
-        let alpha = self.gs.alpha;
-        let (f, s) = (color(self.gs.fill_rgb, alpha), color(self.gs.stroke_rgb, alpha));
+        let f = color(self.gs.fill_rgb, self.gs.fill_alpha);
+        let s = color(self.gs.stroke_rgb, self.gs.stroke_alpha);
         let m = self.gs.ctm;
         let scale = ((m.a * m.d - m.b * m.c).abs()).sqrt();
         let width = (self.gs.line_width * scale).max(0.25);
+        let style = if stroke {
+            let sc = if scale.is_finite() && scale > 1e-6 { scale } else { 1.0 };
+            #[allow(clippy::cast_possible_truncation)]
+            let dash: Vec<f32> = self
+                .gs
+                .dash
+                .iter()
+                .take(MAX_DASH_LEN)
+                .map(|&v| (f64::from(v) * sc).max(0.0) as f32)
+                .filter(|v| v.is_finite())
+                .collect();
+            #[allow(clippy::cast_possible_truncation)]
+            let dash_offset = (f64::from(self.gs.dash_offset) * sc) as f32;
+            PathStyle {
+                dash,
+                dash_offset: if dash_offset.is_finite() { dash_offset } else { 0.0 },
+                cap: self.gs.line_cap,
+                join: self.gs.line_join,
+                miter_limit: self.gs.miter_limit,
+                gradient: None,
+            }
+        } else {
+            PathStyle::default()
+        };
         if let Some(r) = self.rec.as_mut() {
             if close {
                 r.close();
             }
             if !hidden {
-                r.paint(if fill { f } else { 0 }, if stroke { s } else { 0 }, width, even_odd);
+                r.paint_styled(
+                    if fill { f } else { 0 },
+                    if stroke { s } else { 0 },
+                    width,
+                    even_odd,
+                    &style,
+                );
             }
         }
         if let Some(mut r) = self.rec.take() {
@@ -708,6 +797,34 @@ impl Interp<'_, '_> {
         }
     }
 
+    fn set_dash(&mut self, arr: Option<&Obj>, phase: Option<&Obj>) {
+        let Some(items) = arr.and_then(Obj::as_arr) else {
+            return;
+        };
+        let mut dash = Vec::with_capacity(items.len().min(MAX_DASH_LEN));
+        let mut any_pos = false;
+        for item in items.iter().take(MAX_DASH_LEN) {
+            let Some(v) = item.as_f64() else { return };
+            if !v.is_finite() || v < 0.0 {
+                return;
+            }
+            if v > 0.0 {
+                any_pos = true;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            dash.push(v as f32);
+        }
+        if !any_pos {
+            dash.clear();
+        }
+        let offset = phase.and_then(Obj::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            self.gs.dash_offset = offset as f32;
+        }
+        self.gs.dash = dash;
+    }
+
     fn space_of(&mut self, name: &str, res: &Rc<Dict>) -> Space {
         match name {
             "DeviceGray" | "G" | "CalGray" => Space::Gray,
@@ -717,43 +834,212 @@ impl Interp<'_, '_> {
             other => {
                 let raw = self.resource("ColorSpace", other, res);
                 let cs = self.pdf.resolve(&raw);
-                match &cs {
-                    Obj::Name(n) => match n.as_ref() {
-                        "DeviceGray" | "CalGray" => Space::Gray,
-                        "DeviceRGB" | "CalRGB" => Space::Rgb,
-                        "DeviceCMYK" => Space::Cmyk,
+                self.space_from_obj(&cs)
+            }
+        }
+    }
+
+    fn space_from_obj(&mut self, cs: &Obj) -> Space {
+        match cs {
+            Obj::Name(n) => match n.as_ref() {
+                "DeviceGray" | "G" | "CalGray" => Space::Gray,
+                "DeviceRGB" | "RGB" | "CalRGB" => Space::Rgb,
+                "DeviceCMYK" | "CMYK" => Space::Cmyk,
+                _ => Space::Other,
+            },
+            Obj::Arr(items) => match items.first().and_then(Obj::as_name) {
+                Some("CalGray") => Space::Gray,
+                Some("CalRGB") => Space::Rgb,
+                Some("ICCBased") => {
+                    let s = items.get(1).map(|o| self.pdf.resolve(o)).unwrap_or_default();
+                    let n = s.as_dict().and_then(|d| d.get("N")).and_then(Obj::as_int);
+                    match n {
+                        Some(1) => Space::Gray,
+                        Some(3) => Space::Rgb,
+                        Some(4) => Space::Cmyk,
                         _ => Space::Other,
-                    },
-                    Obj::Arr(items) => match items.first().and_then(Obj::as_name) {
-                        Some("CalGray") => Space::Gray,
-                        Some("CalRGB") => Space::Rgb,
-                        Some("ICCBased") => {
-                            let s = items.get(1).map(|o| self.pdf.resolve(o)).unwrap_or_default();
-                            let n = s.as_dict().and_then(|d| d.get("N")).and_then(Obj::as_int);
-                            match n {
-                                Some(1) => Space::Gray,
-                                Some(3) => Space::Rgb,
-                                Some(4) => Space::Cmyk,
-                                _ => Space::Other,
-                            }
-                        }
-                        _ => Space::Other,
-                    },
-                    _ => Space::Other,
+                    }
                 }
+                _ => Space::Other,
+            },
+            _ => Space::Other,
+        }
+    }
+
+    fn draw_shading(&mut self, a: &[Obj], res: &Rc<Dict>) {
+        self.bg_page = true;
+        if self.rec.is_none() || self.hidden_now() {
+            return;
+        }
+        let Some(name) = a.first().and_then(Obj::as_name) else {
+            if let Some(r) = self.rec.as_mut() {
+                r.approximate = true;
+            }
+            return;
+        };
+        let raw = self.resource("Shading", name, res);
+        let obj = self.pdf.resolve(&raw);
+        let Some(dict) = obj.as_dict().cloned() else {
+            if let Some(r) = self.rec.as_mut() {
+                r.approximate = true;
+            }
+            return;
+        };
+        let sh_type = self.pdf.get(&dict, "ShadingType").as_int().unwrap_or(0);
+        let ctm = self.gs.ctm;
+        let (kind, coords) = match sh_type {
+            2 => {
+                let c = self.pdf.get_numbers(&dict, "Coords");
+                let [x0, y0, x1, y1] = match c.as_slice() {
+                    [a, b, c, d] if [a, b, c, d].iter().all(|v| v.is_finite()) => [*a, *b, *c, *d],
+                    _ => {
+                        if let Some(r) = self.rec.as_mut() {
+                            r.approximate = true;
+                        }
+                        return;
+                    }
+                };
+                let (px0, py0) = ctm.apply(x0, y0);
+                let (px1, py1) = ctm.apply(x1, y1);
+                if ![px0, py0, px1, py1].iter().all(|v| v.is_finite()) {
+                    return;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                (GradientKind::Linear, [px0 as f32, py0 as f32, px1 as f32, py1 as f32, 0.0, 0.0])
+            }
+            3 => {
+                let c = self.pdf.get_numbers(&dict, "Coords");
+                let [x0, y0, r0, x1, y1, r1] = match c.as_slice() {
+                    [a, b, c, d, e, f]
+                        if [a, b, c, d, e, f].iter().all(|v| v.is_finite())
+                            && *c >= 0.0
+                            && *f >= 0.0 =>
+                    {
+                        [*a, *b, *c, *d, *e, *f]
+                    }
+                    _ => {
+                        if let Some(r) = self.rec.as_mut() {
+                            r.approximate = true;
+                        }
+                        return;
+                    }
+                };
+                let (px0, py0) = ctm.apply(x0, y0);
+                let (px1, py1) = ctm.apply(x1, y1);
+                let rscale = (ctm.a * ctm.d - ctm.b * ctm.c).abs().sqrt();
+                let (sr0, sr1) = (r0 * rscale, r1 * rscale);
+                if ![px0, py0, sr0, px1, py1, sr1].iter().all(|v| v.is_finite()) {
+                    return;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                (
+                    GradientKind::Radial,
+                    [px0 as f32, py0 as f32, px1 as f32, py1 as f32, sr0 as f32, sr1 as f32],
+                )
+            }
+            _ => {
+                if let Some(r) = self.rec.as_mut() {
+                    r.approximate = true;
+                }
+                return;
+            }
+        };
+        let cs_obj = self.pdf.get(&dict, "ColorSpace");
+        let space = match &cs_obj {
+            Obj::Name(n) => self.space_of(n, res),
+            other => self.space_from_obj(other),
+        };
+        let dom_nums = self.pdf.get_numbers(&dict, "Domain");
+        let (d0, d1) = match dom_nums.as_slice() {
+            [a, b] if a.is_finite() && b.is_finite() => (*a, *b),
+            _ => (0.0, 1.0),
+        };
+        let fn_obj = self.pdf.get(&dict, "Function");
+        let (func, mut approx) = match parse_pdf_func(self.pdf, &fn_obj, 0) {
+            Some(pair) => pair,
+            None => {
+                if let Some(r) = self.rec.as_mut() {
+                    r.approximate = true;
+                }
+                return;
+            }
+        };
+        let max_stops = SHADING_STOPS.clamp(2, MAX_GRADIENT_STOPS);
+        let ts = sample_offsets(&func, max_stops);
+        let mut stops = Vec::with_capacity(ts.len());
+        for t in ts {
+            let x = d0 + t * (d1 - d0);
+            let vals = eval_pdf_func(&func, x);
+            let (rgb, rgb_approx) = shading_rgb(space, &vals);
+            approx |= rgb_approx;
+            #[allow(clippy::cast_possible_truncation)]
+            stops.push(GradientStop {
+                offset: t.clamp(0.0, 1.0) as f32,
+                color: color(rgb, self.gs.fill_alpha),
+            });
+        }
+        let bbox_nums = self.pdf.get_numbers(&dict, "BBox");
+        let corners = match bbox_nums.as_slice() {
+            [bx0, by0, bx1, by1] if [bx0, by0, bx1, by1].iter().all(|v| v.is_finite()) => {
+                let p = [
+                    ctm.apply(*bx0, *by0),
+                    ctm.apply(*bx1, *by0),
+                    ctm.apply(*bx1, *by1),
+                    ctm.apply(*bx0, *by1),
+                ];
+                p.map(|q| [q.0, q.1])
+            }
+            _ => {
+                let [vx0, vy0, vx1, vy1] = self.visible;
+                [[vx0, vy0], [vx1, vy0], [vx1, vy1], [vx0, vy1]]
+            }
+        };
+        if let Some(r) = self.rec.as_mut() {
+            if approx {
+                r.approximate = true;
+            }
+            r.fill_gradient(corners, Gradient { kind, coords, stops });
+            if r.full {
+                self.out.truncated = true;
+                self.stopped = true;
             }
         }
     }
 
     fn ext_gstate(&mut self, a: &[Obj], res: &Rc<Dict>) {
-        let Some(name) = a.first().and_then(Obj::as_name) else { return };
+        let Some(name) = a.first().and_then(Obj::as_name) else {
+            return;
+        };
         let raw = self.resource("ExtGState", name, res);
         let d = self.pdf.resolve(&raw);
-        if let Some(d) = d.as_dict() {
-            let d = d.clone();
-            if let Some(ca) = self.pdf.get(&d, "ca").as_f64() {
-                self.gs.alpha = ca;
+        let Some(d) = d.as_dict().cloned() else {
+            return;
+        };
+        if let Some(ca) = self.pdf.get(&d, "CA").as_f64().filter(|v| v.is_finite()) {
+            self.gs.stroke_alpha = ca.clamp(0.0, 1.0);
+        }
+        if let Some(ca) = self.pdf.get(&d, "ca").as_f64().filter(|v| v.is_finite()) {
+            self.gs.fill_alpha = ca.clamp(0.0, 1.0);
+        }
+        if let Some(lw) = self.pdf.get(&d, "LW").as_f64().filter(|v| v.is_finite() && *v >= 0.0) {
+            self.gs.line_width = lw;
+        }
+        if let Some(lc) = self.pdf.get(&d, "LC").as_int().and_then(valid_cap) {
+            self.gs.line_cap = lc;
+        }
+        if let Some(lj) = self.pdf.get(&d, "LJ").as_int().and_then(valid_join) {
+            self.gs.line_join = lj;
+        }
+        if let Some(ml) = self.pdf.get(&d, "ML").as_f64().filter(|v| v.is_finite() && *v > 0.0) {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                self.gs.miter_limit = ml as f32;
             }
+        }
+        if let Obj::Arr(items) = self.pdf.get(&d, "D") {
+            let arr = items.first().map(|o| self.pdf.resolve(o));
+            let phase = items.get(1).map(|o| self.pdf.resolve(o));
+            self.set_dash(arr.as_ref(), phase.as_ref());
         }
     }
 
@@ -770,7 +1056,9 @@ impl Interp<'_, '_> {
                 return f.clone();
             }
             let obj = self.pdf.object(n);
-            let Some(dict) = obj.as_dict().cloned() else { return self.shared.fallback.clone() };
+            let Some(dict) = obj.as_dict().cloned() else {
+                return self.shared.fallback.clone();
+            };
             let f = Rc::new(Font::load(self.pdf, &dict));
             if self.shared.fonts.len() < MAX_FONTS {
                 self.shared.fonts.insert(n, f.clone());
@@ -844,10 +1132,15 @@ impl Interp<'_, '_> {
             let along = x * ux + y * uy;
             let across = -x * uy + y * ux;
             let blank = shown.text.trim().is_empty();
+            let text_alpha = if matches!(self.gs.render, 1 | 5) {
+                self.gs.stroke_alpha
+            } else {
+                self.gs.fill_alpha
+            };
             let hidden = !blank
                 && (self.gs.render == 3
                     || self.gs.render == 7
-                    || self.gs.alpha <= 0.01
+                    || text_alpha <= 0.01
                     || size < 1.0
                     || self.hidden_now()
                     || self.off_page(x, y)
@@ -894,7 +1187,7 @@ impl Interp<'_, '_> {
                     angle: uy.atan2(ux) as f32,
                     width: (tx * scale_x).abs() as f32,
                     style: bits,
-                    color: color(rgb, self.gs.alpha),
+                    color: color(rgb, text_alpha),
                     text: shown.text.clone(),
                 };
                 self.record(prim);
@@ -1037,7 +1330,7 @@ impl Interp<'_, '_> {
     }
 
     /// A picture covers the unit square under the current transform; it is drawn as a placeholder.
-    fn record_image(&mut self, info: &ImageInfo) {
+    fn record_image(&mut self, info: &ImageInfo, label_override: Option<String>) {
         if self.rec.is_none() || self.hidden_now() {
             return;
         }
@@ -1051,7 +1344,7 @@ impl Interp<'_, '_> {
         #[allow(clippy::cast_possible_truncation)]
         let prim = Prim::Image {
             m: [m.a as f32, m.b as f32, m.c as f32, m.d as f32, m.e as f32, m.f as f32],
-            label: info.alt.clone(),
+            label: label_override.unwrap_or_else(|| info.alt.clone()),
             id: info.id,
         };
         self.record(prim);
@@ -1061,7 +1354,9 @@ impl Interp<'_, '_> {
         let raw = self.resource("XObject", name, res);
         let num = raw.ref_num();
         let obj = self.pdf.resolve(&raw);
-        let Some(stream) = obj.as_stream().cloned() else { return };
+        let Some(stream) = obj.as_stream().cloned() else {
+            return;
+        };
         let subtype = self.pdf.get(&stream.dict, "Subtype").as_name().unwrap_or("").to_owned();
         let oc = stream.dict.get("OC").cloned().unwrap_or(Obj::Null);
         let oc_hidden = self.oc_hidden(&oc);
@@ -1084,7 +1379,7 @@ impl Interp<'_, '_> {
                     id: num.unwrap_or(crate::model::IMAGE_NONE),
                     ..ImageInfo::default()
                 };
-                self.record_image(&info);
+                self.record_image(&info, None);
                 self.push_image(info);
             }
             "Form" => {
@@ -1163,7 +1458,9 @@ impl Interp<'_, '_> {
     }
 
     fn membership_hidden(&mut self, d: &Obj) -> bool {
-        let Some(dict) = d.as_dict() else { return false };
+        let Some(dict) = d.as_dict() else {
+            return false;
+        };
         if dict.get("Type").and_then(Obj::as_name) != Some("OCMD") {
             return false;
         }
@@ -1219,12 +1516,14 @@ impl Interp<'_, '_> {
         if filter.is_none() && w > 0 && h > 0 {
             let bits = if is_mask { Some((1, 1)) } else { comps.map(|c| (bpc.max(1), c)) };
             if let Some((b, c)) = bits {
-                let row = (w.saturating_mul(b).saturating_mul(c) + 7) / 8;
+                let row = w.saturating_mul(b).saturating_mul(c).saturating_add(7) / 8;
                 if let Some(len) = row.checked_mul(h).and_then(|l| usize::try_from(l).ok())
                     && let Some(e) = start.checked_add(len)
                     && lx.data.get(e..).is_some_and(|rest| {
-                        let t =
-                            rest.iter().position(|b| !is_ws(*b)).and_then(|p| rest.get(p..p + 2));
+                        let t = rest
+                            .iter()
+                            .position(|b| !is_ws(*b))
+                            .and_then(|p| rest.get(p..).and_then(|s| s.get(..2)));
                         t == Some(b"EI")
                     })
                 {
@@ -1233,43 +1532,617 @@ impl Interp<'_, '_> {
             }
         }
         let end = end.unwrap_or_else(|| find_ei(lx.data, start));
-        // Continue after the `EI` keyword.
+        // Continue after the `EI` keyword if present.
         let after = lx
             .data
             .get(end..)
             .and_then(|rest| rest.iter().position(|b| !is_ws(*b)))
             .map_or(end, |p| end + p);
-        lx.pos = (after + 2).min(lx.data.len());
+        if lx.data.get(after..).and_then(|s| s.get(..2)) == Some(b"EI") {
+            lx.pos = after.saturating_add(2).min(lx.data.len());
+        } else {
+            lx.pos = end.min(lx.data.len());
+        }
         let media = match filter.as_ref() {
             Some(Obj::Name(n)) => media_of(Some(n)),
             Some(Obj::Arr(a)) => media_of(a.last().and_then(Obj::as_name)),
             _ => "bitmap",
         };
         self.note_image_area();
+        let alt = if w > 0 && h > 0 { format!("{w}×{h}") } else { String::new() };
+        let label = if w > 0 && h > 0 { format!("{w}×{h} inline") } else { "inline".to_owned() };
         let info = ImageInfo {
-            alt: if w > 0 && h > 0 { format!("{w}×{h}") } else { String::new() },
+            alt,
             media: media.to_owned(),
             bytes: u64::try_from(end.saturating_sub(start)).unwrap_or(0),
             external: false,
+            id: crate::model::IMAGE_NONE,
             ..ImageInfo::default()
         };
-        self.record_image(&info);
+        self.record_image(&info, Some(label));
         self.push_image(info);
     }
 }
 
-/// Offset of the `EI` that ends inline-image data starting at `start`.
+fn valid_cap(v: i64) -> Option<u8> {
+    match v {
+        0 => Some(cap::BUTT),
+        1 => Some(cap::ROUND),
+        2 => Some(cap::SQUARE),
+        _ => None,
+    }
+}
+
+fn valid_join(v: i64) -> Option<u8> {
+    match v {
+        0 => Some(join::MITER),
+        1 => Some(join::ROUND),
+        2 => Some(join::BEVEL),
+        _ => None,
+    }
+}
+
+// ---- shading functions --------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+enum PdfFunc {
+    Sampled {
+        mid: Vec<f64>,
+    },
+    Exp {
+        d0: f64,
+        d1: f64,
+        c0: Vec<f64>,
+        c1: Vec<f64>,
+        n: f64,
+        range: Vec<(f64, f64)>,
+    },
+    Stitch {
+        d0: f64,
+        d1: f64,
+        funcs: Vec<PdfFunc>,
+        bounds: Vec<f64>,
+        encode: Vec<f64>,
+        range: Vec<(f64, f64)>,
+    },
+}
+
+fn parse_range(pdf: &mut PdfFile<'_>, d: &Dict) -> Vec<(f64, f64)> {
+    let raw = pdf.get_numbers(d, "Range");
+    raw.chunks_exact(2)
+        .filter_map(|p| match p {
+            [lo, hi] if lo.is_finite() && hi.is_finite() => Some((*lo, *hi)),
+            _ => None,
+        })
+        .take(4)
+        .collect()
+}
+
+fn parse_pdf_func(pdf: &mut PdfFile<'_>, obj: &Obj, depth: usize) -> Option<(PdfFunc, bool)> {
+    if depth >= MAX_FUNC_DEPTH {
+        return None;
+    }
+    let dict = obj.as_dict()?.clone();
+    let ftype = pdf.get(&dict, "FunctionType").as_int()?;
+    let dom_nums = pdf.get_numbers(&dict, "Domain");
+    let (d0, d1) = match dom_nums.as_slice() {
+        [a, b] if a.is_finite() && b.is_finite() => (*a, *b),
+        _ => (0.0, 1.0),
+    };
+    let range = parse_range(pdf, &dict);
+    match ftype {
+        0 => {
+            let mid = if range.is_empty() {
+                vec![0.5]
+            } else {
+                range.iter().map(|(lo, hi)| (lo + hi) * 0.5).collect()
+            };
+            Some((PdfFunc::Sampled { mid }, true))
+        }
+        2 => {
+            let mut c0: Vec<f64> = pdf
+                .get_numbers(&dict, "C0")
+                .into_iter()
+                .filter(|v| v.is_finite())
+                .take(4)
+                .collect();
+            let mut c1: Vec<f64> = pdf
+                .get_numbers(&dict, "C1")
+                .into_iter()
+                .filter(|v| v.is_finite())
+                .take(4)
+                .collect();
+            if c0.is_empty() {
+                c0.push(0.0);
+            }
+            if c1.is_empty() {
+                c1.push(1.0);
+            }
+            let n = pdf.get(&dict, "N").as_f64().filter(|v| v.is_finite()).unwrap_or(1.0);
+            Some((PdfFunc::Exp { d0, d1, c0, c1, n, range }, false))
+        }
+        3 => {
+            let raw_funcs = pdf.get_array(&dict, "Functions");
+            if raw_funcs.is_empty() || raw_funcs.len() > MAX_FUNC_BRANCHES {
+                return None;
+            }
+            let mut funcs = Vec::with_capacity(raw_funcs.len());
+            let mut approx = false;
+            for fobj in &raw_funcs {
+                let (f, a) = parse_pdf_func(pdf, fobj, depth + 1)?;
+                approx |= a;
+                funcs.push(f);
+            }
+            let bounds: Vec<f64> =
+                pdf.get_numbers(&dict, "Bounds").into_iter().filter(|v| v.is_finite()).collect();
+            let encode: Vec<f64> =
+                pdf.get_numbers(&dict, "Encode").into_iter().filter(|v| v.is_finite()).collect();
+            if bounds.len() != funcs.len().saturating_sub(1) || encode.len() < funcs.len() * 2 {
+                return None;
+            }
+            Some((PdfFunc::Stitch { d0, d1, funcs, bounds, encode, range }, approx))
+        }
+        _ => None,
+    }
+}
+
+fn clamp_range(mut vals: Vec<f64>, range: &[(f64, f64)]) -> Vec<f64> {
+    for (v, &(lo, hi)) in vals.iter_mut().zip(range.iter()) {
+        *v = if v.is_finite() { v.clamp(lo.min(hi), lo.max(hi)) } else { lo };
+    }
+    vals
+}
+
+fn eval_pdf_func(func: &PdfFunc, x: f64) -> Vec<f64> {
+    match func {
+        PdfFunc::Sampled { mid } => mid.clone(),
+        PdfFunc::Exp { d0, d1, c0, c1, n, range } => {
+            let lo = d0.min(*d1);
+            let hi = d0.max(*d1);
+            let xc = if x.is_finite() { x.clamp(lo, hi) } else { lo };
+            let span = d1 - d0;
+            let t = if span.abs() > 1e-12 { ((xc - d0) / span).clamp(0.0, 1.0) } else { 0.0 };
+            let p = if t <= 0.0 {
+                0.0
+            } else if t >= 1.0 {
+                1.0
+            } else {
+                let v = t.powf(*n);
+                if v.is_finite() { v } else { t }
+            };
+            let len = c0.len().min(c1.len());
+            let mut out = Vec::with_capacity(len);
+            for i in 0..len {
+                let a = c0.get(i).copied().unwrap_or(0.0);
+                let b = c1.get(i).copied().unwrap_or(1.0);
+                out.push(a + p * (b - a));
+            }
+            clamp_range(out, range)
+        }
+        PdfFunc::Stitch { d0, d1, funcs, bounds, encode, range } => {
+            let k = funcs.len();
+            if k == 0 {
+                return vec![0.0];
+            }
+            let lo = d0.min(*d1);
+            let hi = d0.max(*d1);
+            let xc = if x.is_finite() { x.clamp(lo, hi) } else { lo };
+            let mut idx = k - 1;
+            for (i, &b) in bounds.iter().enumerate() {
+                if xc < b {
+                    idx = i;
+                    break;
+                }
+            }
+            let sub_d0 = if idx == 0 { *d0 } else { bounds.get(idx - 1).copied().unwrap_or(*d0) };
+            let sub_d1 = if idx + 1 < k { bounds.get(idx).copied().unwrap_or(*d1) } else { *d1 };
+            let enc0 = encode.get(idx * 2).copied().unwrap_or(0.0);
+            let enc1 = encode.get(idx * 2 + 1).copied().unwrap_or(1.0);
+            let span = sub_d1 - sub_d0;
+            let u = if span.abs() > 1e-12 { (xc - sub_d0) / span } else { 0.0 };
+            let mapped = enc0 + u * (enc1 - enc0);
+            let out = funcs.get(idx).map_or_else(|| vec![0.0], |f| eval_pdf_func(f, mapped));
+            clamp_range(out, range)
+        }
+    }
+}
+
+fn sample_offsets(func: &PdfFunc, max_stops: usize) -> Vec<f64> {
+    let cap = max_stops.max(2);
+    match func {
+        PdfFunc::Sampled { .. } => vec![0.0, 1.0],
+        PdfFunc::Exp { n, .. } if (*n - 1.0).abs() < 1e-6 => vec![0.0, 1.0],
+        PdfFunc::Stitch { d0, d1, bounds, .. } => {
+            let span = d1 - d0;
+            let mut pts = vec![0.0, 1.0];
+            if span.abs() > 1e-12 {
+                for &b in bounds {
+                    let t = ((b - d0) / span).clamp(0.0, 1.0);
+                    if t.is_finite() {
+                        pts.push(t);
+                    }
+                }
+            }
+            pts.sort_by(f64::total_cmp);
+            pts.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            if pts.len() > cap {
+                let denom = int_to_f64(i64::try_from(cap - 1).unwrap_or(1));
+                (0..cap).map(|i| int_to_f64(i64::try_from(i).unwrap_or(0)) / denom).collect()
+            } else {
+                pts
+            }
+        }
+        PdfFunc::Exp { .. } => {
+            let denom = int_to_f64(i64::try_from(cap - 1).unwrap_or(1));
+            (0..cap).map(|i| int_to_f64(i64::try_from(i).unwrap_or(0)) / denom).collect()
+        }
+    }
+}
+
+fn shading_rgb(space: Space, v: &[f64]) -> (Rgb, bool) {
+    let c = |i: usize| v.get(i).copied().unwrap_or(0.0);
+    match (space, v.len()) {
+        (Space::Gray, 1) => ([c(0).clamp(0.0, 1.0); 3], false),
+        (Space::Rgb, 3) => {
+            ([c(0).clamp(0.0, 1.0), c(1).clamp(0.0, 1.0), c(2).clamp(0.0, 1.0)], false)
+        }
+        (Space::Cmyk, 4) => (cmyk(c(0), c(1), c(2), c(3)), false),
+        (Space::Other, 1) => ([c(0).clamp(0.0, 1.0); 3], true),
+        (Space::Other, 3) => {
+            ([c(0).clamp(0.0, 1.0), c(1).clamp(0.0, 1.0), c(2).clamp(0.0, 1.0)], true)
+        }
+        (Space::Other, 4) => (cmyk(c(0), c(1), c(2), c(3)), true),
+        _ => ([0.5; 3], true),
+    }
+}
+
+// ---- annotations and appearances ----------------------------------------------------------
+
+/// Draws visible annotations of `page_dict` into `rec` (using `/AP` `/N` appearance streams when
+/// present, or clean geometric fallbacks for common annotation subtypes).
+///
+/// Returns `(truncated, damaged)`.
+pub(super) fn draw_annots(
+    pdf: &mut PdfFile<'_>,
+    shared: &mut Shared,
+    page_dict: &Dict,
+    visible: [f64; 4],
+    rec: &mut Rec,
+) -> (bool, bool) {
+    let raw_annots = match pdf.get(page_dict, "Annots") {
+        Obj::Arr(items) => items,
+        _ => return (false, false),
+    };
+    let mut truncated = raw_annots.len() > MAX_ANNOTS_DRAW;
+    let mut damaged = false;
+    for raw in raw_annots.iter().take(MAX_ANNOTS_DRAW) {
+        if rec.full || shared.ops_left == 0 {
+            truncated = true;
+            break;
+        }
+        let resolved = pdf.resolve(raw);
+        let Some(dict) = resolved.as_dict().cloned() else {
+            continue;
+        };
+        let flags = pdf.get(&dict, "F").as_int().unwrap_or(0);
+        if (flags & (ANNOT_FLAG_HIDDEN | ANNOT_FLAG_NO_VIEW)) != 0 {
+            continue;
+        }
+        let rect_opt = annot_rect(pdf, &dict);
+        if let Some(rect) = rect_opt
+            && let Some((stream, stream_num)) = appearance_stream(pdf, &dict)
+        {
+            let (t, d) = draw_appearance(pdf, shared, visible, rec, rect, &stream, stream_num);
+            truncated |= t;
+            damaged |= d;
+            continue;
+        }
+        draw_annot_fallback(pdf, &dict, rect_opt, rec);
+        if rec.full {
+            truncated = true;
+        }
+    }
+    (truncated, damaged)
+}
+
+fn annot_rect(pdf: &mut PdfFile<'_>, dict: &Dict) -> Option<[f64; 4]> {
+    let nums = pdf.get_numbers(dict, "Rect");
+    match nums.as_slice() {
+        [x0, y0, x1, y1] if [x0, y0, x1, y1].iter().all(|v| v.is_finite()) => {
+            Some([x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)])
+        }
+        _ => None,
+    }
+}
+
+fn appearance_stream(pdf: &mut PdfFile<'_>, dict: &Dict) -> Option<(Rc<Stream>, Option<u32>)> {
+    let ap_obj = pdf.get(dict, "AP");
+    let ap_dict = ap_obj.as_dict()?.clone();
+    let raw_n = ap_dict.get("N")?.clone();
+    let resolved_n = pdf.resolve(&raw_n);
+    match resolved_n {
+        Obj::Stream(s) => Some((s, raw_n.ref_num())),
+        Obj::Dict(sub) => {
+            let state = pdf.get(dict, "AS").as_name().map(str::to_owned);
+            let key = state?;
+            let raw_entry = sub.get(key.as_str())?.clone();
+            let entry = pdf.resolve(&raw_entry);
+            match entry {
+                Obj::Stream(s) => Some((s, raw_entry.ref_num())),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn draw_appearance(
+    pdf: &mut PdfFile<'_>,
+    shared: &mut Shared,
+    visible: [f64; 4],
+    rec: &mut Rec,
+    rect: [f64; 4],
+    stream: &Rc<Stream>,
+    stream_num: Option<u32>,
+) -> (bool, bool) {
+    let [rx0, ry0, rx1, ry1] = rect;
+    let (rw, rh) = (rx1 - rx0, ry1 - ry0);
+    if !rw.is_finite() || !rh.is_finite() || rw <= 1e-6 || rh <= 1e-6 {
+        return (false, false);
+    }
+    let mat = Mat::from_numbers(&pdf.get_numbers(&stream.dict, "Matrix")).unwrap_or(Mat::ID);
+    let bbox_nums = pdf.get_numbers(&stream.dict, "BBox");
+    let [bx0, by0, bx1, by1] = match bbox_nums.as_slice() {
+        [a, b, c, d] if [a, b, c, d].iter().all(|v| v.is_finite()) => [*a, *b, *c, *d],
+        _ => [0.0, 0.0, rw, rh],
+    };
+    let corners =
+        [mat.apply(bx0, by0), mat.apply(bx1, by0), mat.apply(bx0, by1), mat.apply(bx1, by1)];
+    let (mut tx0, mut tx1) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut ty0, mut ty1) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (x, y) in corners {
+        tx0 = tx0.min(x);
+        tx1 = tx1.max(x);
+        ty0 = ty0.min(y);
+        ty1 = ty1.max(y);
+    }
+    let (tw, th) = (tx1 - tx0, ty1 - ty0);
+    if !tw.is_finite() || !th.is_finite() || tw.abs() <= 1e-6 || th.abs() <= 1e-6 {
+        return (false, false);
+    }
+    let (sx, sy) = (rw / tw, rh / th);
+    let fit = Mat { a: sx, b: 0.0, c: 0.0, d: sy, e: rx0 - tx0 * sx, f: ry0 - ty0 * sy };
+    let ap_ctm = mat.then(fit);
+    if ![ap_ctm.a, ap_ctm.b, ap_ctm.c, ap_ctm.d, ap_ctm.e, ap_ctm.f].iter().all(|v| v.is_finite()) {
+        return (false, false);
+    }
+    let decoded = match pdf.stream_data(stream, MAX_CONTENT) {
+        Ok(d) => d,
+        Err(_) => return (false, true),
+    };
+    let form_res = match pdf.get(&stream.dict, "Resources") {
+        Obj::Dict(d) => d,
+        _ => Rc::new(Dict::new()),
+    };
+    let saved_rec = std::mem::take(rec);
+    let area = (visible[2] - visible[0]).abs() * (visible[3] - visible[1]).abs();
+    let mut it = Interp {
+        pdf,
+        shared,
+        out: PageOut { truncated: decoded.capped, damaged: decoded.damaged, ..PageOut::default() },
+        gs: Gs::new(ap_ctm),
+        stack: Vec::new(),
+        tm: Mat::ID,
+        tlm: Mat::ID,
+        cur: None,
+        mc: Vec::new(),
+        mc_hidden: 0,
+        path: None,
+        bg_page: false,
+        bg_rects: Vec::new(),
+        visible,
+        page_area: if area > 1.0 { area } else { 612.0 * 792.0 },
+        form_depth: MAX_FORM_DEPTH.saturating_sub(MAX_AP_DEPTH),
+        forms_left: MAX_FORMS_PER_PAGE,
+        images_left: MAX_IMAGES_PER_PAGE,
+        active_forms: stream_num.into_iter().collect(),
+        stopped: false,
+        rec: Some(saved_rec),
+    };
+    it.record(Prim::Save);
+    #[allow(clippy::cast_possible_truncation)]
+    it.record(Prim::Clip { x: rx0 as f32, y: ry0 as f32, w: rw as f32, h: rh as f32 });
+    it.exec(&decoded.data, &form_res);
+    it.flush_line();
+    it.record(Prim::Restore);
+    if let Some(r) = it.rec.take() {
+        *rec = r;
+    }
+    (it.out.truncated, it.out.damaged)
+}
+
+fn annot_rgb(pdf: &mut PdfFile<'_>, dict: &Dict, default: Rgb) -> Rgb {
+    let nums = pdf.get_numbers(dict, "C");
+    match nums.as_slice() {
+        [g] if g.is_finite() => [g.clamp(0.0, 1.0); 3],
+        [r, g, b] if r.is_finite() && g.is_finite() && b.is_finite() => {
+            [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]
+        }
+        [c, m, y, k] if [c, m, y, k].iter().all(|v| v.is_finite()) => cmyk(*c, *m, *y, *k),
+        _ => default,
+    }
+}
+
+fn decode_annot_text(bytes: &[u8]) -> String {
+    use arca_container::text::{CodePage, decode_codepage, utf16le_lossy};
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let mut swapped = Vec::with_capacity(rest.len());
+        for pair in rest.chunks_exact(2) {
+            if let [hi, lo] = pair {
+                swapped.push(*lo);
+                swapped.push(*hi);
+            }
+        }
+        return utf16le_lossy(&swapped);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16le_lossy(rest);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(rest).into_owned();
+    }
+    decode_codepage(bytes, CodePage::Windows1252)
+}
+
+fn draw_annot_fallback(pdf: &mut PdfFile<'_>, dict: &Dict, rect: Option<[f64; 4]>, rec: &mut Rec) {
+    let subtype = pdf.get(dict, "Subtype").as_name().unwrap_or("").to_owned();
+    match subtype.as_str() {
+        "Highlight" | "Underline" | "StrikeOut" => {
+            let default = match subtype.as_str() {
+                "Highlight" => [0.98, 0.88, 0.25],
+                "Underline" => [0.0, 0.45, 0.8],
+                _ => [0.85, 0.2, 0.2],
+            };
+            let rgb = annot_rgb(pdf, dict, default);
+            let quads = pdf.get_numbers(dict, "QuadPoints");
+            for q in quads.chunks_exact(8).take(MAX_ANNOT_QUADS) {
+                if rec.full {
+                    break;
+                }
+                if !q.iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let (mut x0, mut x1) = (f64::INFINITY, f64::NEG_INFINITY);
+                let (mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY);
+                for pair in q.chunks_exact(2) {
+                    if let [x, y] = pair {
+                        x0 = x0.min(*x);
+                        x1 = x1.max(*x);
+                        y0 = y0.min(*y);
+                        y1 = y1.max(*y);
+                    }
+                }
+                if x1 - x0 <= 0.1 || y1 - y0 <= 0.1 {
+                    continue;
+                }
+                if subtype == "Highlight" {
+                    rec.rect([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+                    rec.paint(color(rgb, 0.35), 0, 0.0, false);
+                    rec.end_path();
+                } else {
+                    let h = y1 - y0;
+                    let y = if subtype == "Underline" { y0 + h * 0.08 } else { (y0 + y1) * 0.5 };
+                    let w = (h * 0.08).clamp(0.75, 2.0);
+                    rec.move_to(x0, y);
+                    rec.line_to(x1, y);
+                    rec.paint(0, color(rgb, 0.9), w, false);
+                    rec.end_path();
+                }
+            }
+        }
+        "Ink" => {
+            let rgb = annot_rgb(pdf, dict, [0.1, 0.1, 0.1]);
+            let bs = pdf.get(dict, "BS");
+            let width = bs
+                .as_dict()
+                .and_then(|d| d.get("W"))
+                .and_then(Obj::as_f64)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(1.0)
+                .clamp(0.25, 16.0);
+            let strokes = pdf.get_array(dict, "InkList");
+            let stroke_col = color(rgb, 1.0);
+            for s in strokes.iter().take(MAX_INK_STROKES) {
+                if rec.full {
+                    break;
+                }
+                let Some(items) = s.as_arr() else { continue };
+                let pts: Vec<f64> = items
+                    .iter()
+                    .take(MAX_INK_POINTS * 2)
+                    .filter_map(|o| pdf.resolve(o).as_f64())
+                    .filter(|v| v.is_finite())
+                    .collect();
+                let mut moved = false;
+                for pair in pts.chunks_exact(2) {
+                    if let [x, y] = pair {
+                        if moved {
+                            rec.line_to(*x, *y);
+                        } else {
+                            rec.move_to(*x, *y);
+                            moved = true;
+                        }
+                    }
+                }
+                if moved {
+                    rec.paint(0, stroke_col, width, false);
+                    rec.end_path();
+                }
+            }
+        }
+        "FreeText" | "Text" => {
+            let Some([rx0, ry0, rx1, ry1]) = rect else {
+                return;
+            };
+            let (rw, rh) = (rx1 - rx0, ry1 - ry0);
+            if rw <= 1.0 || rh <= 1.0 {
+                return;
+            }
+            let contents = pdf.get(dict, "Contents");
+            let Some(bytes) = contents.as_str() else {
+                return;
+            };
+            let flat: String = decode_annot_text(bytes)
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let trimmed = flat.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let rgb = annot_rgb(pdf, dict, [0.98, 0.94, 0.7]);
+            if subtype == "Text" {
+                let sz = rw.min(rh).clamp(8.0, 16.0);
+                rec.rect([[rx0, ry1 - sz], [rx0 + sz, ry1 - sz], [rx0 + sz, ry1], [rx0, ry1]]);
+                rec.paint(color(rgb, 0.85), color([0.35, 0.28, 0.1], 0.9), 0.75, false);
+                rec.end_path();
+            } else {
+                let text: String = trimmed.chars().take(MAX_FREETEXT_CHARS).collect();
+                let size = (rh * 0.6).clamp(7.0, 12.0);
+                rec.rect([[rx0, ry0], [rx1, ry0], [rx1, ry1], [rx0, ry1]]);
+                rec.paint(color(rgb, 0.25), color([0.4, 0.4, 0.4], 0.5), 0.5, false);
+                rec.end_path();
+                #[allow(clippy::cast_possible_truncation)]
+                rec.push(Prim::Text {
+                    x: (rx0 + 2.0) as f32,
+                    y: (ry1 - size - 2.0).max(ry0 + 1.0) as f32,
+                    size: size as f32,
+                    angle: 0.0,
+                    width: (rw - 4.0).max(0.0) as f32,
+                    style: 0,
+                    color: 0xFF22_2222,
+                    text,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Offset of the `EI` that ends inline-image data starting at `start` (bounded to 4 MiB).
 fn find_ei(data: &[u8], start: usize) -> usize {
+    let limit = start.saturating_add(MAX_INLINE_SCAN).min(data.len());
+    let hay = data.get(..limit).unwrap_or(data);
     let mut from = start;
-    while let Some(p) = super::file::find(data, b"EI", from) {
-        let before_ok = p == start || data.get(p - 1).is_some_and(|b| is_ws(*b));
-        let after_ok = data.get(p + 2).is_none_or(|b| is_ws(*b));
+    while let Some(p) = super::file::find(hay, b"EI", from) {
+        let before_ok = p == start || hay.get(p - 1).is_some_and(|b| is_ws(*b));
+        let after_ok = hay.get(p + 2).is_none_or(|b| is_ws(*b) || is_delim(*b));
         if before_ok && after_ok {
             return p;
         }
         from = p + 2;
     }
-    data.len()
+    limit
 }
 
 fn media_of(filter: Option<&str>) -> &'static str {
@@ -1615,5 +2488,176 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn run_rec(b: PdfBuilder) -> (PageOut, Dict, PdfFile<'static>) {
+        let data: &'static [u8] = Box::leak(b.build().into_boxed_slice());
+        let mut pdf = PdfFile::open(data, &PreviewPolicy::default()).expect("open");
+        let page = pdf.object(3);
+        let dict = page.as_dict().cloned().expect("page");
+        let res = match pdf.get(&dict, "Resources") {
+            Obj::Dict(d) => d,
+            _ => Rc::new(Dict::new()),
+        };
+        let contents = match pdf.get(&dict, "Contents") {
+            Obj::Stream(s) => vec![s],
+            _ => Vec::new(),
+        };
+        let mut shared = Shared::new(HashSet::new(), 1_000_000);
+        let out = run_page(
+            &mut pdf,
+            &mut shared,
+            &PageInput {
+                resources: res,
+                contents,
+                visible: [0.0, 0.0, 612.0, 792.0],
+                record: true,
+            },
+        );
+        (out, dict, pdf)
+    }
+
+    #[test]
+    fn dash_cap_join_and_ext_gstate_emit_path_ex() {
+        let mut b = PdfBuilder::with_content(
+            "0 0 0 RG 2 w [4 2] 1 d 1 J 2 j 5 M 0 0 m 50 0 l S /GS1 gs 0 10 m 50 10 l S 0 20 30 30 re f",
+        );
+        b.add_raw(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /ExtGState << /GS1 << /CA 0.5 /ca 0.25 /LW 3 /LC 2 /LJ 1 /ML 8 /D [[] 0] >> >> >> >>",
+        );
+        let (o, _, _) = run_rec(b);
+        let prims = o.drawn.expect("drawn").prims;
+        match prims.first() {
+            Some(Prim::PathEx { dash, dash_offset, cap: c, join: j, miter_limit, .. }) => {
+                assert_eq!(dash, &[4.0, 2.0]);
+                assert_eq!(*dash_offset, 1.0);
+                assert_eq!((*c, *j, *miter_limit), (cap::ROUND, join::BEVEL, 5.0));
+            }
+            other => panic!("expected PathEx: {other:?}"),
+        }
+        match prims.get(1) {
+            Some(Prim::PathEx { stroke, width, dash, cap: c, join: j, miter_limit, .. }) => {
+                assert_eq!(*stroke >> 24, 128);
+                assert!((*width - 3.0).abs() < 1e-4);
+                assert!(dash.is_empty());
+                assert_eq!((*c, *j, *miter_limit), (cap::SQUARE, join::ROUND, 8.0));
+            }
+            other => panic!("expected PathEx from gs: {other:?}"),
+        }
+        // Fill-only rectangle stays plain Prim::Path with /ca fill alpha.
+        match prims.get(2) {
+            Some(Prim::Path { fill, .. }) => assert_eq!(*fill >> 24, 64),
+            other => panic!("expected plain Path for fill: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn axial_and_radial_shadings_emit_gradients() {
+        let mut b = PdfBuilder::with_content("/Sh1 sh /Sh2 sh");
+        b.add_raw(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Shading << /Sh1 10 0 R /Sh2 11 0 R >> >> >>",
+        );
+        b.add_raw(
+            10,
+            "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /BBox [0 0 100 50] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>",
+        );
+        b.add_raw(
+            11,
+            "<< /ShadingType 3 /ColorSpace /DeviceRGB /Coords [50 50 0 50 50 40] /Function << /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [ << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 0] /N 1 >> << /FunctionType 2 /Domain [0 1] /C0 [1 1 0] /C1 [0 1 0] /N 1 >> ] >> >>",
+        );
+        let (o, _, _) = run_rec(b);
+        let drawn = o.drawn.expect("drawn");
+        assert!(!drawn.approximate);
+        match drawn.prims.first() {
+            Some(Prim::PathEx { gradient: Some(g), .. }) => {
+                assert_eq!(g.kind, GradientKind::Linear);
+                assert_eq!(g.stops.len(), 2);
+                assert_eq!(g.stops.first().map(|s| s.color), Some(0xFFFF_0000));
+                assert_eq!(g.stops.get(1).map(|s| s.color), Some(0xFF00_00FF));
+            }
+            other => panic!("expected linear gradient: {other:?}"),
+        }
+        match drawn.prims.get(1) {
+            Some(Prim::PathEx { gradient: Some(g), .. }) => {
+                assert_eq!(g.kind, GradientKind::Radial);
+                assert_eq!(g.stops.len(), 3);
+                assert_eq!(g.coords, [50.0, 50.0, 50.0, 50.0, 0.0, 40.0]);
+            }
+            other => panic!("expected radial gradient: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inline_image_records_inline_label_and_image_none() {
+        let b = PdfBuilder::with_content(
+            "q 40 0 0 20 10 10 cm BI /W 2 /H 2 /BPC 8 /CS /G ID abcd EI Q",
+        );
+        let (o, _, _) = run_rec(b);
+        let drawn = o.drawn.expect("drawn");
+        let img = drawn.prims.iter().find_map(|p| match p {
+            Prim::Image { label, id, .. } => Some((label.clone(), *id)),
+            _ => None,
+        });
+        assert_eq!(img, Some(("2×2 inline".to_owned(), crate::model::IMAGE_NONE)));
+    }
+
+    #[test]
+    fn draw_annots_renders_ap_and_fallbacks_and_skips_hidden() {
+        let mut b = PdfBuilder::with_content("");
+        b.add_raw(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [10 0 R 11 0 R 12 0 R 13 0 R] >>",
+        );
+        b.add_raw(
+            10,
+            "<< /Type /Annot /Subtype /Stamp /Rect [10 10 110 60] /AP << /N 14 0 R >> >>",
+        );
+        b.add_stream(
+            14,
+            "/Type /XObject /Subtype /Form /BBox [0 0 50 25]",
+            b"1 0 0 rg 0 0 50 25 re f",
+        );
+        // Hidden annot (flag 2) must be skipped.
+        b.add_raw(
+            11,
+            "<< /Type /Annot /Subtype /Highlight /F 2 /Rect [0 0 100 20] /QuadPoints [0 20 100 20 0 0 100 0] >>",
+        );
+        // Highlight fallback.
+        b.add_raw(
+            12,
+            "<< /Type /Annot /Subtype /Highlight /Rect [0 100 100 120] /C [1 1 0] /QuadPoints [0 120 100 120 0 100 100 100] >>",
+        );
+        // Ink fallback.
+        b.add_raw(
+            13,
+            "<< /Type /Annot /Subtype /Ink /Rect [0 200 50 250] /InkList [[10 210 40 240]] >>",
+        );
+        let (o, dict, mut pdf) = run_rec(b);
+        let mut rec = o.drawn.expect("drawn");
+        let mut shared = Shared::new(HashSet::new(), 100_000);
+        let (truncated, damaged) =
+            draw_annots(&mut pdf, &mut shared, &dict, [0.0, 0.0, 612.0, 792.0], &mut rec);
+        assert!(!truncated && !damaged);
+        assert!(matches!(rec.prims.first(), Some(Prim::Save)));
+        assert!(matches!(
+            rec.prims.get(1),
+            Some(Prim::Clip { x: 10.0, y: 10.0, w: 100.0, h: 50.0 })
+        ));
+        assert!(matches!(rec.prims.get(2), Some(Prim::Path { fill: 0xFFFF_0000, .. })));
+        assert!(matches!(rec.prims.get(3), Some(Prim::Restore)));
+        // Highlight fallback (translucent yellow) + Ink fallback (opaque dark stroke).
+        assert!(
+            rec.prims
+                .iter()
+                .any(|p| matches!(p, Prim::Path { fill, stroke: 0, .. } if *fill == 0x59FF_FF00))
+        );
+        assert!(
+            rec.prims
+                .iter()
+                .any(|p| matches!(p, Prim::Path { fill: 0, stroke, .. } if *stroke >> 24 == 255))
+        );
+        assert_eq!(rec.prims.len(), 6);
     }
 }

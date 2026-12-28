@@ -5,9 +5,9 @@
 //! and the one worksheet that is drawn.
 
 use super::model::{
-    Borders, Edge, Font, HAlign, Layout, MAX_COL_PT, MAX_COLS, MAX_MERGES, MAX_ROW_PT, MAX_ROWS,
-    MAX_RUNS, MAX_STYLE_ITEMS, MAX_STYLED, Merge, RawRun, Styles, VAlign, Wide, Xf, border_look,
-    f32_of, number, opaque, paper_size, sane_font_size, sane_size, u32_of,
+    BorderKind, Borders, Edge, Font, HAlign, Layout, MAX_COL_PT, MAX_COLS, MAX_MERGES, MAX_ROW_PT,
+    MAX_ROWS, MAX_RUNS, MAX_STYLE_ITEMS, MAX_STYLED, Merge, RawRun, Styles, VAlign, Wide, Xf,
+    border_style, f32_of, number, opaque, paper_size, sane_font_size, sane_size, u32_of,
 };
 use super::{Meta, Picked, Read};
 use crate::PreviewError;
@@ -296,6 +296,17 @@ struct XfRaw {
     wrap: bool,
     indent: u8,
     rot: bool,
+    rot_deg: i16,
+}
+
+/// Converts OOXML `alignment/@textRotation` into signed degrees (`-90..=90`) or `255` (vertical).
+fn text_rotation_deg(raw: u32) -> i16 {
+    match raw {
+        0..=90 => i16::try_from(raw).unwrap_or(0),
+        91..=180 => -i16::try_from(raw - 90).unwrap_or(0),
+        255 => 255,
+        _ => 0,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -464,10 +475,12 @@ impl Handler for StyleH {
                         .attr("indent")
                         .and_then(|v| v.trim().parse::<u8>().ok())
                         .map_or(0, |v| v.min(15));
-                    x.rot = tag
+                    let rot_raw = tag
                         .attr("textRotation")
                         .and_then(|v| v.trim().parse::<u32>().ok())
-                        .is_some_and(|v| v != 0 && v != 255);
+                        .unwrap_or(0);
+                    x.rot_deg = text_rotation_deg(rot_raw);
+                    x.rot = x.rot_deg != 0 && x.rot_deg != 255;
                 }
             }
             _ => {}
@@ -571,11 +584,12 @@ fn build_styles(h: StyleH, pal: &Palette) -> Styles {
     for b in h.borders {
         let mut edges: Borders = [Edge::default(); 4];
         for (slot, (style, col)) in edges.iter_mut().zip(b.sides.iter()) {
-            if let Some((width, approx)) = border_look(style) {
+            if let Some((width, kind)) = border_style(style) {
                 *slot = Edge {
                     width,
                     color: pal.resolve(*col, 0x000000).unwrap_or(0xFF00_0000),
-                    approx,
+                    kind,
+                    approx: kind != BorderKind::Solid,
                 };
             }
         }
@@ -585,7 +599,9 @@ fn build_styles(h: StyleH, pal: &Palette) -> Styles {
         st.borders.push([Edge::default(); 4]);
     }
     let (nf, nl, nb) = (st.fonts.len(), st.fills.len(), st.borders.len());
-    let valid = |v: u32, n: usize| if usize::try_from(v).is_ok_and(|v| v < n) { v } else { 0 };
+    let valid = |v: u32, n: usize| {
+        if usize::try_from(v).is_ok_and(|v| v < n) { v } else { 0 }
+    };
     for x in h.xfs {
         st.push_xf(Xf {
             font: valid(x.font, nf),
@@ -596,6 +612,7 @@ fn build_styles(h: StyleH, pal: &Palette) -> Styles {
             wrap: x.wrap,
             indent: x.indent,
             rot: x.rot,
+            rot_deg: x.rot_deg,
         });
     }
     st
@@ -668,6 +685,8 @@ struct SheetH {
     fit_to_page: bool,
     fit: (u32, u32),
     saw_view: bool,
+    in_first_view: bool,
+    saw_drawing: bool,
     default_col_width: Option<f64>,
     base_col_width: f64,
     cols_seen: usize,
@@ -687,6 +706,8 @@ impl SheetH {
             fit_to_page: false,
             fit: (1, 1),
             saw_view: false,
+            in_first_view: false,
+            saw_drawing: false,
             default_col_width: None,
             base_col_width: 8.0,
             cols_seen: 0,
@@ -715,7 +736,7 @@ impl SheetH {
 }
 
 impl Handler for SheetH {
-    fn start(&mut self, tag: &Tag<'_>, _empty: bool) -> Flow {
+    fn start(&mut self, tag: &Tag<'_>, empty: bool) -> Flow {
         match tag.local() {
             "pageSetUpPr" => self.fit_to_page = on(tag, "fitToPage"),
             "sheetFormatPr" => {
@@ -732,13 +753,32 @@ impl Handler for SheetH {
             }
             "sheetView" if !self.saw_view => {
                 self.saw_view = true;
+                self.in_first_view = !empty;
                 if tag.attr("showGridLines").is_some_and(|v| matches!(&*v, "0" | "false")) {
                     self.lay.gridlines = false;
                 }
             }
-            "pane" => {
+            "pane" if self.in_first_view => {
                 if matches!(tag.attr("state").as_deref(), Some("frozen" | "frozenSplit")) {
-                    self.lay.notes.add("frozen panes (ignored)");
+                    let cols = tag
+                        .attr("xSplit")
+                        .as_deref()
+                        .and_then(number)
+                        .map_or(0, |v| u32_of(v.round()))
+                        .min(MAX_COLS);
+                    let rows = tag
+                        .attr("ySplit")
+                        .as_deref()
+                        .and_then(number)
+                        .map_or(0, |v| u32_of(v.round()))
+                        .min(MAX_ROWS);
+                    if self.lay.frozen_cols == 0 && self.lay.frozen_rows == 0 {
+                        self.lay.frozen_cols = cols;
+                        self.lay.frozen_rows = rows;
+                    }
+                    if cols == 0 && rows == 0 {
+                        self.lay.notes.add("frozen panes (ignored)");
+                    }
                 }
             }
             "col" if self.cols_seen < MAX_COL_ELEMENTS => {
@@ -826,7 +866,8 @@ impl Handler for SheetH {
             }
             "dataBar" => self.lay.notes.add("data bars (not drawn)"),
             "sparklineGroup" | "sparklineGroups" => self.lay.notes.add("sparklines (not drawn)"),
-            "drawing" | "legacyDrawing" | "picture" | "oleObject" | "control" => {
+            "drawing" => self.saw_drawing = true,
+            "legacyDrawing" | "picture" | "oleObject" | "control" => {
                 self.lay.notes.add("drawings, charts and pictures (not drawn)");
             }
             "pageMargins" => {
@@ -882,6 +923,7 @@ impl Handler for SheetH {
 
     fn end(&mut self, local: &str) {
         match local {
+            "sheetView" => self.in_first_view = false,
             "rowBreaks" => self.in_row_breaks = false,
             "colBreaks" => self.in_col_breaks = false,
             _ => {}
@@ -898,17 +940,26 @@ impl Handler for SheetH {
 // ---------------------------------------------------------------------------
 
 fn read_xml(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 
-/// Lists the sheets of the workbook and reads the look of the one at `want` (counted among
-/// the sheets that are shown: hidden ones only when `reveal`).
-pub(super) fn read(
-    pkg: &mut Package<'_>,
-    want: Option<usize>,
-    reveal: bool,
-) -> Result<Read, PreviewError> {
+/// Workbook-wide metadata, sheet part paths, and parsed styles reused across sheets.
+pub(super) struct WorkbookContext {
+    pub(super) metas: Vec<Meta>,
+    pub(super) shown_indices: Vec<usize>,
+    parts: Vec<String>,
+    pub(super) styles: Styles,
+    notes_over: bool,
+    titles: Vec<u32>,
+    areas: Vec<u32>,
+}
+
+type LoadedMetas = (String, WbH, Vec<Meta>, Vec<String>, Vec<usize>);
+
+fn load_metas(pkg: &mut Package<'_>, reveal: bool) -> Result<LoadedMetas, PreviewError> {
     let main = pkg
         .main_part()?
         .ok_or_else(|| PreviewError::Malformed("the package has no workbook part".into()))?;
@@ -921,35 +972,26 @@ pub(super) fn read(
     }
     let mut metas: Vec<Meta> = Vec::new();
     let mut parts: Vec<String> = Vec::new();
-    let mut picked_at: Option<usize> = None;
-    let mut shown = 0usize;
+    let mut shown_indices: Vec<usize> = Vec::new();
     for sheet in &wb.sheets {
-        let Some((part, external)) = pkg.rel_by_id(&main, &sheet.rid)? else { continue };
+        let Some((part, external)) = pkg.rel_by_id(&main, &sheet.rid)? else {
+            continue;
+        };
         if external || pkg.size_of(&part).is_none() {
             continue;
         }
         if reveal || !sheet.hidden {
-            if want == Some(shown) {
-                picked_at = Some(metas.len());
-            }
-            shown += 1;
+            shown_indices.push(metas.len());
         }
         metas.push(Meta { name: sheet.name.clone(), hidden: sheet.hidden });
         parts.push(part);
     }
-    let Some(index) = picked_at else {
-        if want.is_some() {
-            return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
-        }
-        return Ok(Read { metas, picked: None });
-    };
-    let Some(part) = parts.get(index).cloned() else {
-        return Ok(Read { metas, picked: None });
-    };
+    Ok((main, wb, metas, parts, shown_indices))
+}
 
-    // Theme and formats.
+fn read_styles(pkg: &mut Package<'_>, main: &str) -> Result<(Styles, bool), PreviewError> {
     let mut pal = Palette::default();
-    if let Some(p) = pkg.rel_target(&main, "theme")?
+    if let Some(p) = pkg.rel_target(main, "theme")?
         && let Some(text) = read_xml(pkg, &p)?
     {
         let mut h = ThemeH { slots: [None; 12], in_scheme: false, cur: None };
@@ -963,7 +1005,7 @@ pub(super) fn read(
     }
     let mut styles = Styles::default();
     let mut notes_over = false;
-    if let Some(p) = pkg.rel_target(&main, "styles")?
+    if let Some(p) = pkg.rel_target(main, "styles")?
         && let Some(text) = read_xml(pkg, &p)?
     {
         let mut h = StyleH::default();
@@ -977,24 +1019,96 @@ pub(super) fn read(
     if styles.fonts.is_empty() {
         styles.fonts.push(Font::default());
     }
+    Ok((styles, notes_over))
+}
 
-    // The sheet.
+fn read_sheet_part(
+    pkg: &mut Package<'_>,
+    part: &str,
+    index: usize,
+    notes_over: bool,
+    titles: &[u32],
+    areas: &[u32],
+) -> Result<Layout, PreviewError> {
     let mut h = SheetH::new();
     let mut ok = true;
-    if let Some(text) = read_xml(pkg, &part)? {
+    if let Some(text) = read_xml(pkg, part)? {
         ok = xml::drive(&text, pkg.limits(), &mut h).is_ok();
     }
+    let saw_drawing = h.saw_drawing;
     let mut layout = h.finish();
     layout.truncated |= !ok;
+    let charts = super::charts::read_sheet_charts(pkg, part);
+    if saw_drawing && charts.is_empty() {
+        layout.notes.add("drawings, charts and pictures (not drawn)");
+    }
+    layout.charts = charts;
     if notes_over {
         layout.notes.add("more cell formats than are kept");
     }
-    if wb.titles.iter().any(|&i| usize::try_from(i).is_ok_and(|i| i == index)) {
+    if titles.iter().any(|&i| usize::try_from(i).is_ok_and(|i| i == index)) {
         layout.notes.add("print titles (ignored)");
     }
-    if wb.areas.iter().any(|&i| usize::try_from(i).is_ok_and(|i| i == index)) {
+    if areas.iter().any(|&i| usize::try_from(i).is_ok_and(|i| i == index)) {
         layout.notes.add("print area (ignored)");
     }
+    Ok(layout)
+}
+
+/// Parses `workbook.xml`, theme colours, and `styles.xml` once for reading multiple sheets.
+pub(super) fn prepare(
+    pkg: &mut Package<'_>,
+    reveal: bool,
+) -> Result<WorkbookContext, PreviewError> {
+    let (main, wb, metas, parts, shown_indices) = load_metas(pkg, reveal)?;
+    let (styles, notes_over) = read_styles(pkg, &main)?;
+    Ok(WorkbookContext {
+        metas,
+        shown_indices,
+        parts,
+        styles,
+        notes_over,
+        titles: wb.titles,
+        areas: wb.areas,
+    })
+}
+
+impl WorkbookContext {
+    /// Reads the layout of the sheet at `shown_idx` (counted among shown sheets).
+    pub(super) fn read_sheet(
+        &self,
+        pkg: &mut Package<'_>,
+        shown_idx: usize,
+    ) -> Result<Layout, PreviewError> {
+        let Some(&index) = self.shown_indices.get(shown_idx) else {
+            return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
+        };
+        let Some(part) = self.parts.get(index) else {
+            return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
+        };
+        read_sheet_part(pkg, part, index, self.notes_over, &self.titles, &self.areas)
+    }
+}
+
+/// Lists the sheets of the workbook and reads the look of the one at `want` (counted among
+/// the sheets that are shown: hidden ones only when `reveal`).
+pub(super) fn read(
+    pkg: &mut Package<'_>,
+    want: Option<usize>,
+    reveal: bool,
+) -> Result<Read, PreviewError> {
+    let (main, wb, metas, parts, shown_indices) = load_metas(pkg, reveal)?;
+    let Some(shown_idx) = want else {
+        return Ok(Read { metas, picked: None });
+    };
+    let Some(&index) = shown_indices.get(shown_idx) else {
+        return Err(PreviewError::Malformed("the workbook has no such sheet".into()));
+    };
+    let Some(part) = parts.get(index) else {
+        return Ok(Read { metas, picked: None });
+    };
+    let (styles, notes_over) = read_styles(pkg, &main)?;
+    let layout = read_sheet_part(pkg, part, index, notes_over, &wb.titles, &wb.areas)?;
     Ok(Read { metas, picked: Some(Picked { index, styles, layout }) })
 }
 
@@ -1046,5 +1160,17 @@ mod tests {
         assert_eq!(pal.resolve(Col::Indexed(999, 0.0), 0), None);
         assert_eq!(pal.resolve(Col::Auto, 0x00FF00), Some(0xFF00_FF00));
         assert_eq!(pal.resolve(Col::None, 0), None);
+    }
+
+    #[test]
+    fn text_rotation_maps_ooxml_angles() {
+        assert_eq!(text_rotation_deg(0), 0);
+        assert_eq!(text_rotation_deg(45), 45);
+        assert_eq!(text_rotation_deg(90), 90);
+        assert_eq!(text_rotation_deg(91), -1);
+        assert_eq!(text_rotation_deg(135), -45);
+        assert_eq!(text_rotation_deg(180), -90);
+        assert_eq!(text_rotation_deg(255), 255);
+        assert_eq!(text_rotation_deg(300), 0);
     }
 }

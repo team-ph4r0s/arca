@@ -137,7 +137,9 @@ pub(crate) fn add_vba_project_with(
     modules: &[(&str, &str, bool)],
     protected: bool,
 ) {
-    let p = |s: &str| if prefix.is_empty() { s.to_owned() } else { format!("{prefix}/{s}") };
+    let p = |s: &str| {
+        if prefix.is_empty() { s.to_owned() } else { format!("{prefix}/{s}") }
+    };
     let mut dir = Vec::new();
     rec(&mut dir, 0x0001, &1u32.to_le_bytes());
     rec(&mut dir, 0x0002, &0x0419u32.to_le_bytes());

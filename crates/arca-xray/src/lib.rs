@@ -30,12 +30,15 @@
 
 #![forbid(unsafe_code)]
 
+mod eml;
 pub mod explain;
 mod fields;
 pub mod format;
 mod formulas;
 mod image;
 mod macro_analysis;
+mod mms_media;
+mod mms_text;
 mod odf;
 mod ole;
 mod ooxml;
@@ -43,6 +46,7 @@ mod pdf;
 pub mod report;
 mod rtf;
 pub mod sanitize;
+pub mod svg;
 mod textfmt;
 pub mod url;
 mod xmlwalk;
@@ -398,10 +402,17 @@ pub(crate) fn dispatch(
         }
         Magic::Pdf => pdf::scan(ctx, data, location),
         Magic::Image(format) => {
+            ctx.identified(format);
             // A picture is also checked as a whole, wherever its decoder puts the end of the
             // image: a PDF header near the start, a ZIP archive hidden at the end.
             check_polyglot(ctx, data, location, false);
             image::scan(ctx, data, location, format)
+        }
+        Magic::Media => {
+            ctx.identified(FileFormat::MediaContainer);
+            check_polyglot(ctx, data, location, false);
+            mms_media::scan(ctx, data, location)?;
+            Ok(FileFormat::MediaContainer)
         }
         Magic::Rtf => {
             check_polyglot(ctx, data, location, false);
@@ -412,12 +423,80 @@ pub(crate) fn dispatch(
             ole::scan_access(ctx, data, location)?;
             Ok(fmt)
         }
-        Magic::Text => textfmt::scan(ctx, data, location),
+        Magic::Text => {
+            let stripped = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
+            if eml::looks_like_eml(stripped) {
+                ctx.identified(FileFormat::Eml);
+                eml::scan(ctx, data, location)?;
+                Ok(FileFormat::Eml)
+            } else if mms_text::looks_like_vcard(stripped) {
+                ctx.identified(FileFormat::Vcard);
+                mms_text::scan_vcard(ctx, data, location)?;
+                Ok(FileFormat::Vcard)
+            } else if mms_text::looks_like_icalendar(stripped) {
+                ctx.identified(FileFormat::Icalendar);
+                mms_text::scan_icalendar(ctx, data, location)?;
+                Ok(FileFormat::Icalendar)
+            } else if let Some(utf8_head) = text_head_trimmed(data) {
+                if mms_text::looks_like_smil(&utf8_head) {
+                    ctx.identified(FileFormat::Smil);
+                    mms_text::scan_smil(ctx, data, location)?;
+                    Ok(FileFormat::Smil)
+                } else if svg::looks_like_svg(&utf8_head) {
+                    ctx.identified(FileFormat::Svg);
+                    svg::scan(ctx, data, location)?;
+                    Ok(FileFormat::Svg)
+                } else {
+                    textfmt::scan(ctx, data, location)
+                }
+            } else {
+                textfmt::scan(ctx, data, location)
+            }
+        }
         Magic::Unknown => {
             check_polyglot(ctx, data, location, false);
             Ok(FileFormat::Unknown)
         }
     }
+}
+
+fn text_head_trimmed(data: &[u8]) -> Option<String> {
+    let head = data.get(..data.len().min(64 << 10)).unwrap_or(data);
+    if let Some(rest) = head.strip_prefix(&[0xFF, 0xFE]) {
+        let len = rest.len() & !1;
+        let units = rest.get(..len).unwrap_or(&[]).chunks_exact(2).map(|c| {
+            u16::from_le_bytes([c.first().copied().unwrap_or(0), c.get(1).copied().unwrap_or(0)])
+        });
+        let text: String = char::decode_utf16(units).map(|r| r.unwrap_or('\u{fffd}')).collect();
+        return Some(text.trim_start_matches('\u{feff}').trim_start().to_owned());
+    }
+    if let Some(rest) = head.strip_prefix(&[0xFE, 0xFF]) {
+        let len = rest.len() & !1;
+        let units = rest.get(..len).unwrap_or(&[]).chunks_exact(2).map(|c| {
+            u16::from_be_bytes([c.first().copied().unwrap_or(0), c.get(1).copied().unwrap_or(0)])
+        });
+        let text: String = char::decode_utf16(units).map(|r| r.unwrap_or('\u{fffd}')).collect();
+        return Some(text.trim_start_matches('\u{feff}').trim_start().to_owned());
+    }
+    let text = match core::str::from_utf8(head) {
+        Ok(s) => s,
+        Err(e) if e.error_len().is_none() && head.len() < data.len() => {
+            head.get(..e.valid_up_to()).and_then(|s| core::str::from_utf8(s).ok())?
+        }
+        Err(_) => return None,
+    };
+    Some(text.trim_start_matches('\u{feff}').trim_start().to_owned())
+}
+
+fn is_apk_member(name: &str) -> bool {
+    let lower = name.trim_start_matches("./").to_ascii_lowercase();
+    if lower == "androidmanifest.xml" {
+        return true;
+    }
+    if let Some(stem) = lower.strip_prefix("classes").and_then(|s| s.strip_suffix(".dex")) {
+        return stem.is_empty() || stem.bytes().all(|b| b.is_ascii_digit());
+    }
+    false
 }
 
 fn scan_zip(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Result<FileFormat, Abort> {
@@ -481,6 +560,22 @@ fn scan_zip(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Result<FileFormat
     }
     if is_odf {
         return odf::scan(ctx, &zip, location);
+    }
+    if zip.entries().iter().any(|e| is_apk_member(e.name())) {
+        ctx.identified(FileFormat::Zip);
+        if ctx.depth == 0 {
+            return Err(Abort::new(
+                ThreatKind::DisguisedExecutable,
+                location,
+                "Android application package (APK) disguised as a document",
+            ));
+        }
+        ctx.report.add(
+            ThreatKind::EmbeddedExecutable,
+            location,
+            "embedded Android application package (APK)",
+        );
+        return Ok(FileFormat::Zip);
     }
     // A generic archive: inventory executables, do not open.
     for e in zip.entries() {

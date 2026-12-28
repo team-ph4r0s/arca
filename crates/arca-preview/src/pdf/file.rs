@@ -152,7 +152,9 @@ impl<'a> PdfFile<'a> {
 
     fn root_ok(&mut self) -> bool {
         let root = self.get(&self.trailer.clone(), "Root");
-        let Some(d) = root.as_dict() else { return false };
+        let Some(d) = root.as_dict() else {
+            return false;
+        };
         d.contains_key("Pages")
     }
 
@@ -247,13 +249,21 @@ impl<'a> PdfFile<'a> {
         loop {
             match lx.next_tok() {
                 Tok::Int(first) => {
-                    let Tok::Int(count) = lx.next_tok() else { return None };
+                    let Tok::Int(count) = lx.next_tok() else {
+                        return None;
+                    };
                     let mut first = u32::try_from(first).ok()?;
                     let count = u32::try_from(count).ok()?;
                     for i in 0..count {
-                        let Tok::Int(a) = lx.next_tok() else { return None };
-                        let Tok::Int(g) = lx.next_tok() else { return None };
-                        let Tok::Kw(kind) = lx.next_tok() else { return None };
+                        let Tok::Int(a) = lx.next_tok() else {
+                            return None;
+                        };
+                        let Tok::Int(g) = lx.next_tok() else {
+                            return None;
+                        };
+                        let Tok::Kw(kind) = lx.next_tok() else {
+                            return None;
+                        };
                         total += 1;
                         if total > MAX_OBJ_NUM as usize {
                             return None;
@@ -313,7 +323,9 @@ impl<'a> PdfFile<'a> {
             let (&start, &count) = (pair.first()?, pair.get(1)?);
             let (start, count) = (u32::try_from(start).ok()?, u32::try_from(count).ok()?);
             for i in 0..count {
-                let Some(rec) = decoded.data.get(cursor..cursor + row) else { break };
+                let Some(rec) = decoded.data.get(cursor..cursor + row) else {
+                    break;
+                };
                 cursor += row;
                 let t = if w0 == 0 { 1 } else { field(rec.get(..w0)?) };
                 let a = field(rec.get(w0..w0 + w1)?);
@@ -350,7 +362,9 @@ impl<'a> PdfFile<'a> {
             if p == 0 || data.get(p - 1) == Some(&b'd') {
                 continue; // "endobj"
             }
-            let Some((num, gen_ok, start)) = obj_header_before(data, p) else { continue };
+            let Some((num, gen_ok, start)) = obj_header_before(data, p) else {
+                continue;
+            };
             let _ = gen_ok;
             if num > MAX_OBJ_NUM {
                 continue;
@@ -451,12 +465,18 @@ impl<'a> PdfFile<'a> {
         match self.xref.get(&num).copied() {
             None | Some(Entry::Free) => Obj::Null,
             Some(Entry::At(off)) => {
-                let Some(pos) = self.base.checked_add(off) else { return Obj::Null };
+                let Some(pos) = self.base.checked_add(off) else {
+                    return Obj::Null;
+                };
                 self.parse_at_pos(pos, Some(num)).unwrap_or(Obj::Null)
             }
             Some(Entry::InStm(stm, _)) => {
-                let Some(os) = self.objstm(stm) else { return Obj::Null };
-                let Some(&(off, _)) = os.offsets.get(&num) else { return Obj::Null };
+                let Some(os) = self.objstm(stm) else {
+                    return Obj::Null;
+                };
+                let Some(&(off, _)) = os.offsets.get(&num) else {
+                    return Obj::Null;
+                };
                 let mut lx = Lexer::new(&os.data, os.first.saturating_add(off));
                 match lx.object(true) {
                     Some(o) => o,
@@ -471,8 +491,12 @@ impl<'a> PdfFile<'a> {
     fn parse_at_pos(&mut self, pos: usize, expect: Option<u32>) -> Option<Obj> {
         let data = self.data;
         let mut lx = Lexer::new(data, pos);
-        let Tok::Int(n) = lx.next_tok() else { return None };
-        let Tok::Int(g) = lx.next_tok() else { return None };
+        let Tok::Int(n) = lx.next_tok() else {
+            return None;
+        };
+        let Tok::Int(g) = lx.next_tok() else {
+            return None;
+        };
         if lx.next_tok() != Tok::Kw(b"obj") {
             return None;
         }
@@ -482,8 +506,12 @@ impl<'a> PdfFile<'a> {
         {
             return None;
         }
-        let Some(obj) = lx.object(true) else { return Some(Obj::Null) };
-        let Obj::Dict(dict) = &obj else { return Some(self.decrypted(obj, num, generation)) };
+        let Some(obj) = lx.object(true) else {
+            return Some(Obj::Null);
+        };
+        let Obj::Dict(dict) = &obj else {
+            return Some(self.decrypted(obj, num, generation));
+        };
         if lx.next_tok() != Tok::Kw(b"stream") {
             return Some(self.decrypted(obj, num, generation));
         }
@@ -578,8 +606,12 @@ impl<'a> PdfFile<'a> {
         let mut offsets = HashMap::new();
         let mut lx = Lexer::new(&decoded.data, 0);
         for idx in 0..n.min(decoded.data.len() / 2 + 1) {
-            let (Tok::Int(on), Tok::Int(off)) = (lx.next_tok(), lx.next_tok()) else { break };
-            let (Ok(on), Ok(off)) = (u32::try_from(on), usize::try_from(off)) else { continue };
+            let (Tok::Int(on), Tok::Int(off)) = (lx.next_tok(), lx.next_tok()) else {
+                break;
+            };
+            let (Ok(on), Ok(off)) = (u32::try_from(on), usize::try_from(off)) else {
+                continue;
+            };
             offsets.entry(on).or_insert((off, u32::try_from(idx).unwrap_or(u32::MAX)));
         }
         Some(ObjStm { data: decoded.data, first, offsets })
@@ -624,7 +656,7 @@ impl<'a> PdfFile<'a> {
 
     // ---- streams -------------------------------------------------------------------------------
 
-    fn filter_specs(&mut self, dict: &Dict) -> Vec<FilterSpec> {
+    pub(super) fn filter_specs(&mut self, dict: &Dict) -> Vec<FilterSpec> {
         let filter = self.get(dict, "Filter");
         let names: Vec<String> = match &filter {
             Obj::Name(n) => vec![n.to_string()],
@@ -652,11 +684,22 @@ impl<'a> PdfFile<'a> {
                 let p = p.clone();
                 let num =
                     |f: &mut Self, k: &str, default: i64| f.get(&p, k).as_int().unwrap_or(default);
+                let flag = |f: &mut Self, k: &str, default: bool| match f.get(&p, k) {
+                    Obj::Bool(b) => b,
+                    _ => default,
+                };
+                let default_cols = spec.columns;
                 spec.predictor = num(self, "Predictor", 1);
                 spec.colors = num(self, "Colors", 1);
                 spec.bpc = num(self, "BitsPerComponent", 8);
-                spec.columns = num(self, "Columns", 1);
+                spec.columns = num(self, "Columns", default_cols);
                 spec.early_change = num(self, "EarlyChange", 1);
+                spec.k = num(self, "K", 0);
+                spec.end_of_line = flag(self, "EndOfLine", false);
+                spec.encoded_byte_align = flag(self, "EncodedByteAlign", false);
+                spec.rows = num(self, "Rows", 0);
+                spec.end_of_block = flag(self, "EndOfBlock", true);
+                spec.black_is_1 = flag(self, "BlackIs1", false);
             }
             out.push(spec);
         }

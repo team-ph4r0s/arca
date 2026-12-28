@@ -22,8 +22,8 @@ use arca_sandbox::{
     CancelToken, ExecutionStats, GuestModule, RunOptions, Sandbox, SandboxError, SandboxPolicy,
 };
 use arca_xray::XRayReport;
-use arca_xray::sanitize::SanitizedDocument;
-use zeroize::Zeroizing;
+use arca_xray::sanitize::{SanitizedDocument, is_stripped_metadata_leak};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::json::JsonWriter;
 use crate::render::{self, PreviewIndex};
@@ -583,8 +583,8 @@ enum Body {
         info: Vec<u8>,
         bytes: Zeroizing<Vec<u8>>,
     },
-    /// The drawing of a page, as JSON.
-    Page(Vec<u8>),
+    /// The drawing of a page, as JSON (wiped on release).
+    Page(Zeroizing<Vec<u8>>),
     /// A picture: facts as JSON, and the pixels (premultiplied RGBA, wiped on release).
     Image {
         info: Vec<u8>,
@@ -784,7 +784,9 @@ impl Host {
     pub fn doc_append(&self, doc: Handle, chunk: &[u8]) -> Result<(), Status> {
         let d = self.docs.get(doc).ok_or(Status::BadHandle)?;
         let mut state = d.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let DocState::Loading(buf) = &mut *state else { return Err(Status::BadArgument) };
+        let DocState::Loading(buf) = &mut *state else {
+            return Err(Status::BadArgument);
+        };
         if buf.len().saturating_add(chunk.len()) > d.limit {
             return Err(Status::TooLarge);
         }
@@ -909,7 +911,7 @@ impl Host {
                 // has the copy X-rayed again in a fresh sandbox before anyone can read it.
                 match check_sterile(&s)
                     .map_err(str::to_owned)
-                    .and_then(|()| self.rescan_sterile(&s, &token))
+                    .and_then(|()| self.rescan_sterile_with_flags(&s, &token, op_flags))
                 {
                     Ok(()) => {
                         let info = render::sanitized_json(&s);
@@ -918,13 +920,23 @@ impl Host {
                         Body::Sanitized { info, bytes }
                     }
                     Err(why) => {
+                        s.bytes.zeroize();
                         status = Status::Fault;
                         message = why;
                         Body::None
                     }
                 }
             }
-            Some(Output::Page(p)) => Body::Page(render::page_json(&p)),
+            Some(Output::Page(p)) => {
+                match render::page_json_within(&p, render::MAX_PAGE_JSON_BYTES) {
+                    Some(json) => Body::Page(Zeroizing::new(json)),
+                    None => {
+                        status = Status::ResourceLimit;
+                        message = "page drawing exceeds the JSON size limit".to_owned();
+                        Body::None
+                    }
+                }
+            }
             Some(Output::Image(i)) => {
                 let info = render::image_json(&i);
                 Body::Image { info, pixels: Zeroizing::new(render::premultiplied(i.rgba)) }
@@ -946,13 +958,24 @@ impl Host {
     /// out only if that scan sees the format the guest declared, finds nothing active or remote,
     /// and gives the verdict `Clean` (or `Unverified` for a part it cannot read, which the guest's
     /// own verification also allows; that is the documented exception, never a finding).
+    #[cfg(test)]
     pub(crate) fn rescan_sterile(
         &self,
         s: &SanitizedDocument,
         token: &CancelToken,
     ) -> Result<(), String> {
+        self.rescan_sterile_with_flags(s, token, 0)
+    }
+
+    pub(crate) fn rescan_sterile_with_flags(
+        &self,
+        s: &SanitizedDocument,
+        token: &CancelToken,
+        op_flags: u32,
+    ) -> Result<(), String> {
         use arca_xray::{Category, Verdict};
-        let out = self.engine.run(Op::Scan, 0, &[], &s.bytes, token);
+        let inflated = sniff_inflated(&s.bytes).unwrap_or(0);
+        let out = self.engine.run_scaled(Op::Scan, 0, &[], &s.bytes, token, inflated);
         let Some(Output::Report(r)) = out.data else {
             return Err(format!(
                 "the sterile copy could not be checked again: {:?} {}",
@@ -968,6 +991,11 @@ impl Host {
         if let Some(f) = r.findings.iter().find(|f| {
             matches!(f.kind.category(), Category::ActiveContent | Category::RemoteContent)
         }) {
+            return Err(format!("the sterile copy still has {:?} ({})", f.kind, f.location));
+        }
+        if op_flags & op::STRIP_METADATA != 0
+            && let Some(f) = r.findings.iter().find(|f| is_stripped_metadata_leak(f.kind))
+        {
             return Err(format!("the sterile copy still has {:?} ({})", f.kind, f.location));
         }
         match r.verdict {
@@ -1021,7 +1049,7 @@ impl Host {
     /// [`Status::BadHandle`], or [`Status::BadArgument`] when the outcome holds no page.
     pub fn page_json(&self, outcome: Handle) -> Result<Vec<u8>, Status> {
         match &self.outcome(outcome)?.body {
-            Body::Page(json) => Ok(json.clone()),
+            Body::Page(json) => Ok(json.to_vec()),
             _ => Err(Status::BadArgument),
         }
     }
@@ -1153,19 +1181,15 @@ impl Host {
         let mut w = JsonWriter::new();
         w.begin_object();
         w.field_str("engine", env!("CARGO_PKG_VERSION"));
+        w.field_str("sandboxVersion", arca_sandbox::SANDBOX_VERSION);
         w.field_u64("abi", u64::try_from(arca_abi::ABI_VERSION).unwrap_or(0));
         w.field_str("guestSha256", &self.engine.guest_sha256());
         w.field_str("arch", std::env::consts::ARCH);
         w.field_str("os", std::env::consts::OS);
         w.field_str("appName", &arca_attribution::app_name());
-        w.field_u64(
-            "maxInputBytes",
-            u64::try_from(self.engine.config.max_input_bytes).unwrap_or(0),
-        );
-        w.field_u64(
-            "maxMemoryBytes",
-            u64::try_from(self.engine.config.max_memory_bytes).unwrap_or(0),
-        );
+        let cfg = &self.engine.config;
+        w.field_u64("maxInputBytes", u64::try_from(cfg.max_input_bytes).unwrap_or(0));
+        w.field_u64("maxMemoryBytes", u64::try_from(cfg.max_memory_bytes).unwrap_or(0));
         w.end_object();
         w.finish()
     }
@@ -1231,12 +1255,79 @@ const fn ends_pdf_name(b: u8) -> bool {
     )
 }
 
-/// The first forbidden name in the PDF `data`, or `None`. Every `/Name` token is read with its
-/// `#xx` escapes decoded and compared whole (so `/JSON` is not `/JS`).
+/// Whether byte `b` is PDF white space (ISO 32000-1 §7.2.2).
+const fn is_pdf_space(b: u8) -> bool {
+    matches!(b, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+}
+
+/// Whether `data` carries a PDF header within the first 1 KiB.
+fn has_pdf_header(data: &[u8]) -> bool {
+    data.get(..1_024).unwrap_or(data).windows(5).any(|w| w == b"%PDF-")
+}
+
+/// Whether the slice immediately before `pos` (ignoring PDF white space) ends with `>>`.
+fn preceded_by_dict_end(data: &[u8], pos: usize) -> bool {
+    let mut k = pos;
+    while k > 0 && data.get(k - 1).is_some_and(|&b| is_pdf_space(b)) {
+        k -= 1;
+    }
+    k >= 2 && data.get(k - 2..k) == Some(b">>")
+}
+
+/// If `data[pos..]` begins a PDF stream header (`>> ... stream (CRLF|LF)`), returns the byte
+/// offset of the first byte inside the stream body.
+fn stream_body_start(data: &[u8], pos: usize) -> Option<usize> {
+    let rest = data.get(pos..)?.strip_prefix(b"stream")?;
+    if !preceded_by_dict_end(data, pos) {
+        return None;
+    }
+    if rest.starts_with(b"\r\n") {
+        pos.checked_add(8)
+    } else if rest.starts_with(b"\n") {
+        pos.checked_add(7)
+    } else {
+        None
+    }
+}
+
+/// Finds the byte offset just past the next `endstream` keyword token at or after `from`.
+fn find_endstream(data: &[u8], from: usize) -> Option<usize> {
+    const END: &[u8] = b"endstream";
+    let mut pos = from;
+    while let Some(rel) = data.get(pos..)?.windows(END.len()).position(|w| w == END) {
+        let start = pos + rel;
+        let end = start + END.len();
+        let before_ok = start == from
+            || start.checked_sub(1).and_then(|k| data.get(k)).is_some_and(|&b| ends_pdf_name(b));
+        let after_ok = data.get(end).is_none_or(|&b| ends_pdf_name(b));
+        if before_ok && after_ok {
+            return Some(end);
+        }
+        pos = start + 1;
+    }
+    None
+}
+
+/// The first forbidden name outside stream bodies in the PDF `data`, or `None`. Every `/Name`
+/// token is read with its `#xx` escapes decoded and compared whole (so `/JSON` is not `/JS`).
+/// Binary/compressed stream interiors (`>> ... stream\r?\n...endstream`) are skipped so Flate or
+/// JPEG bytes do not trigger false positives; the fresh-sandbox rescan still inspects decompressed
+/// streams and `/ObjStm`.
 fn forbidden_pdf_name(data: &[u8]) -> Option<&'static [u8]> {
     let mut i = 0;
-    while let Some(off) = data.get(i..)?.iter().position(|&b| b == b'/') {
-        let mut j = i + off + 1;
+    while let Some(&cur) = data.get(i) {
+        if cur == b's'
+            && let Some(body) = stream_body_start(data, i)
+            && let Some(after) = find_endstream(data, body)
+        {
+            i = after;
+            continue;
+        }
+        if cur != b'/' {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
         let mut name = Vec::new();
         while let Some(&b) = data.get(j) {
             if ends_pdf_name(b) {
@@ -1260,7 +1351,7 @@ fn forbidden_pdf_name(data: &[u8]) -> Option<&'static [u8]> {
         if let Some(hit) = FORBIDDEN_PDF_NAMES.iter().find(|n| **n == name.as_slice()) {
             return Some(hit);
         }
-        i = j.max(i + off + 1);
+        i = j.max(i + 1);
     }
     None
 }
@@ -1293,7 +1384,7 @@ pub(crate) fn check_sterile(s: &SanitizedDocument) -> Result<(), &'static str> {
             return Err("the sterile copy still contains a part that sterilisation removes");
         }
     }
-    if s.bytes.starts_with(b"%PDF-") && forbidden_pdf_name(&s.bytes).is_some() {
+    if has_pdf_header(&s.bytes) && forbidden_pdf_name(&s.bytes).is_some() {
         return Err("the sterile PDF still names an action, a script or an embedded file");
     }
     Ok(())

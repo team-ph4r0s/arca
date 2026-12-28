@@ -16,7 +16,6 @@ arca-container.workspace = true
 arca-digest.workspace = true
 arca-image.workspace = true
 miniz_oxide.workspace = true
-quick-xml.workspace = true
 
 [dev-dependencies]
 arca-container = { workspace = true, features = ["test-support"] }

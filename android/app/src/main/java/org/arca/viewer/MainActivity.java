@@ -4,6 +4,7 @@
 package org.arca.viewer;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -17,6 +18,7 @@ import android.view.WindowInsets;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 
+import org.arca.viewer.core.Appearance;
 import org.arca.viewer.core.FoldLayout;
 import org.arca.viewer.ui.AboutScreen;
 import org.arca.viewer.ui.Compat;
@@ -34,6 +36,7 @@ import org.arca.viewer.ui.SettingsScreen;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The only activity. It shows one {@link Screen} at a time from a back stack of {@link Route}s,
@@ -49,12 +52,92 @@ public final class MainActivity extends Activity implements Session.Listener, En
     private static final int REQ_OPEN = 1;
     private static final int REQ_SAVE = 2;
     private static final String STATE_ROUTES = "routes";
+    /** Predictable root container id outside framework (0x01xxxxxx) and aapt2 (0x7fxxxxxx) ranges. */
+    private static final int ROOT_VIEW_ID = 0x00A8CA01;
+    private static final String ROOT_TAG = "arca_root";
+    /** Supported document types for {@code ACTION_OPEN_DOCUMENT} (base type stays {@code * / *}). Both camelCase and lowercase {@code macroenabled.12} are listed because DocumentsUI matches {@code EXTRA_MIME_TYPES} case-sensitively and Android 15 MediaStore emits lowercase. */
+    private static final String[] SUPPORTED_MIME_TYPES = {
+        "application/msword",
+        "application/vnd.ms-word",
+        "application/vnd.ms-word.document.macroEnabled.12",
+        "application/vnd.ms-word.document.macroenabled.12",
+        "application/vnd.ms-word.template.macroEnabled.12",
+        "application/vnd.ms-word.template.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        "application/vnd.ms-excel",
+        "application/vnd.ms-excel.sheet.macroEnabled.12",
+        "application/vnd.ms-excel.sheet.macroenabled.12",
+        "application/vnd.ms-excel.template.macroEnabled.12",
+        "application/vnd.ms-excel.template.macroenabled.12",
+        "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+        "application/vnd.ms-excel.sheet.binary.macroenabled.12",
+        "application/vnd.ms-excel.addin.macroEnabled.12",
+        "application/vnd.ms-excel.addin.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+        "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+        "application/vnd.ms-powerpoint.slideshow.macroEnabled.12",
+        "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
+        "application/vnd.ms-powerpoint.template.macroEnabled.12",
+        "application/vnd.ms-powerpoint.template.macroenabled.12",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+        "application/vnd.openxmlformats-officedocument.presentationml.template",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "application/vnd.oasis.opendocument.presentation",
+        "application/vnd.ms-outlook",
+        "application/vnd.visio",
+        "application/vnd.ms-visio.drawing",
+        "application/vnd.ms-visio.drawing.macroEnabled.12",
+        "application/vnd.ms-visio.drawing.macroenabled.12",
+        "application/vnd.ms-access",
+        "application/x-msaccess",
+        "application/rtf",
+        "text/rtf",
+        "application/pdf",
+        "text/plain",
+        "text/csv",
+        "text/tab-separated-values",
+        "text/markdown",
+        "image/svg+xml",
+        "image/webp",
+        "image/tiff",
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/bmp",
+        "image/heic",
+        "image/heif",
+        "image/avif",
+        "audio/amr",
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/ogg",
+        "audio/wav",
+        "video/mp4",
+        "video/3gpp",
+        "video/webm",
+        "text/vcard",
+        "text/x-vcard",
+        "text/calendar",
+        "application/smil",
+        "application/smil+xml",
+        "application/vnd.wap.mms-message",
+        "message/rfc822",
+        "application/zip",
+        "application/octet-stream",
+    };
 
     /** Survives re-creation of the activity (theme or language change, system dark mode). */
     private static final List<Route> ROUTES = new ArrayList<>();
 
     private FrameLayout root;
     private Screen top;
+    private Runnable pendingShow;
     private boolean building;
     private boolean rebuildRequested;
     private final Compat.Back back = new Compat.Back(this);
@@ -73,19 +156,24 @@ public final class MainActivity extends Activity implements Session.Listener, En
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-            == Configuration.UI_MODE_NIGHT_YES;
         lastNight = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        Compat.edgeToEdge(this, night);
+        Compat.edgeToEdge(this, org.arca.viewer.ui.Theme.dark(this));
         Compat.setSecure(this, Prefs.secureScreen(this));
         Compat.noAutofill(this);
 
         root = new FrameLayout(this);
-        // The screen itself is transparent over the backdrop when Liquid Glass is on, and flat otherwise.
-        boolean glass = org.arca.viewer.ui.Theme.glass(this);
-        if (!glass) {
-            root.setBackgroundColor(org.arca.viewer.ui.Theme.color(this, R.color.arca_bg));
-        }
+        root.setId(ROOT_VIEW_ID);
+        root.setTag(ROOT_TAG);
+        root.setContentDescription(getString(R.string.app_name));
+        root.setBackgroundColor(org.arca.viewer.ui.Theme.color(this, R.color.arca_bg));
+        pendingShow = new Runnable() {
+            @Override
+            public void run() {
+                if (root != null && !isDestroyed()) {
+                    show();
+                }
+            }
+        };
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
             public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
@@ -97,32 +185,16 @@ public final class MainActivity extends Activity implements Session.Listener, En
                 // lay the screen out again (once the insets pass is over).
                 boolean hinge = Hinge.onInsets(insets);
                 FoldLayout fold = Hinge.current();
-                if (hinge || (padded && fold != null && fold.split())) {
-                    v.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            show();
-                        }
-                    });
+                if ((hinge || (padded && fold != null && fold.split())) && pendingShow != null) {
+                    v.removeCallbacks(pendingShow);
+                    v.post(pendingShow);
                 }
                 return insets;
             }
         });
-        if (glass) {
-            // The backdrop is not a child of the root: the root is emptied and refilled on every screen.
-            FrameLayout window = new FrameLayout(this);
-            window.addView(new org.arca.viewer.ui.GlassBackdrop(this,
-                    org.arca.viewer.ui.Theme.color(this, R.color.arca_bg),
-                    org.arca.viewer.ui.Theme.color(this, R.color.arca_primary),
-                    org.arca.viewer.ui.Theme.color(this, R.color.arca_link)),
-                new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            window.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-            setContentView(window);
-        } else {
-            setContentView(root);
-        }
+        setContentView(root);
 
+        restoreRoutes(savedInstanceState);
         if (ROUTES.isEmpty()) {
             ROUTES.add(Route.HOME);
         }
@@ -133,19 +205,50 @@ public final class MainActivity extends Activity implements Session.Listener, En
         show();
     }
 
-    /** Drops routes that make no sense without their document (after the session was closed). */
+    /** Restores a validated, deduplicated route stack after process recreation. */
+    private void restoreRoutes(Bundle savedInstanceState) {
+        if (savedInstanceState == null || !ROUTES.isEmpty()) {
+            return;
+        }
+        int[] ids;
+        try {
+            ids = savedInstanceState.getIntArray(STATE_ROUTES);
+        } catch (RuntimeException e) {
+            ids = null;
+        }
+        if (ids == null || ids.length == 0) {
+            ROUTES.add(Route.HOME);
+            return;
+        }
+        Route[] values = Route.values();
+        for (int id : ids) {
+            if (id < 0 || id >= values.length) {
+                continue;
+            }
+            Route route = values[id];
+            if (!ROUTES.contains(route)) {
+                ROUTES.add(route);
+            }
+        }
+        if (ROUTES.isEmpty()) {
+            ROUTES.add(Route.HOME);
+        }
+    }
+
+    /** Drops invalid/duplicate routes and those that make no sense without their document. */
     private void sanitizeRoutes() {
         Session s = Session.get();
         boolean hasDoc = s.phase() != Session.Phase.IDLE;
         List<Route> keep = new ArrayList<>();
+        keep.add(Route.HOME);
         for (Route r : ROUTES) {
+            if (r == null || r == Route.HOME) {
+                continue;
+            }
             boolean needsDoc = r == Route.SCAN || r == Route.RESULT || r == Route.PREVIEW || r == Route.PAGES || r == Route.SANITIZE;
-            if (!needsDoc || hasDoc) {
+            if ((!needsDoc || hasDoc) && !keep.contains(r)) {
                 keep.add(r);
             }
-        }
-        if (keep.isEmpty() || keep.get(0) != Route.HOME) {
-            keep.add(0, Route.HOME);
         }
         ROUTES.clear();
         ROUTES.addAll(keep);
@@ -160,7 +263,8 @@ public final class MainActivity extends Activity implements Session.Listener, En
         super.onSaveInstanceState(out);
         int[] ids = new int[ROUTES.size()];
         for (int i = 0; i < ids.length; i++) {
-            ids[i] = ROUTES.get(i).ordinal();
+            Route r = ROUTES.get(i);
+            ids[i] = r == null ? Route.HOME.ordinal() : r.ordinal();
         }
         out.putIntArray(STATE_ROUTES, ids);
     }
@@ -204,7 +308,26 @@ public final class MainActivity extends Activity implements Session.Listener, En
 
     @Override
     protected void onDestroy() {
+        started = false;
         back.unregister();
+        Hinge.stop();
+        Session.get().removeListener(this);
+        Engine.removeListener(this);
+        org.arca.viewer.ui.ImageViewer.dismiss();
+        if (isFinishing()) {
+            leaveTop();
+        } else {
+            top = null;
+        }
+        if (root != null) {
+            if (pendingShow != null) {
+                root.removeCallbacks(pendingShow);
+            }
+            root.setOnApplyWindowInsetsListener(null);
+            root.removeAllViews();
+            root = null;
+        }
+        pendingShow = null;
         super.onDestroy();
     }
 
@@ -214,9 +337,12 @@ public final class MainActivity extends Activity implements Session.Listener, En
         // Rotation, folding, resizing, a cable to a monitor (Samsung DeX, desktop mode: density,
         // window size and the UI mode change at once): the window changed shape, the document did not.
         int night = newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        if (night != lastNight) {
-            // Light and dark need the other resources; that is the one change that rebuilds the activity.
-            lastNight = night;
+        int mode = Prefs.theme(this);
+        boolean prevDark = Appearance.dark(mode, lastNight == Configuration.UI_MODE_NIGHT_YES);
+        boolean nextDark = Appearance.dark(mode, night == Configuration.UI_MODE_NIGHT_YES);
+        lastNight = night;
+        if (nextDark != prevDark || (mode == Appearance.MODE_SYSTEM && nextDark != org.arca.viewer.ui.Theme.dark(this))) {
+            // Light and dark need the other resources; recreate only when the resolved mode changes.
             recreate();
             return;
         }
@@ -261,6 +387,19 @@ public final class MainActivity extends Activity implements Session.Listener, En
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_ESCAPE
+                && !e.isCtrlPressed() && !e.isAltPressed() && !e.isMetaPressed()) {
+            if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) {
+                if (super.dispatchKeyEvent(e)) {
+                    return true;
+                }
+                if (getCurrentFocus() instanceof android.widget.EditText) {
+                    return false;
+                }
+                return escape();
+            }
+            return super.dispatchKeyEvent(e);
+        }
         if (e.getAction() == KeyEvent.ACTION_DOWN && shortcut(e)) {
             return true;
         }
@@ -294,15 +433,9 @@ public final class MainActivity extends Activity implements Session.Listener, En
             return false;
         }
         switch (code) {
-            case KeyEvent.KEYCODE_ESCAPE:
-                return escape();
             case KeyEvent.KEYCODE_PAGE_UP:
                 return !typing && top != null && top.onPage(-1);
             case KeyEvent.KEYCODE_PAGE_DOWN:
-                return !typing && top != null && top.onPage(1);
-            case KeyEvent.KEYCODE_DPAD_LEFT:
-                return !typing && top != null && top.onPage(-1);
-            case KeyEvent.KEYCODE_DPAD_RIGHT:
                 return !typing && top != null && top.onPage(1);
             default:
                 return false;
@@ -372,6 +505,11 @@ public final class MainActivity extends Activity implements Session.Listener, En
         }
     }
 
+    /** Stable, PII-free tag for the active route container (no filenames or document text). */
+    private static String routeTag(Route r) {
+        return "arca_route_" + r.name().toLowerCase(Locale.ROOT);
+    }
+
     /** Shows the route on top of the stack, building a fresh screen for it. */
     public void show() {
         if (root == null) {
@@ -386,11 +524,15 @@ public final class MainActivity extends Activity implements Session.Listener, En
         try {
             do {
                 rebuildRequested = false;
+                if (ROUTES.isEmpty()) {
+                    ROUTES.add(Route.HOME);
+                }
                 // Where the fold is, before any screen asks Adaptive how big the window is.
                 Hinge.update(this);
                 Route r = ROUTES.get(ROUTES.size() - 1);
                 top = create(r);
                 View view = top.build();
+                view.setTag(routeTag(r));
                 View dock = Hinge.hasDock() ? top.dock() : null;
                 root.removeAllViews();
                 // Across a fold the screen takes the document's part of the window, and the
@@ -420,7 +562,14 @@ public final class MainActivity extends Activity implements Session.Listener, En
     /** Replaces the top screen with {@code r}. */
     public void replace(Route r) {
         leaveTop();
-        ROUTES.set(ROUTES.size() - 1, r);
+        if (ROUTES.isEmpty()) {
+            ROUTES.add(Route.HOME);
+            if (r != Route.HOME) {
+                ROUTES.add(r);
+            }
+        } else {
+            ROUTES.set(ROUTES.size() - 1, r);
+        }
         show();
     }
 
@@ -494,6 +643,7 @@ public final class MainActivity extends Activity implements Session.Listener, En
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, SUPPORTED_MIME_TYPES);
         try {
             startActivityForResult(i, REQ_OPEN);
         } catch (RuntimeException e) {
@@ -560,6 +710,15 @@ public final class MainActivity extends Activity implements Session.Listener, En
                 // Any app can send this activity an intent: a hostile extra must not crash it. The
                 // Class-typed overload (API 33+) refuses to unparcel anything but a Uri.
                 uri = Compat.parcelableExtra(intent, Intent.EXTRA_STREAM, Uri.class);
+                if (uri == null) {
+                    ClipData clip = intent.getClipData();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        ClipData.Item item = clip.getItemAt(0);
+                        if (item != null) {
+                            uri = item.getUri();
+                        }
+                    }
+                }
                 if (uri == null) {
                     Toast.makeText(this, R.string.share_without_file, Toast.LENGTH_LONG).show();
                 }

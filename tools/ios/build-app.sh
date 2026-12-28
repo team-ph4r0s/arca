@@ -23,6 +23,17 @@ source tools/ios/common.sh
 
 require_macos build-app
 
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1"
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1"
+    else
+        echo "build-app: neither sha256sum nor shasum is available" >&2
+        exit 1
+    fi
+}
+
 MODE="${1:-}"
 case "$MODE" in
     project | simulator | device) ;;
@@ -91,7 +102,7 @@ else
     cp -R "$APP" "$OUT/ipa/Payload/"
     (cd "$OUT/ipa" && zip -qry "$ipa" Payload)
     rm -rf "$OUT/ipa"
-    sha256sum "$ipa" > "$ipa.sha256"
+    sha256_file "$ipa" > "$ipa.sha256"
     # Keep the stable compatibility name for local sideload documentation and older callers.
     cp "$ipa" "$OUT/Arca-unsigned.ipa"
     cp "$ipa.sha256" "$OUT/Arca-unsigned.ipa.sha256"

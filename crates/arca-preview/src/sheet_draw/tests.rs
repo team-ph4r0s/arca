@@ -195,6 +195,10 @@ fn check_page(p: &PageModel) {
                 assert!([x, y, size, width].iter().all(|v| v.is_finite()));
             }
             Prim::Clip { x, y, w, h } => assert!([x, y, w, h].iter().all(|v| v.is_finite())),
+            Prim::ClipPath { ops, .. } => assert!(ops.iter().all(|v| v.is_finite())),
+            Prim::PathEx { ops, width, .. } => {
+                assert!(ops.iter().all(|v| v.is_finite()) && width.is_finite());
+            }
             Prim::Save => depth += 1,
             Prim::Restore => depth -= 1,
             Prim::Image { .. } => {}
@@ -571,13 +575,15 @@ fn what_is_not_drawn_is_named() {
         <conditionalFormatting sqref="A1"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/></dataBar></cfRule></conditionalFormatting>
         <drawing r:id="rId9"/>"#;
     let page = render(&xlsx1(sheet, &colour_styles()), 0, 0);
-    for what in ["frozen panes", "conditional formatting", "data bars", "drawings, charts"] {
+    for what in ["conditional formatting", "data bars", "drawings, charts"] {
         assert!(
             has_notice(&page.notices, NoticeKind::Unsupported, what),
             "{what}: {:?}",
             page.notices
         );
     }
+    // Frozen pane split is now rendered as crisp divider lines.
+    assert!(page.page.prims.iter().any(|p| matches!(p, Prim::Path { stroke: 0xFF0B_6B63, .. })));
     // The author turned the gridlines off: none are drawn.
     assert!(!page.page.prims.iter().any(|p| matches!(p, Prim::Path { stroke: 0xFFD0_D0D0, .. })));
     let with = render(
@@ -1063,4 +1069,141 @@ fn the_page_entry_point_draws_workbook_pages_in_sheet_order() {
     assert!(texts(&last).iter().any(|t| t == "World"));
     assert_eq!(last.index, 1);
     assert!(crate::render_page(&data, 2, &policy).is_err());
+}
+
+#[test]
+fn multi_sheet_workbook_renders_every_sheet_in_order() {
+    const TOTAL_SHEETS: usize = 20;
+    let names: Vec<String> = (0..TOTAL_SHEETS).map(|i| format!("Sheet{i}")).collect();
+    let bodies: Vec<String> = (0..TOTAL_SHEETS)
+        .map(|i| {
+            let width = 12 + (i % 4) * 4;
+            let style = u32::try_from(1 + (i % 3)).unwrap_or(1);
+            format!(
+                r#"<cols><col min="1" max="1" width="{width}" customWidth="1"/></cols><sheetData><row r="1">{}</row></sheetData>"#,
+                text_cell("A1", style, &format!("Sheet{i}"))
+            )
+        })
+        .collect();
+    let sheets: Vec<(&str, &str, bool)> = (0..TOTAL_SHEETS)
+        .filter_map(|i| {
+            let name = names.get(i)?.as_str();
+            let body = bodies.get(i)?.as_str();
+            Some((name, body, i % 5 == 2))
+        })
+        .collect();
+    let data = xlsx_book(&sheets, &colour_styles(), None);
+
+    // With hidden sheets revealed, all 20 sheets appear in workbook order.
+    let reveal = plain();
+    let total_u32 = u32::try_from(TOTAL_SHEETS).unwrap_or(0);
+    for page_idx in [0usize, 2, 7, 9, 12, 17, 19] {
+        let page = crate::render_page(&data, page_idx, &reveal).unwrap();
+        assert_eq!(page.index, u32::try_from(page_idx).unwrap_or(0));
+        assert_eq!(page.pages, total_u32);
+        assert_eq!(texts(&page), [format!("Sheet{page_idx}")]);
+    }
+    assert!(crate::render_page(&data, TOTAL_SHEETS, &reveal).is_err());
+
+    // With hidden sheets omitted, hidden sheets (2, 7, 12, 17) are skipped.
+    let hidden_off = omit_hidden();
+    let visible: Vec<usize> = (0..TOTAL_SHEETS).filter(|i| i % 5 != 2).collect();
+    let vis_total = u32::try_from(visible.len()).unwrap_or(0);
+    for page_idx in [0usize, 1, 2, 7, 15] {
+        let orig = visible.get(page_idx).copied().unwrap_or(0);
+        let page = crate::render_page(&data, page_idx, &hidden_off).unwrap();
+        assert_eq!(page.index, u32::try_from(page_idx).unwrap_or(0));
+        assert_eq!(page.pages, vis_total);
+        assert_eq!(texts(&page), [format!("Sheet{orig}")]);
+    }
+    assert!(crate::render_page(&data, visible.len(), &hidden_off).is_err());
+
+    // render_page agrees with render_sheet_page on dimensions and cell text.
+    for sheet_idx in [0usize, 9, 19] {
+        let via_page = crate::render_page(&data, sheet_idx, &reveal).unwrap();
+        let via_sheet = render(&data, sheet_idx, 0);
+        assert!(near(via_page.width, via_sheet.page.width));
+        assert!(near(via_page.height, via_sheet.page.height));
+        assert_eq!(texts(&via_page), texts(&via_sheet.page));
+    }
+}
+
+#[test]
+fn multi_sheet_ods_renders_in_order() {
+    const TOTAL_SHEETS: usize = 5;
+    let body: String = (0..TOTAL_SHEETS)
+        .map(|i| {
+            format!(
+                r#"<table:table table:name="Sheet{i}"><table:table-column table:style-name="co1"/><table:table-row table:style-name="ro1"><table:table-cell table:style-name="ce1" office:value-type="string"><text:p>OdsSheet{i}</text:p></table:table-cell></table:table-row></table:table>"#
+            )
+        })
+        .collect();
+    let data = ods(ODS_STYLES, &body, "");
+    let policy = plain();
+    let total_u32 = u32::try_from(TOTAL_SHEETS).unwrap_or(0);
+    for i in 0..TOTAL_SHEETS {
+        let page = crate::render_page(&data, i, &policy).unwrap();
+        assert_eq!(page.index, u32::try_from(i).unwrap_or(0));
+        assert_eq!(page.pages, total_u32);
+        assert_eq!(texts(&page), [format!("OdsSheet{i}")]);
+    }
+    assert!(crate::render_page(&data, TOTAL_SHEETS, &policy).is_err());
+}
+
+fn xls_multi_sheet(values: &[f64]) -> Vec<u8> {
+    let sheet_streams: Vec<Vec<u8>> = values
+        .iter()
+        .map(|&val| {
+            let mut s = biff_bof(0x10);
+            let mut cell = Vec::new();
+            for v in [0u16, 0, 0] {
+                cell.extend(v.to_le_bytes());
+            }
+            cell.extend(val.to_le_bytes());
+            s.extend(biff_rec(0x0203, &cell));
+            s.extend(biff_rec(0x000A, &[]));
+            s
+        })
+        .collect();
+    let globals = |offsets: &[u32]| -> Vec<u8> {
+        let mut g = biff_bof(5);
+        g.extend(biff_xf(0, 0));
+        for (i, &offset) in offsets.iter().enumerate() {
+            let digit = b'1'.saturating_add(u8::try_from(i).unwrap_or(0));
+            let mut bs = offset.to_le_bytes().to_vec();
+            bs.extend([0u8, 0u8, 2u8, 0u8, b'S', digit]);
+            g.extend(biff_rec(0x0085, &bs));
+        }
+        g.extend(biff_rec(0x000A, &[]));
+        g
+    };
+    let placeholders = vec![0u32; sheet_streams.len()];
+    let mut cursor = u32::try_from(globals(&placeholders).len()).unwrap_or(0);
+    let mut offsets = Vec::with_capacity(sheet_streams.len());
+    for s in &sheet_streams {
+        offsets.push(cursor);
+        cursor = cursor.saturating_add(u32::try_from(s.len()).unwrap_or(0));
+    }
+    let mut stream = globals(&offsets);
+    for s in &sheet_streams {
+        stream.extend(s);
+    }
+    let mut b = arca_container::cfb::writer::CfbBuilder::new();
+    assert!(b.add_stream("Workbook", stream).is_ok());
+    b.finish().unwrap_or_default()
+}
+
+#[test]
+fn multi_sheet_xls_renders_in_order() {
+    let data = xls_multi_sheet(&[101.0, 202.0, 303.0]);
+    let policy = plain();
+    let list = sheet_list(&data, &policy).unwrap();
+    assert_eq!(list.sheets.len(), 3);
+    for (i, expected) in ["101", "202", "303"].iter().enumerate() {
+        let page = crate::render_page(&data, i, &policy).unwrap();
+        assert_eq!(page.index, u32::try_from(i).unwrap_or(0));
+        assert_eq!(page.pages, 3);
+        assert_eq!(texts(&page), [*expected]);
+    }
+    assert!(crate::render_page(&data, 3, &policy).is_err());
 }

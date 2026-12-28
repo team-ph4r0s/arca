@@ -6,6 +6,7 @@ package org.arca.viewer;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,10 +17,14 @@ import android.provider.OpenableColumns;
 import org.arca.viewer.core.Fmt;
 import org.arca.viewer.core.ImageFacts;
 import org.arca.viewer.core.Model;
+import org.arca.viewer.core.PageDrawing;
 
 import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
@@ -27,11 +32,11 @@ import java.util.concurrent.ThreadFactory;
 /**
  * The document the user is looking at, and everything done with it.
  *
- * <p>The session outlives the activity (rotating, folding or resizing never restarts a scan),
- * owns every native handle, and is the only place that calls the long-running natives. All
- * public methods and all listener callbacks run on the main thread; the blocking natives run on
- * one worker thread, so engine runs are serialised, and page loads for the preview run on a
- * second one so scrolling stays responsive while a run is in progress.
+ * <p>Outlives the activity, owns every native handle, and is the only place that calls the
+ * long-running natives. All public methods and listener callbacks run on the main thread; blocking
+ * natives run on a single worker thread, while preview item pagination runs on a second thread.
+ * Preview/page drawing, image decoding, and sanitization live in {@link SessionPreview},
+ * {@link SessionImages}, and {@link SessionSanitize}.
  */
 public final class Session {
     /** What the session is doing with the document. */
@@ -63,44 +68,27 @@ public final class Session {
     public static final class PreviewState {
         public boolean running;
         public boolean reveal;
-        /** The person cancelled the run; the screen goes back instead of showing an error. */
         public boolean cancelled;
         long outcome;
         public Model.PreviewMeta meta;
         public Failure failure;
 
-        public boolean ready() {
-            return meta != null && outcome > 0;
-        }
+        public boolean ready() { return meta != null && outcome > 0; }
     }
 
     /** State of the page being drawn (the page view of a document). */
     public static final class PageState {
         public boolean running;
-        /** The page being drawn, or the one drawn last (zero-based). */
         public int index;
-        /** The page drawn last (page {@link #index}), or {@code null}. */
-        public org.arca.viewer.core.PageDrawing drawing;
-        /** Why page {@link #index} could not be drawn, or {@code null}. */
+        public PageDrawing drawing;
         public Failure failure;
-        /** The number of pages, once one page has been drawn (0 before). */
         public int pages;
     }
-
-    /** Drawn pages kept for going back and forth (least recently used go first). */
-    private static final int PAGE_CACHE = 12;
-    private final java.util.LinkedHashMap<Integer, org.arca.viewer.core.PageDrawing> pageCache =
-        new java.util.LinkedHashMap<>(16, 0.75f, true);
-    /** Pages that could not be drawn, so they are not asked for again and again. */
-    private final java.util.Map<Integer, Failure> pageFailures = new java.util.HashMap<>();
-    /** Pages waiting to be drawn, the most wanted first. */
-    private final java.util.ArrayDeque<Integer> pageQueue = new java.util.ArrayDeque<>();
 
     /** State of the sterile copy of the current document. */
     public static final class SanitizeState {
         public boolean running;
         public int flags;
-        /** The person cancelled the run; the screen goes back instead of showing an error. */
         public boolean cancelled;
         long outcome;
         public Model.SanitizedInfo info;
@@ -108,33 +96,43 @@ public final class Session {
         public boolean saving;
         public boolean saved;
         public long savedBytes;
-        /** Where the sterile copy was saved (a document the person created), for sharing it; or {@code null}. */
         public Uri savedUri;
         public Failure saveFailure;
 
-        public boolean ready() {
-            return info != null && outcome > 0;
+        public boolean ready() { return info != null && outcome > 0; }
+    }
+
+    /** A picture that was loaded, or the reason it was not. */
+    public static final class ImageResult {
+        public final Bitmap bitmap;
+        public final ImageFacts facts;
+        public final Failure failure;
+
+        ImageResult(Bitmap bitmap, ImageFacts facts, Failure failure) {
+            this.bitmap = bitmap;
+            this.facts = facts;
+            this.failure = failure;
         }
     }
 
+    /** Told on the main thread when a requested picture has been loaded, or has failed. */
+    public interface ImageCallback {
+        void onImage(int id, ImageResult result);
+    }
+
+    static final int MAX_IMAGE_PENDING = SessionImages.MAX_IMAGE_PENDING;
     private static final Session INSTANCE = new Session();
 
-    public static Session get() {
-        return INSTANCE;
-    }
+    public static Session get() { return INSTANCE; }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Listener> listeners = new ArrayList<>();
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(named("arca-engine"));
-    private final ExecutorService pager = Executors.newSingleThreadExecutor(named("arca-pages"));
+    final ExecutorService worker = Executors.newSingleThreadExecutor(named("arca-engine"));
+    final ExecutorService pager = Executors.newSingleThreadExecutor(named("arca-pages"));
 
-    /** Guards {@link #epoch}, {@link #doc} and {@link #job}, which the worker thread also touches. */
-    private final Object lock = new Object();
+    /** Guards {@link #epoch}, {@link #doc}, {@link #job}, and image task/job state. */
+    final Object lock = new Object();
     private volatile int epoch;
-    // Bumped whenever the preview / sterile copy is reset, so a run that finishes late is dropped
-    // instead of being shown to whoever opens the screen next (main thread only).
-    private int previewEpoch;
-    private int sanitizeEpoch;
     private Phase phase = Phase.IDLE;
     private String name = "";
     private String mime = "";
@@ -143,19 +141,19 @@ public final class Session {
     private Uri uri;
     private Failure failure;
     private Model.Report report;
-    /** How the document was opened if it was encrypted (see {@link Model.RunInfo#unlock}). */
     private int unlock;
     private boolean wrongPassword;
     private boolean unlocking;
     private long doc;
     private long job;
-    private final PreviewState preview = new PreviewState();
-    private final SanitizeState sanitize = new SanitizeState();
-    private final PageState page = new PageState();
+
+    private final SessionPreview previews = new SessionPreview(this);
+    private final SessionImages images = new SessionImages(this);
+    private final SessionSanitize sanitizer = new SessionSanitize(this);
 
     private Session() {}
 
-    private static ThreadFactory named(final String name) {
+    static ThreadFactory named(final String name) {
         return new ThreadFactory() {
             @Override
             public Thread newThread(Runnable r) {
@@ -167,26 +165,18 @@ public final class Session {
     }
 
     /** What to do when a background task dies with anything at all (OutOfMemoryError included). */
-    private interface Recovery {
+    interface Recovery {
         void recover(Throwable t);
     }
 
-    /**
-     * Wraps a background task so that nothing it throws can leave the session stuck in a running
-     * state: the recovery posts the failure to the main thread like any other failed run.
-     */
-    private static Runnable guarded(final Runnable body, final Recovery recovery) {
+    static Runnable guarded(final Runnable body, final Recovery recovery) {
         return new Runnable() {
             @Override
             public void run() {
                 try {
                     body.run();
                 } catch (Throwable t) {
-                    try {
-                        recovery.recover(t);
-                    } catch (Throwable ignored) {
-                        // nothing more can be done
-                    }
+                    try { recovery.recover(t); } catch (Throwable ignored) { /* nothing more */ }
                 }
             }
         };
@@ -194,107 +184,45 @@ public final class Session {
 
     // ---- observation ------------------------------------------------------------------------
 
-    public void addListener(Listener l) {
-        if (!listeners.contains(l)) {
-            listeners.add(l);
-        }
+    public void addListener(Listener l) { if (!listeners.contains(l)) { listeners.add(l); } }
+    public void removeListener(Listener l) { listeners.remove(l); }
+
+    void changed() {
+        for (Listener l : new ArrayList<>(listeners)) { l.onSessionChanged(); }
     }
 
-    public void removeListener(Listener l) {
-        listeners.remove(l);
-    }
+    void post(final Runnable r) { main.post(r); }
 
-    private void changed() {
-        for (Listener l : new ArrayList<>(listeners)) {
-            l.onSessionChanged();
-        }
-    }
-
-    private void post(final Runnable r) {
-        main.post(r);
-    }
-
-    public Phase phase() {
-        return phase;
-    }
-
+    public Phase phase() { return phase; }
     /** Display name of the document (untrusted: pass through {@link Fmt#safe}). */
-    public String name() {
-        return name;
-    }
+    public String name() { return name; }
+    public String mime() { return mime; }
+    public long size() { return size; }
+    public long startedAt() { return startedAt; }
+    public Uri uri() { return uri; }
+    public Failure failure() { return failure; }
+    /** 0: not encrypted; 1: opened with the reader's password; 2: needed none. */
+    public int unlock() { return unlock; }
+    public boolean unlocking() { return unlocking; }
+    public boolean wrongPassword() { return wrongPassword; }
+    public boolean isPicture() { return report != null && Model.isPictureFormat(report.format); }
+    public Model.Report report() { return report; }
+    public PageState page() { return previews.page; }
+    public PreviewState preview() { return previews.preview; }
+    public SanitizeState sanitize() { return sanitizer.sanitize; }
+    public Executor pageExecutor() { return pager; }
 
-    public String mime() {
-        return mime;
-    }
-
-    /** Size in bytes, or -1 while unknown. */
-    public long size() {
-        return size;
-    }
-
-    /** {@link SystemClock#elapsedRealtime()} at the moment the current document was opened. */
-    public long startedAt() {
-        return startedAt;
-    }
-
-    public Uri uri() {
-        return uri;
-    }
-
-    public Failure failure() {
-        return failure;
-    }
-
-    /** 0: the document was not encrypted; 1: opened with the reader's password; 2: needed none. */
-    public int unlock() {
-        return unlock;
-    }
-
-    /** Whether a password is being tried (the X-ray runs again over the decrypted content). */
-    public boolean unlocking() {
-        return unlocking;
-    }
-
-    /** Whether the last password the reader typed was refused. */
-    public boolean wrongPassword() {
-        return wrongPassword;
-    }
-
-    /** Whether the open document is itself a picture (so a failure is a picture's, not a document's). */
-    public boolean isPicture() {
-        return report != null && Model.isPictureFormat(report.format);
-    }
-
-    public Model.Report report() {
-        return report;
-    }
-
-    public PageState page() {
-        return page;
-    }
-
-    public PreviewState preview() {
-        return preview;
-    }
-
-    public SanitizeState sanitize() {
-        return sanitize;
-    }
-
-    /** Executor for page loads of the preview. */
-    public java.util.concurrent.Executor pageExecutor() {
-        return pager;
-    }
-
-    /** Executor that delivers results on the main thread. */
-    public java.util.concurrent.Executor mainExecutor() {
-        return new java.util.concurrent.Executor() {
+    public Executor mainExecutor() {
+        return new Executor() {
             @Override
-            public void execute(Runnable r) {
-                main.post(r);
-            }
+            public void execute(Runnable r) { main.post(r); }
         };
     }
+
+    boolean current(int ep) { return ep == epoch; }
+    int currentEpoch() { return epoch; }
+    boolean isReady() { return phase == Phase.READY; }
+    long docHandle() { synchronized (lock) { return doc; } }
 
     // ---- opening ----------------------------------------------------------------------------
 
@@ -303,9 +231,7 @@ public final class Session {
         final Context app = context.getApplicationContext();
         close();
         final int ep;
-        synchronized (lock) {
-            ep = ++epoch;
-        }
+        synchronized (lock) { ep = ++epoch; }
         phase = Phase.READING;
         startedAt = SystemClock.elapsedRealtime();
         uri = source;
@@ -321,33 +247,16 @@ public final class Session {
         worker.execute(new Runnable() {
             @Override
             public void run() {
-                try {
-                    load(app, source, ep);
-                } catch (Throwable t) {
-                    // OutOfMemoryError included: the phase must never stay stuck on READING/SCANNING.
-                    fail(ep, F_PARSE, t.toString());
-                }
+                try { load(app, source, ep); } catch (Throwable t) { fail(ep, F_PARSE, t.toString()); }
             }
         });
-    }
-
-    private boolean current(int ep) {
-        return ep == epoch;
-    }
-
-    private long docHandle() {
-        synchronized (lock) {
-            return doc;
-        }
     }
 
     private void fail(final int ep, final int status, final String technical) {
         post(new Runnable() {
             @Override
             public void run() {
-                if (!current(ep)) {
-                    return;
-                }
+                if (!current(ep)) { return; }
                 unlocking = false;
                 if (status == Native.CANCELLED) {
                     phase = Phase.IDLE;
@@ -367,14 +276,9 @@ public final class Session {
         post(new Runnable() {
             @Override
             public void run() {
-                if (current(ep)) {
-                    name = meta[0];
-                    size = declared;
-                    changed();
-                }
+                if (current(ep)) { name = meta[0]; size = declared; changed(); }
             }
         });
-
         if (Engine.await(20_000) != Engine.State.READY) {
             fail(ep, F_ENGINE, Engine.failure());
             return;
@@ -384,140 +288,112 @@ public final class Session {
             fail(ep, Native.TOO_LARGE, "declared size " + declared + " exceeds " + limit);
             return;
         }
-
-        ParcelFileDescriptor pfd;
-        try {
-            pfd = cr.openFileDescriptor(source, "r");
-        } catch (FileNotFoundException | SecurityException | IllegalArgumentException e) {
-            fail(ep, F_OPEN, e.toString());
-            return;
-        } catch (RuntimeException e) {
-            fail(ep, F_OPEN, e.toString());
-            return;
-        }
-        if (pfd == null) {
-            fail(ep, F_OPEN, "the provider returned no descriptor");
-            return;
-        }
-        // A pipe or socket (some content:// providers hand those out) has no size and may never
-        // deliver an end: the read would block with no timeout. Only regular files are read.
-        if (pfd.getStatSize() < 0) {
-            try {
-                pfd.close();
-            } catch (java.io.IOException ignored) {
-                // nothing to do
-            }
-            fail(ep, F_OPEN, "not a regular file");
-            return;
-        }
-
-        long handle = Core.docNew(limit);
-        if (handle <= 0) {
-            try {
-                pfd.close();
-            } catch (java.io.IOException ignored) {
-                // nothing to do
-            }
-            fail(ep, (int) -handle, "docNew");
-            return;
-        }
-        // The native side takes ownership of the descriptor and closes it.
-        long read = Core.docReadFd(handle, pfd.detachFd());
-        if (read < 0) {
-            Core.docFree(handle);
-            fail(ep, (int) -read, "docReadFd");
-            return;
-        }
-        if (read == 0) {
-            Core.docFree(handle);
-            fail(ep, F_EMPTY, "empty file");
-            return;
-        }
-        final long length = read;
+        long handle = readRegularDoc(cr, source, limit, ep);
+        if (handle <= 0) { return; }
+        final long length = lastReadLength;
         final long jobHandle = Core.jobNew();
-        final long docHandle = handle;
         boolean stale;
         synchronized (lock) {
             stale = !current(ep);
-            if (!stale) {
-                doc = docHandle;
-                job = jobHandle;
-            }
+            if (!stale) { doc = handle; job = jobHandle; }
         }
-        if (stale) {
-            Core.jobFree(jobHandle);
-            Core.docFree(docHandle);
-            return;
-        }
+        if (stale) { Core.jobFree(jobHandle); Core.docFree(handle); return; }
         post(new Runnable() {
             @Override
             public void run() {
-                if (current(ep)) {
-                    size = length;
-                    phase = Phase.SCANNING;
-                    changed();
-                }
+                if (current(ep)) { size = length; phase = Phase.SCANNING; changed(); }
             }
         });
-
-        long outcome = Core.run(jobHandle, docHandle, Native.OP_SCAN, 0);
-        // The job only lives as long as its run: startPreview/startSanitize replace the field with
-        // their own job, and the scan's handle would be lost (and leaked) if it were kept for close().
+        long outcome = Core.run(jobHandle, handle, Native.OP_SCAN, 0);
         clearJob(ep, jobHandle);
         Core.jobFree(jobHandle);
-        if (outcome <= 0) {
-            fail(ep, (int) -outcome, "run");
-            return;
-        }
-        int status = Core.outcomeStatus(outcome);
-        if (status != Native.OK) {
-            String message = describe(outcome);
-            Core.outcomeFree(outcome);
-            fail(ep, status, message);
-            return;
-        }
-        final int unlockLevel = unlockOf(outcome);
-        final Model.Report parsed;
-        try {
-            byte[] json = Core.report(outcome);
-            if (json == null) {
-                fail(ep, F_PARSE, "no report");
-                return;
-            }
-            parsed = Model.parseReport(json);
-        } catch (RuntimeException | OutOfMemoryError e) {
-            fail(ep, F_PARSE, e.toString());
-            return;
-        } finally {
-            Core.outcomeFree(outcome);
-        }
-        recordStats(app, parsed);
+        final ScanResult result = finishScanOutcome(outcome, ep, false);
+        if (result == null) { return; }
+        recordStats(app, result.report);
         post(new Runnable() {
             @Override
             public void run() {
-                if (!current(ep)) {
-                    return;
-                }
-                report = parsed;
-                unlock = unlockLevel;
+                if (!current(ep)) { return; }
+                report = result.report;
+                unlock = result.unlock;
                 phase = Phase.READY;
                 changed();
             }
         });
     }
 
+    // Written and read solely on the single engine worker thread.
+    private long lastReadLength;
+
+    private long readRegularDoc(ContentResolver cr, Uri source, long limit, int ep) {
+        ParcelFileDescriptor pfd;
+        try {
+            pfd = cr.openFileDescriptor(source, "r");
+        } catch (FileNotFoundException | SecurityException | IllegalArgumentException e) {
+            fail(ep, F_OPEN, e.toString());
+            return 0;
+        } catch (RuntimeException e) {
+            fail(ep, F_OPEN, e.toString());
+            return 0;
+        }
+        if (pfd == null) { fail(ep, F_OPEN, "the provider returned no descriptor"); return 0; }
+        // Only regular files are read; pipes/sockets have no size and could block indefinitely.
+        if (pfd.getStatSize() < 0) { closeQuietly(pfd); fail(ep, F_OPEN, "not a regular file"); return 0; }
+        long handle = Core.docNew(limit);
+        if (handle <= 0) { closeQuietly(pfd); fail(ep, (int) -handle, "docNew"); return 0; }
+        // Native side takes ownership of the descriptor and closes it.
+        long read = Core.docReadFd(handle, pfd.detachFd());
+        if (read < 0) { Core.docFree(handle); fail(ep, (int) -read, "docReadFd"); return 0; }
+        if (read == 0) { Core.docFree(handle); fail(ep, F_EMPTY, "empty file"); return 0; }
+        lastReadLength = read;
+        return handle;
+    }
+
+    private static final class ScanResult {
+        final Model.Report report;
+        final int unlock;
+        ScanResult(Model.Report report, int unlock) { this.report = report; this.unlock = unlock; }
+    }
+
+    private ScanResult finishScanOutcome(long outcome, int ep, boolean allowWrongPassword) {
+        if (outcome <= 0) { fail(ep, (int) -outcome, "run"); return null; }
+        int status = Core.outcomeStatus(outcome);
+        if (allowWrongPassword && status == Native.WRONG_PASSWORD) {
+            Core.outcomeFree(outcome);
+            return null;
+        }
+        if (status != Native.OK) {
+            String message = describe(outcome);
+            Core.outcomeFree(outcome);
+            fail(ep, status, message);
+            return null;
+        }
+        int unlockLevel = unlockOf(outcome);
+        try {
+            byte[] json = Core.report(outcome);
+            if (json == null) { fail(ep, F_PARSE, "no report"); return null; }
+            return new ScanResult(Model.parseReport(json), unlockLevel);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            fail(ep, F_PARSE, e.toString());
+            return null;
+        } finally {
+            Core.outcomeFree(outcome);
+        }
+    }
+
+    private static void closeQuietly(ParcelFileDescriptor pfd) {
+        try { pfd.close(); } catch (IOException ignored) { /* nothing to do */ }
+    }
+
     /**
      * Opens the encrypted document with the password the reader typed (the engine decrypts it in
-     * the sandbox and the X-ray runs again over what is inside). A wrong password leaves the
-     * session as it was and sets {@link #wrongPassword()}. The array is wiped.
+     * the sandbox and re-runs the X-ray). A wrong password leaves the session unchanged and sets
+     * {@link #wrongPassword()}. The array is wiped.
      */
     public void unlock(final char[] password) {
         final byte[] bytes = Fmt.utf8(password);
-        java.util.Arrays.fill(password, '\0');
-        if (phase != Phase.READY) {
-            java.util.Arrays.fill(bytes, (byte) 0);
-            return;
-        }
+        Arrays.fill(password, '\0');
+        if (phase != Phase.READY) { Arrays.fill(bytes, (byte) 0); return; }
         final int ep = epoch;
         final long d = docHandle();
         unlocking = true;
@@ -525,131 +401,67 @@ public final class Session {
         changed();
         worker.execute(guarded(new Runnable() {
             @Override
-            public void run() {
-                int st;
-                try {
-                    st = Core.docSetPassword(d, bytes, 0, bytes.length);
-                } finally {
-                    java.util.Arrays.fill(bytes, (byte) 0);
-                }
-                if (st != Native.OK) {
-                    fail(ep, st, "docSetPassword");
-                    return;
-                }
-                long j = Core.jobNew();
-                setJob(ep, j);
-                long outcome = Core.run(j, d, Native.OP_SCAN, 0);
-                clearJob(ep, j);
-                Core.jobFree(j);
-                if (outcome <= 0) {
-                    fail(ep, (int) -outcome, "run");
-                    return;
-                }
-                int status = Core.outcomeStatus(outcome);
-                if (status == Native.WRONG_PASSWORD) {
-                    Core.outcomeFree(outcome);
-                    Core.docSetPassword(d, new byte[0], 0, 0);
-                    post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (current(ep)) {
-                                wrongPassword = true;
-                                unlocking = false;
-                                changed();
-                            }
-                        }
-                    });
-                    return;
-                }
-                if (status != Native.OK) {
-                    String message = describe(outcome);
-                    Core.outcomeFree(outcome);
-                    fail(ep, status, message);
-                    return;
-                }
-                final int unlockLevel = unlockOf(outcome);
-                final Model.Report parsed;
-                try {
-                    byte[] json = Core.report(outcome);
-                    if (json == null) {
-                        fail(ep, F_PARSE, "no report");
-                        return;
-                    }
-                    parsed = Model.parseReport(json);
-                } catch (RuntimeException | OutOfMemoryError e) {
-                    fail(ep, F_PARSE, e.toString());
-                    return;
-                } finally {
-                    Core.outcomeFree(outcome);
-                }
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!current(ep)) {
-                            return;
-                        }
-                        // What was computed for the locked file is about something else now.
-                        final long po = preview.outcome;
-                        final long so = sanitize.outcome;
-                        resetPreview();
-                        resetSanitize();
-                        if (po > 0 || so > 0) {
-                            worker.execute(new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (po > 0) {
-                                        Core.outcomeFree(po);
-                                    }
-                                    if (so > 0) {
-                                        Core.outcomeFree(so);
-                                    }
-                                }
-                            });
-                        }
-                        report = parsed;
-                        unlock = unlockLevel;
-                        wrongPassword = false;
-                        unlocking = false;
-                        changed();
-                    }
-                });
-            }
+            public void run() { runUnlock(d, bytes, ep); }
         }, new Recovery() {
             @Override
-            public void recover(Throwable t) {
-                fail(ep, F_PARSE, t.toString());
-            }
+            public void recover(Throwable t) { fail(ep, F_PARSE, t.toString()); }
         }));
+    }
+
+    private void runUnlock(long d, byte[] bytes, final int ep) {
+        int st;
+        try { st = Core.docSetPassword(d, bytes, 0, bytes.length); } finally { Arrays.fill(bytes, (byte) 0); }
+        if (st != Native.OK) { fail(ep, st, "docSetPassword"); return; }
+        long j = Core.jobNew();
+        setJob(ep, j);
+        long outcome = Core.run(j, d, Native.OP_SCAN, 0);
+        clearJob(ep, j);
+        Core.jobFree(j);
+        boolean wrongPw = outcome > 0 && Core.outcomeStatus(outcome) == Native.WRONG_PASSWORD;
+        final ScanResult result = finishScanOutcome(outcome, ep, true);
+        if (wrongPw) {
+            Core.docSetPassword(d, new byte[0], 0, 0);
+            post(new Runnable() {
+                @Override
+                public void run() {
+                    if (current(ep)) { wrongPassword = true; unlocking = false; changed(); }
+                }
+            });
+            return;
+        }
+        if (result == null) { return; }
+        post(new Runnable() {
+            @Override
+            public void run() {
+                if (!current(ep)) { return; }
+                long po = previews.takeOutcomeAndReset();
+                long so = sanitizer.takeOutcomeAndReset();
+                freeOutcomesAsync(po, so);
+                report = result.report;
+                unlock = result.unlock;
+                wrongPassword = false;
+                unlocking = false;
+                changed();
+            }
+        });
     }
 
     private static int unlockOf(long outcome) {
         try {
             byte[] json = Core.outcomeInfo(outcome);
             return json == null ? 0 : Model.parseRunInfo(json).unlock;
-        } catch (RuntimeException | OutOfMemoryError e) {
-            return 0;
-        }
+        } catch (RuntimeException | OutOfMemoryError e) { return 0; }
     }
 
-    /**
-     * Counts the scan in the local statistics (counters per day, nothing about the document; does
-     * nothing when the person turned statistics off). Never lets a failure break the scan.
-     */
     private void recordStats(Context app, Model.Report r) {
-        try {
-            Stats.recordScan(app, r);
-        } catch (RuntimeException ignored) {
-            // statistics are a courtesy
-        }
+        try { Stats.recordScan(app, r); } catch (RuntimeException ignored) { /* courtesy */ }
     }
 
-    private static String describe(long outcome) {
+    static String describe(long outcome) {
         try {
             byte[] json = Core.outcomeInfo(outcome);
             return json == null ? "" : Model.parseRunInfo(json).message;
-        } catch (RuntimeException | OutOfMemoryError e) {
-            return "";
-        }
+        } catch (RuntimeException | OutOfMemoryError e) { return ""; }
     }
 
     private static String[] queryMeta(ContentResolver cr, Uri uri) {
@@ -661,20 +473,11 @@ public final class Session {
             if (c != null && c.moveToFirst()) {
                 int n = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
                 int s = c.getColumnIndex(OpenableColumns.SIZE);
-                if (n >= 0 && !c.isNull(n)) {
-                    name = c.getString(n);
-                }
-                if (s >= 0 && !c.isNull(s)) {
-                    size = Long.toString(c.getLong(s));
-                }
+                if (n >= 0 && !c.isNull(n)) { name = c.getString(n); }
+                if (s >= 0 && !c.isNull(s)) { size = Long.toString(c.getLong(s)); }
             }
-        } catch (RuntimeException ignored) {
-            // some providers refuse queries; the name then falls back to the URI
-        } finally {
-            if (c != null) {
-                c.close();
-            }
-        }
+        } catch (RuntimeException ignored) { /* some providers refuse queries */ }
+        finally { if (c != null) { c.close(); } }
         if (name == null || name.isEmpty()) {
             String last = uri.getLastPathSegment();
             name = last == null ? "" : last;
@@ -683,11 +486,7 @@ public final class Session {
     }
 
     private static long parseLong(String s) {
-        try {
-            return Long.parseLong(s);
-        } catch (NumberFormatException e) {
-            return -1;
-        }
+        try { return Long.parseLong(s); } catch (NumberFormatException e) { return -1; }
     }
 
     // ---- cancelling and closing -------------------------------------------------------------
@@ -695,12 +494,8 @@ public final class Session {
     /** Asks the running operation to stop (the engine stops at its next check). */
     public void cancel() {
         long j;
-        synchronized (lock) {
-            j = job;
-        }
-        if (j > 0) {
-            Core.jobCancel(j);
-        }
+        synchronized (lock) { j = job; }
+        if (j > 0) { Core.jobCancel(j); }
     }
 
     /** Releases the document and every result; the session goes back to {@link Phase#IDLE}. */
@@ -715,843 +510,81 @@ public final class Session {
             doc = 0;
             job = 0;
         }
-        final long po = preview.outcome;
-        final long so = sanitize.outcome;
         phase = Phase.IDLE;
         name = "";
         size = -1;
         uri = null;
         failure = null;
         report = null;
-        resetPreview();
-        resetSanitize();
-        resetImages();
+        final long po = previews.takeOutcomeAndReset();
+        final long so = sanitizer.takeOutcomeAndReset();
+        images.resetImages();
         if (d != 0 || j != 0 || po != 0 || so != 0) {
-            // After whatever the worker is running right now.
             worker.execute(new Runnable() {
                 @Override
                 public void run() {
-                    if (po > 0) {
-                        Core.outcomeFree(po);
-                    }
-                    if (so > 0) {
-                        Core.outcomeFree(so);
-                    }
-                    if (j > 0) {
-                        Core.jobFree(j);
-                    }
-                    if (d > 0) {
-                        Core.docFree(d);
-                    }
+                    if (po > 0) { Core.outcomeFree(po); }
+                    if (so > 0) { Core.outcomeFree(so); }
+                    if (j > 0) { Core.jobFree(j); }
+                    if (d > 0) { Core.docFree(d); }
                 }
             });
         }
         changed();
     }
 
-    private void resetPreview() {
-        previewEpoch++;
-        resetPage();
-        preview.running = false;
-        preview.cancelled = false;
-        preview.outcome = 0;
-        preview.meta = null;
-        preview.failure = null;
+    void freeOutcomeAsync(final long outcome) {
+        if (outcome <= 0) { return; }
+        worker.execute(new Runnable() {
+            @Override
+            public void run() { Core.outcomeFree(outcome); }
+        });
     }
 
-    private void resetSanitize() {
-        sanitizeEpoch++;
-        sanitize.running = false;
-        sanitize.cancelled = false;
-        sanitize.outcome = 0;
-        sanitize.info = null;
-        sanitize.failure = null;
-        sanitize.saving = false;
-        sanitize.saved = false;
-        sanitize.savedUri = null;
-        sanitize.savedBytes = 0;
-        sanitize.saveFailure = null;
-    }
-
-    // ---- preview ----------------------------------------------------------------------------
-
-    /** Runs the preview in the sandbox (again, if hidden content is toggled). */
-    public void startPreview(final boolean reveal) {
-        if (phase != Phase.READY || preview.running) {
-            return;
-        }
-        final int ep = epoch;
-        final long d = docHandle();
-        final long oldOutcome = preview.outcome;
-        resetPreview();
-        final int pep = previewEpoch;
-        preview.running = true;
-        preview.reveal = reveal;
-        changed();
-        worker.execute(guarded(new Runnable() {
+    private void freeOutcomesAsync(final long po, final long so) {
+        if (po <= 0 && so <= 0) { return; }
+        worker.execute(new Runnable() {
             @Override
             public void run() {
-                if (oldOutcome > 0) {
-                    Core.outcomeFree(oldOutcome);
-                }
-                long j = Core.jobNew();
-                setJob(ep, j);
-                long outcome = Core.run(j, d, Native.OP_PREVIEW, reveal ? Native.PREVIEW_REVEAL_HIDDEN : 0);
-                clearJob(ep, j);
-                Core.jobFree(j);
-                Failure f = null;
-                Model.PreviewMeta meta = null;
-                if (outcome <= 0) {
-                    f = new Failure((int) -outcome, "run");
-                    outcome = 0;
-                } else {
-                    int status = Core.outcomeStatus(outcome);
-                    if (status != Native.OK) {
-                        f = new Failure(status, describe(outcome));
-                        Core.outcomeFree(outcome);
-                        outcome = 0;
-                    } else {
-                        try {
-                            byte[] json = Core.previewMeta(outcome);
-                            if (json == null) {
-                                throw new IllegalStateException("no preview");
-                            }
-                            meta = Model.parsePreviewMeta(json);
-                        } catch (RuntimeException | OutOfMemoryError e) {
-                            f = new Failure(F_PARSE, e.toString());
-                            Core.outcomeFree(outcome);
-                            outcome = 0;
-                        }
-                    }
-                }
-                final long out = outcome;
-                final Failure failed = f;
-                final Model.PreviewMeta parsed = meta;
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!current(ep) || pep != previewEpoch) {
-                            if (out > 0) {
-                                final long stale = out;
-                                worker.execute(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        Core.outcomeFree(stale);
-                                    }
-                                });
-                            }
-                            return;
-                        }
-                        preview.running = false;
-                        preview.outcome = out;
-                        preview.meta = parsed;
-                        preview.cancelled = failed != null && failed.status == Native.CANCELLED;
-                        preview.failure = preview.cancelled ? null : failed;
-                        changed();
-                    }
-                });
+                if (po > 0) { Core.outcomeFree(po); }
+                if (so > 0) { Core.outcomeFree(so); }
             }
-        }, new Recovery() {
-            @Override
-            public void recover(final Throwable t) {
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (current(ep) && pep == previewEpoch) {
-                            preview.running = false;
-                            preview.failure = new Failure(F_PARSE, t.toString());
-                            changed();
-                        }
-                    }
-                });
-            }
-        }));
+        });
     }
 
-    /** Forgets every drawn page (another document, or the preview was reset). */
-    private void resetPage() {
-        page.running = false;
-        page.drawing = null;
-        page.failure = null;
-        page.pages = 0;
-        pageQueue.clear();
-        pageCache.clear();
-        pageFailures.clear();
-    }
+    // ---- preview, pictures, and sanitize delegates ------------------------------------------
 
-    /**
-     * Stops drawing (when the page view is left). The pages drawn so far stay in the small cache,
-     * so coming back to the page view shows them at once.
-     */
-    public void closePage() {
-        if (page.running) {
-            cancel();
-        }
-        previewEpoch++;
-        page.running = false;
-        page.failure = null;
-        pageQueue.clear();
-        pageFailures.clear();
-    }
-
-    /** Page {@code index} if it has been drawn and is still kept, else {@code null}. */
-    public org.arca.viewer.core.PageDrawing cachedPage(int index) {
-        return pageCache.get(index);
-    }
-
-    /** Why page {@code index} could not be drawn, or {@code null}. */
-    public Failure pageFailure(int index) {
-        return pageFailures.get(index);
-    }
-
-    /** Asks for page {@code index} again after it failed. */
-    public void retryPage(int index) {
-        pageFailures.remove(index);
-        renderPage(index);
-    }
-
-    /**
-     * Draws page {@code index} (zero-based) and then the one after it, so that turning the page is
-     * quick. A page asked for while another is being drawn is not lost: it is drawn next.
-     */
-    public void renderPage(int index) {
-        int next = index + 1;
-        requestPages(page.pages > 0 && next >= page.pages ? new int[] {index} : new int[] {index, next});
-    }
-
-    /**
-     * Asks for the pages in {@code order} (the most wanted first), replacing what was asked for
-     * before; pages already drawn, or that failed, are skipped. One page is drawn at a time.
-     */
-    public void requestPages(int[] order) {
-        pageQueue.clear();
-        for (int i : order) {
-            boolean known = page.pages == 0 || i < page.pages;
-            if (i >= 0 && known && !pageCache.containsKey(i) && !pageFailures.containsKey(i)
-                && !(page.running && page.index == i) && !pageQueue.contains(i)) {
-                pageQueue.add(i);
-            }
-        }
-        drawNextPage();
-    }
-
-    private void drawNextPage() {
-        if (phase != Phase.READY || page.running || pageQueue.isEmpty()) {
-            return;
-        }
-        final int index = pageQueue.poll();
-        final int ep = epoch;
-        final long d = docHandle();
-        final int pep = ++previewEpoch;
-        page.running = true;
-        page.index = index;
-        page.failure = null;
-        changed();
-        worker.execute(guarded(new Runnable() {
-            @Override
-            public void run() {
-                long j = Core.jobNew();
-                setJob(ep, j);
-                long outcome = Core.run(j, d, Native.OP_RENDER, index);
-                clearJob(ep, j);
-                Core.jobFree(j);
-                Failure f = null;
-                org.arca.viewer.core.PageDrawing drawing = null;
-                if (outcome <= 0) {
-                    f = new Failure((int) -outcome, "run");
-                } else {
-                    int status = Core.outcomeStatus(outcome);
-                    if (status != Native.OK) {
-                        f = new Failure(status, describe(outcome));
-                    } else {
-                        try {
-                            byte[] json = Core.page(outcome);
-                            if (json == null) {
-                                throw new IllegalStateException("no page");
-                            }
-                            drawing = org.arca.viewer.core.PageDrawing.parse(json);
-                        } catch (RuntimeException | OutOfMemoryError e) {
-                            f = new Failure(F_PARSE, e.toString());
-                        }
-                    }
-                    Core.outcomeFree(outcome);
-                }
-                final Failure failed = f;
-                final org.arca.viewer.core.PageDrawing shown = drawing;
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (current(ep) && pep == previewEpoch) {
-                            pageDrawn(index, shown, failed);
-                        }
-                    }
-                });
-            }
-        }, new Recovery() {
-            @Override
-            public void recover(final Throwable t) {
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (current(ep) && pep == previewEpoch) {
-                            pageDrawn(index, null, new Failure(F_PARSE, t.toString()));
-                        }
-                    }
-                });
-            }
-        }));
-    }
-
-    /** On the main thread: keeps the result of page {@code index} and starts the next wanted page. */
-    private void pageDrawn(int index, org.arca.viewer.core.PageDrawing drawing, Failure failed) {
-        page.running = false;
-        page.index = index;
-        page.drawing = drawing;
-        boolean cancelled = failed != null && failed.status == Native.CANCELLED;
-        page.failure = cancelled ? null : failed;
-        if (drawing != null) {
-            page.pages = Math.max(page.pages, drawing.pages);
-            pageCache.put(index, drawing);
-            while (pageCache.size() > PAGE_CACHE) {
-                java.util.Iterator<Integer> it = pageCache.keySet().iterator();
-                it.next();
-                it.remove();
-            }
-        } else if (page.failure != null) {
-            pageFailures.put(index, page.failure);
-        }
-        changed();
-        drawNextPage();
-    }
-
-    /** Loads one page of preview items (called on the page executor, blocking). */
+    public void startPreview(final boolean reveal) { previews.startPreview(reveal); }
+    public void closePage() { previews.closePage(); }
+    public PageDrawing cachedPage(int index) { return previews.cachedPage(index); }
+    public Failure pageFailure(int index) { return previews.pageFailure(index); }
+    public void retryPage(int index) { previews.retryPage(index); }
+    public void renderPage(int index) { previews.renderPage(index); }
+    public void requestPages(int[] order) { previews.requestPages(order); }
     public List<Model.Item> loadItems(long outcome, int section, long from, int count) {
-        try {
-            byte[] json = Core.previewItems(outcome, section, from, count);
-            if (json == null) {
-                throw new IllegalStateException("page not available");
-            }
-            return Model.parseItems(json);
-        } catch (OutOfMemoryError e) {
-            // An Error would skip the callers' Exception handlers and leave the page "loading".
-            throw new IllegalStateException("out of memory", e);
-        }
+        return previews.loadItems(outcome, section, from, count);
     }
+    public long previewOutcome() { return previews.previewOutcome(); }
+    public void closePreview() { previews.closePreview(); }
 
-    /** The native outcome handle of the current preview (for page loading), or 0. */
-    public long previewOutcome() {
-        return preview.outcome;
-    }
+    public void trimMemory() { images.trimMemory(); }
+    public ImageResult cachedImage(int id) { return images.cachedImage(id); }
+    public boolean imageLoading(int id) { return images.imageLoading(id); }
+    public void loadImage(final int id, ImageCallback callback) { images.loadImage(id, callback); }
+    public boolean cancelImage(int id, ImageCallback callback) { return images.cancelImage(id, callback); }
+    public void cancelImages() { images.cancelImages(); }
 
-    /** Forgets the preview (when its screen is left). */
-    public void closePreview() {
-        if (preview.running) {
-            cancel();
-        }
-        final long po = preview.outcome;
-        resetPreview();
-        if (po > 0) {
-            worker.execute(new Runnable() {
-                @Override
-                public void run() {
-                    Core.outcomeFree(po);
-                }
-            });
-        }
-    }
-
-    // ---- pictures ---------------------------------------------------------------------------
-
-    /** A picture that was loaded, or the reason it was not. */
-    public static final class ImageResult {
-        /** The picture (reduced and upright), or {@code null} if it could not be loaded. */
-        public final android.graphics.Bitmap bitmap;
-        public final ImageFacts facts;
-        public final Failure failure;
-
-        ImageResult(android.graphics.Bitmap bitmap, ImageFacts facts, Failure failure) {
-            this.bitmap = bitmap;
-            this.facts = facts;
-            this.failure = failure;
-        }
-    }
-
-    /** Told on the main thread when a requested picture has been loaded, or has failed. */
-    public interface ImageCallback {
-        void onImage(int id, ImageResult result);
-    }
-
-    /** Most pictures kept, and the most bytes of pixels they may hold together (a 4096 x 4096 one is 64 MiB). */
-    private static final int IMAGE_CACHE = 3;
-    private static final long IMAGE_CACHE_BYTES = 48L << 20;
-    /** Largest side of a picture the app accepts from the engine. */
-    private static final int MAX_IMAGE_SIDE = 4096;
-
-    private final ExecutorService imager = Executors.newSingleThreadExecutor(named("arca-images"));
-    private final java.util.LinkedHashMap<Integer, ImageResult> images =
-        new java.util.LinkedHashMap<>(8, 0.75f, true);
-    private final java.util.Map<Integer, List<ImageCallback>> imageWaiting = new java.util.HashMap<>();
-    private final java.util.Set<Long> imageJobs = new java.util.HashSet<>();
-
-    /**
-     * Most pictures that may wait for the sandbox at once (the one being decoded included). They
-     * are decoded one after another in the order they were asked for, and a request that nobody
-     * waits for any more is dropped while it is queued ({@link #cancelImage}), so this is only a
-     * ceiling against a document with an absurd number of pictures: a page or a section asks for
-     * all the pictures it shows at once, and none of them may push another one out.
-     */
-    static final int MAX_IMAGE_PENDING = 256;
-
-    /** A request for a picture that has not finished. Guarded by {@code lock} where it says so. */
-    private static final class ImageTask {
-        final int id;
-        /** The worker has begun to decode it (it can then only be stopped through its job). */
-        boolean started;
-        /** Dropped while it was still queued: the worker skips it. */
-        boolean cancelled;
-
-        ImageTask(int id) {
-            this.id = id;
-        }
-    }
-
-    /** Requests that have not finished, oldest first (main thread). */
-    private final java.util.LinkedHashMap<Integer, ImageTask> imageTasks = new java.util.LinkedHashMap<>();
-
-    /** Bytes of pixels held by the cached pictures (main thread). */
-    private long imageBytes() {
-        long total = 0;
-        for (ImageResult r : images.values()) {
-            if (r.bitmap != null) {
-                total += r.bitmap.getByteCount();
-            }
-        }
-        return total;
-    }
-
-    /**
-     * The app went out of sight or memory is short: forgets the decoded pictures and overwrites
-     * their pixels, so a picture of the document does not linger in memory (main thread). A screen
-     * that shows one asks for it again when it is rebuilt.
-     */
-    public void trimMemory() {
-        for (ImageResult r : images.values()) {
-            if (r.bitmap != null && r.bitmap.isMutable() && !r.bitmap.isRecycled()) {
-                r.bitmap.eraseColor(0);
-            }
-        }
-        images.clear();
-    }
-
-    /** A picture that is already loaded, or {@code null} (main thread). */
-    public ImageResult cachedImage(int id) {
-        return images.get(id);
-    }
-
-    /** Whether picture {@code id} is being loaded right now (main thread). */
-    public boolean imageLoading(int id) {
-        return imageWaiting.containsKey(id);
-    }
-
-    /**
-     * Decodes picture {@code id} of the open document in the sandbox and reports back on the main
-     * thread. Nothing of the picture is decoded before this is asked for, and the app's own image
-     * decoders never see the document's bytes: what comes back is a buffer of pixels that was
-     * built inside the sandbox and is checked here before it becomes a {@code Bitmap}.
-     */
-    public void loadImage(final int id, ImageCallback callback) {
-        ImageResult have = images.get(id);
-        if (have != null) {
-            callback.onImage(id, have);
-            return;
-        }
-        List<ImageCallback> waiting = imageWaiting.get(id);
-        if (waiting != null) {
-            waiting.add(callback);
-            return;
-        }
-        if (phase != Phase.READY) {
-            return;
-        }
-        if (imageTasks.size() >= MAX_IMAGE_PENDING && !imageTasks.containsKey(id)) {
-            // Over the ceiling: this one is not queued, and its asker may try again later.
-            callback.onImage(id, new ImageResult(null, null, new Failure(Native.CANCELLED, "queue")));
-            return;
-        }
-        waiting = new ArrayList<>();
-        waiting.add(callback);
-        imageWaiting.put(id, waiting);
-        if (imageTasks.containsKey(id)) {
-            // Asked for again while it is being decoded (the row that asked first went away): the result is delivered to the new waiter.
-            return;
-        }
-        final ImageTask task = new ImageTask(id);
-        imageTasks.put(id, task);
-        final int ep = epoch;
-        final long d = docHandle();
-        imager.execute(guarded(new Runnable() {
-            @Override
-            public void run() {
-                synchronized (lock) {
-                    if (task.cancelled) {
-                        return;
-                    }
-                    task.started = true;
-                }
-                long j = Core.jobNew();
-                synchronized (lock) {
-                    if (ep == epoch) {
-                        imageJobs.add(j);
-                    }
-                }
-                long outcome = Core.run(j, d, Native.OP_IMAGE, id);
-                synchronized (lock) {
-                    imageJobs.remove(j);
-                }
-                Core.jobFree(j);
-                Failure f = null;
-                android.graphics.Bitmap bitmap = null;
-                ImageFacts facts = null;
-                if (outcome <= 0) {
-                    f = new Failure((int) -outcome, "run");
-                } else {
-                    int status = Core.outcomeStatus(outcome);
-                    if (status != Native.OK) {
-                        f = new Failure(status, describe(outcome));
-                    } else {
-                        try {
-                            byte[] info = Core.imageInfo(outcome);
-                            byte[] pixels = Core.imagePixels(outcome);
-                            if (info == null || pixels == null) {
-                                throw new IllegalStateException("no picture");
-                            }
-                            facts = ImageFacts.parse(info);
-                            bitmap = toBitmap(facts, pixels);
-                        } catch (RuntimeException | OutOfMemoryError e) {
-                            f = new Failure(F_PARSE, e.toString());
-                        }
-                    }
-                    Core.outcomeFree(outcome);
-                }
-                final ImageResult result = new ImageResult(bitmap, facts, f);
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!current(ep)) {
-                            return;
-                        }
-                        if (imageTasks.get(id) == task) {
-                            imageTasks.remove(id);
-                        }
-                        List<ImageCallback> callbacks = imageWaiting.remove(id);
-                        boolean cancelled = result.failure != null && result.failure.status == Native.CANCELLED;
-                        if (result.bitmap != null) {
-                            images.put(id, result);
-                            // Least recently used go first; a picture over the byte budget on its own is shown but not kept.
-                            while (!images.isEmpty() && (images.size() > IMAGE_CACHE || imageBytes() > IMAGE_CACHE_BYTES)) {
-                                java.util.Iterator<Integer> it = images.keySet().iterator();
-                                it.next();
-                                it.remove();
-                            }
-                        }
-                        if (callbacks != null && !cancelled) {
-                            for (ImageCallback cb : callbacks) {
-                                cb.onImage(id, result);
-                            }
-                        }
-                    }
-                });
-            }
-        }, new Recovery() {
-            @Override
-            public void recover(Throwable t) {
-                final ImageResult result = new ImageResult(null, null, new Failure(F_PARSE, t.toString()));
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!current(ep)) {
-                            return;
-                        }
-                        if (imageTasks.get(id) == task) {
-                            imageTasks.remove(id);
-                        }
-                        List<ImageCallback> callbacks = imageWaiting.remove(id);
-                        if (callbacks != null) {
-                            for (ImageCallback cb : callbacks) {
-                                cb.onImage(id, result);
-                            }
-                        }
-                    }
-                });
-            }
-        }));
-    }
-
-    /**
-     * Builds the bitmap from the pixels the engine sent. The engine is not trusted: the size must
-     * be sane and the buffer must have exactly that many pixels.
-     */
-    private static android.graphics.Bitmap toBitmap(ImageFacts facts, byte[] pixels) {
-        int w = facts.width;
-        int h = facts.height;
-        if (w < 1 || h < 1 || w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE || (long) w * h * 4 != pixels.length) {
-            throw new IllegalStateException("the picture does not match its size");
-        }
-        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
-        bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pixels));
-        return bitmap;
-    }
-
-    /**
-     * Withdraws a request made with {@link #loadImage} (the row that asked for the picture went
-     * away). A request nobody waits for any more is dropped while it is still queued; one that is
-     * being decoded finishes and its picture is kept. Returns whether the callback was waiting.
-     */
-    public boolean cancelImage(int id, ImageCallback callback) {
-        List<ImageCallback> waiting = imageWaiting.get(id);
-        if (waiting == null || !waiting.remove(callback)) {
-            return false;
-        }
-        if (waiting.isEmpty()) {
-            imageWaiting.remove(id);
-            ImageTask t = imageTasks.get(id);
-            if (t != null) {
-                synchronized (lock) {
-                    if (!t.started) {
-                        t.cancelled = true;
-                        imageTasks.remove(id);
-                    }
-                }
-            }
-        }
-        return true;
-    }
-
-    /** Stops the pictures that are being loaded. */
-    public void cancelImages() {
-        long[] running;
-        synchronized (lock) {
-            running = new long[imageJobs.size()];
-            int i = 0;
-            for (long j : imageJobs) {
-                running[i++] = j;
-            }
-        }
-        for (long j : running) {
-            Core.jobCancel(j);
-        }
-    }
-
-    private void resetImages() {
-        synchronized (lock) {
-            for (ImageTask t : imageTasks.values()) {
-                if (!t.started) {
-                    t.cancelled = true;
-                }
-            }
-        }
-        imageTasks.clear();
-        cancelImages();
-        images.clear();
-        imageWaiting.clear();
-    }
-
-    // ---- sanitize ---------------------------------------------------------------------------
-
-    /** Builds the sterile copy with the given {@code Native.SANITIZE_*} options. */
-    public void startSanitize(final int flags) {
-        if (phase != Phase.READY || sanitize.running) {
-            return;
-        }
-        final int ep = epoch;
-        final long d = docHandle();
-        final long oldOutcome = sanitize.outcome;
-        resetSanitize();
-        final int sep = sanitizeEpoch;
-        sanitize.running = true;
-        sanitize.flags = flags;
-        changed();
-        worker.execute(guarded(new Runnable() {
-            @Override
-            public void run() {
-                if (oldOutcome > 0) {
-                    Core.outcomeFree(oldOutcome);
-                }
-                long j = Core.jobNew();
-                setJob(ep, j);
-                long outcome = Core.run(j, d, Native.OP_SANITIZE, flags);
-                clearJob(ep, j);
-                Core.jobFree(j);
-                Failure f = null;
-                Model.SanitizedInfo info = null;
-                if (outcome <= 0) {
-                    f = new Failure((int) -outcome, "run");
-                    outcome = 0;
-                } else {
-                    int status = Core.outcomeStatus(outcome);
-                    if (status != Native.OK) {
-                        f = new Failure(status, describe(outcome));
-                        Core.outcomeFree(outcome);
-                        outcome = 0;
-                    } else {
-                        try {
-                            byte[] json = Core.sanitizedInfo(outcome);
-                            if (json == null) {
-                                throw new IllegalStateException("no description");
-                            }
-                            info = Model.parseSanitized(json);
-                        } catch (RuntimeException | OutOfMemoryError e) {
-                            f = new Failure(F_PARSE, e.toString());
-                            Core.outcomeFree(outcome);
-                            outcome = 0;
-                        }
-                    }
-                }
-                final long out = outcome;
-                final Failure failed = f;
-                final Model.SanitizedInfo parsed = info;
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!current(ep) || sep != sanitizeEpoch) {
-                            if (out > 0) {
-                                worker.execute(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        Core.outcomeFree(out);
-                                    }
-                                });
-                            }
-                            return;
-                        }
-                        sanitize.running = false;
-                        sanitize.outcome = out;
-                        sanitize.info = parsed;
-                        sanitize.cancelled = failed != null && failed.status == Native.CANCELLED;
-                        sanitize.failure = sanitize.cancelled ? null : failed;
-                        changed();
-                    }
-                });
-            }
-        }, new Recovery() {
-            @Override
-            public void recover(final Throwable t) {
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (current(ep) && sep == sanitizeEpoch) {
-                            sanitize.running = false;
-                            sanitize.failure = new Failure(F_PARSE, t.toString());
-                            changed();
-                        }
-                    }
-                });
-            }
-        }));
-    }
-
-    /** Writes the sterile copy to {@code dest} (a document the user chose with the system picker). */
-    public void saveSanitized(Context context, final Uri dest) {
-        if (!sanitize.ready() || sanitize.saving) {
-            return;
-        }
-        final Context app = context.getApplicationContext();
-        final int ep = epoch;
-        final long outcome = sanitize.outcome;
-        final int sep = sanitizeEpoch;
-        sanitize.saving = true;
-        sanitize.saved = false;
-        sanitize.savedUri = null;
-        sanitize.saveFailure = null;
-        changed();
-        worker.execute(guarded(new Runnable() {
-            @Override
-            public void run() {
-                long written = -Native.IO;
-                String technical = "";
-                try {
-                    // "wt": create or truncate; plain "w" may leave old bytes behind on some providers.
-                    ParcelFileDescriptor pfd = app.getContentResolver().openFileDescriptor(dest, "wt");
-                    if (pfd == null) {
-                        technical = "the provider returned no descriptor";
-                    } else {
-                        written = Core.sanitizedWriteFd(outcome, pfd.detachFd());
-                    }
-                } catch (FileNotFoundException | SecurityException | IllegalArgumentException e) {
-                    technical = e.toString();
-                } catch (RuntimeException e) {
-                    technical = e.toString();
-                }
-                final long bytes = written;
-                final String why = technical;
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!current(ep) || sep != sanitizeEpoch) {
-                            return;
-                        }
-                        sanitize.saving = false;
-                        if (bytes >= 0) {
-                            sanitize.saved = true;
-                            sanitize.savedBytes = bytes;
-                            sanitize.savedUri = dest;
-                            Stats.recordSterileCopy(app);
-                        } else {
-                            sanitize.saveFailure = new Failure((int) -bytes, why);
-                        }
-                        changed();
-                    }
-                });
-            }
-        }, new Recovery() {
-            @Override
-            public void recover(final Throwable t) {
-                post(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (current(ep) && sep == sanitizeEpoch) {
-                            sanitize.saving = false;
-                            sanitize.saveFailure = new Failure(Native.IO, t.toString());
-                            changed();
-                        }
-                    }
-                });
-            }
-        }));
-    }
-
-    /** Forgets the sterile copy (when its screen is left). */
-    public void closeSanitize() {
-        if (sanitize.running) {
-            cancel();
-        }
-        final long so = sanitize.outcome;
-        resetSanitize();
-        if (so > 0) {
-            worker.execute(new Runnable() {
-                @Override
-                public void run() {
-                    Core.outcomeFree(so);
-                }
-            });
-        }
-    }
+    public void startSanitize(final int flags) { sanitizer.startSanitize(flags); }
+    public void saveSanitized(Context context, final Uri dest) { sanitizer.saveSanitized(context, dest); }
+    public void closeSanitize() { sanitizer.closeSanitize(); }
 
     // ---- job bookkeeping --------------------------------------------------------------------
 
-    private void setJob(int ep, long j) {
-        synchronized (lock) {
-            if (ep == epoch) {
-                job = j;
-            }
-        }
+    void setJob(int ep, long j) {
+        synchronized (lock) { if (ep == epoch) { job = j; } }
     }
 
-    private void clearJob(int ep, long j) {
-        synchronized (lock) {
-            if (job == j) {
-                job = 0;
-            }
-        }
+    void clearJob(int ep, long j) {
+        synchronized (lock) { if (job == j) { job = 0; } }
     }
 }

@@ -1,16 +1,21 @@
-//! `ToUnicode` CMaps and code-space ranges (Adobe Technical Note #5411).
+//! `ToUnicode` and CID CMaps and code-space ranges (Adobe Technical Note #5411).
 //!
-//! Only the parts needed to turn character codes into text are read: `bfchar`, `bfrange`
-//! and `codespacerange`. The CMap is parsed with the ordinary PDF tokenizer — it is a
-//! PostScript-like text that is *never executed*.
+//! Only the parts needed to turn character codes into text or CIDs are read: `bfchar`, `bfrange`,
+//! `cidchar`, `cidrange`, `codespacerange`, and the `CMapName` / `Ordering` metadata hints. The
+//! CMap is parsed with the ordinary PDF tokenizer — it is a PostScript-like text that is *never
+//! executed*.
 
 use std::collections::HashMap;
+
+use arca_container::text::truncate_utf8;
 
 use super::encoding::glyph_to_string;
 use super::lex::{Lexer, Tok};
 
 /// Most mappings kept per CMap.
 const MAX_ENTRIES: usize = 1 << 19;
+/// Longest metadata hint (`CMapName` or `CIDSystemInfo /Ordering`) kept, in bytes.
+const MAX_META_LEN: usize = 64;
 /// Longest text one code may map to, in UTF-16 units. Real maps send a code to a letter or to a
 /// ligature's few letters; a map of half a million codes to megabyte strings would multiply
 /// into every string shown. A longer destination is not a mapping at all.
@@ -18,8 +23,8 @@ const MAX_TARGET_UNITS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
-    /// `<lo> <hi> <base>`: the code `lo + k` maps to `base` with its last UTF-16 unit
-    /// increased by `k`.
+    /// `<lo> <hi> <base>`: the code `lo + k` maps to `base` with its trailing Unicode scalar
+    /// (UTF-16 surrogate pair or single UTF-16 unit) increased by `k`.
     Base(Vec<u16>),
     /// `<lo> <hi> [<a> <b> ...]`.
     List(Vec<String>),
@@ -37,8 +42,13 @@ struct Range {
 pub(super) struct CMap {
     singles: HashMap<u32, String>,
     ranges: Vec<Range>,
+    cid_singles: HashMap<u32, u32>,
+    /// Sorted `(lo, hi, start_cid)`.
+    cid_ranges: Vec<(u32, u32, u32)>,
     /// `(lo, hi, byte length)`.
     codespaces: Vec<(u32, u32, usize)>,
+    cmap_name: Option<String>,
+    ordering: Option<String>,
 }
 
 fn code_of(bytes: &[u8]) -> Option<u32> {
@@ -71,16 +81,89 @@ fn target_text(bytes: &[u8]) -> String {
     units_to_string(&utf16_units(bytes))
 }
 
+fn cap_meta(s: &str) -> String {
+    truncate_utf8(s, MAX_META_LEN).to_owned()
+}
+
+const fn is_high_surrogate(u: u16) -> bool {
+    matches!(u, 0xD800..=0xDBFF)
+}
+
+const fn is_low_surrogate(u: u16) -> bool {
+    matches!(u, 0xDC00..=0xDFFF)
+}
+
+/// Advances the last Unicode scalar in a UTF-16 base string by `k` without splitting surrogate
+/// pairs or wrapping past the Unicode range.
+fn increment_utf16_base(units: &[u16], k: u32) -> Option<String> {
+    let mut u = units.to_vec();
+    if let Some(prefix_len) = u.len().checked_sub(2)
+        && let (Some(&hi), Some(&lo)) = (u.get(prefix_len), u.get(prefix_len + 1))
+        && is_high_surrogate(hi)
+        && is_low_surrogate(lo)
+    {
+        let hi_part = u32::from(hi.checked_sub(0xD800)?) << 10;
+        let lo_part = u32::from(lo.checked_sub(0xDC00)?);
+        let cp = 0x10000u32.checked_add(hi_part)?.checked_add(lo_part)?;
+        let next = cp.checked_add(k)?;
+        let ch = char::from_u32(next)?;
+        let mut enc = [0u16; 2];
+        let encoded = ch.encode_utf16(&mut enc);
+        u.truncate(prefix_len);
+        u.extend_from_slice(encoded);
+        return Some(units_to_string(&u));
+    }
+    let last = u.last_mut()?;
+    let delta = u16::try_from(k).ok()?;
+    *last = last.checked_add(delta)?;
+    Some(units_to_string(&u))
+}
+
 impl CMap {
     /// Parses a CMap program.
     pub(super) fn parse(data: &[u8]) -> Self {
+        Self::parse_with_limit(data, MAX_ENTRIES)
+    }
+
+    fn parse_with_limit(data: &[u8], max_entries: usize) -> Self {
         let mut map = Self::default();
         let mut lx = Lexer::new(data, 0);
         let mut entries = 0usize;
-        loop {
+        'outer: loop {
             let tok = lx.next_tok();
             match tok {
                 Tok::Eof => break,
+                Tok::Name(n) if n == "CMapName" => {
+                    if map.cmap_name.is_none() {
+                        let saved = lx.clone();
+                        if let Tok::Name(val) = lx.next_tok() {
+                            let s = cap_meta(&val);
+                            if !s.is_empty() {
+                                map.cmap_name = Some(s);
+                            }
+                        } else {
+                            lx = saved;
+                        }
+                    }
+                }
+                Tok::Name(n) if n == "Ordering" => {
+                    if map.ordering.is_none() {
+                        let saved = lx.clone();
+                        let raw = match lx.next_tok() {
+                            Tok::Str(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+                            Tok::Name(s) => Some(s),
+                            _ => None,
+                        };
+                        if let Some(val) = raw {
+                            let s = cap_meta(&val);
+                            if !s.is_empty() {
+                                map.ordering = Some(s);
+                            }
+                        } else {
+                            lx = saved;
+                        }
+                    }
+                }
                 Tok::Kw(b"begincodespacerange") => {
                     while let (Tok::Str(lo), Tok::Str(hi)) = (lx.next_tok(), lx.next_tok()) {
                         if let (Some(l), Some(h)) = (code_of(&lo), code_of(&hi))
@@ -97,9 +180,9 @@ impl CMap {
                             Tok::Name(n) => glyph_to_string(&n).unwrap_or_default(),
                             _ => break,
                         };
-                        entries += 1;
-                        if entries > MAX_ENTRIES {
-                            return map;
+                        entries = entries.saturating_add(1);
+                        if entries > max_entries {
+                            break 'outer;
                         }
                         if let Some(code) = code_of(&src)
                             && !dst.is_empty()
@@ -111,34 +194,46 @@ impl CMap {
                 Tok::Kw(b"beginbfrange") => {
                     while let Tok::Str(lo) = lx.next_tok() {
                         let Tok::Str(hi) = lx.next_tok() else { break };
-                        let target = match lx.next_tok() {
+                        let (target, counted) = match lx.next_tok() {
                             Tok::Str(d) if d.len() <= MAX_TARGET_UNITS * 2 => {
-                                Target::Base(utf16_units(&d))
+                                (Target::Base(utf16_units(&d)), false)
                             }
                             // Too long to be a mapping: the range maps nothing.
-                            Tok::Str(_) => Target::List(Vec::new()),
+                            Tok::Str(_) => (Target::List(Vec::new()), false),
                             Tok::ArrOpen => {
                                 let mut list = Vec::new();
+                                let mut saw_item = false;
                                 loop {
                                     match lx.next_tok() {
-                                        Tok::Str(d) => list.push(target_text(&d)),
+                                        Tok::Str(d) => {
+                                            saw_item = true;
+                                            entries = entries.saturating_add(1);
+                                            if entries > max_entries {
+                                                break 'outer;
+                                            }
+                                            list.push(target_text(&d));
+                                        }
                                         Tok::Name(n) => {
-                                            list.push(glyph_to_string(&n).unwrap_or_default())
+                                            saw_item = true;
+                                            entries = entries.saturating_add(1);
+                                            if entries > max_entries {
+                                                break 'outer;
+                                            }
+                                            list.push(glyph_to_string(&n).unwrap_or_default());
                                         }
                                         Tok::ArrClose | Tok::Eof => break,
                                         _ => {}
                                     }
-                                    if list.len() > MAX_ENTRIES {
-                                        return map;
-                                    }
                                 }
-                                Target::List(list)
+                                (Target::List(list), saw_item)
                             }
                             _ => break,
                         };
-                        entries += 1;
-                        if entries > MAX_ENTRIES {
-                            return map;
+                        if !counted {
+                            entries = entries.saturating_add(1);
+                            if entries > max_entries {
+                                break 'outer;
+                            }
                         }
                         if let (Some(l), Some(h)) = (code_of(&lo), code_of(&hi))
                             && l <= h
@@ -147,10 +242,41 @@ impl CMap {
                         }
                     }
                 }
+                Tok::Kw(b"begincidchar") => {
+                    while let Tok::Str(src) = lx.next_tok() {
+                        let Tok::Int(cid) = lx.next_tok() else { break };
+                        entries = entries.saturating_add(1);
+                        if entries > max_entries {
+                            break 'outer;
+                        }
+                        if let (Some(code), Ok(cid)) = (code_of(&src), u32::try_from(cid)) {
+                            map.cid_singles.insert(code, cid);
+                        }
+                    }
+                }
+                Tok::Kw(b"begincidrange") => {
+                    while let Tok::Str(lo) = lx.next_tok() {
+                        let Tok::Str(hi) = lx.next_tok() else { break };
+                        let Tok::Int(start_cid) = lx.next_tok() else {
+                            break;
+                        };
+                        entries = entries.saturating_add(1);
+                        if entries > max_entries {
+                            break 'outer;
+                        }
+                        if let (Some(l), Some(h), Ok(cid)) =
+                            (code_of(&lo), code_of(&hi), u32::try_from(start_cid))
+                            && l <= h
+                        {
+                            map.cid_ranges.push((l, h, cid));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
         map.ranges.sort_by_key(|r| r.lo);
+        map.cid_ranges.sort_by_key(|r| r.0);
         map
     }
 
@@ -161,6 +287,16 @@ impl CMap {
 
     pub(super) fn has_codespaces(&self) -> bool {
         !self.codespaces.is_empty()
+    }
+
+    /// The `/CMapName` hint from the CMap header, if present.
+    pub(super) fn name(&self) -> Option<&str> {
+        self.cmap_name.as_deref()
+    }
+
+    /// The `/CIDSystemInfo /Ordering` hint from the CMap header, if present.
+    pub(super) fn ordering(&self) -> Option<&str> {
+        self.ordering.as_deref()
     }
 
     /// Text for `code`, if mapped.
@@ -174,18 +310,29 @@ impl CMap {
             if code > r.hi {
                 continue;
             }
-            let k = code - r.lo;
+            let k = code.checked_sub(r.lo)?;
             match &r.target {
-                Target::Base(units) => {
-                    let mut u = units.clone();
-                    let last = u.last_mut()?;
-                    *last = last.wrapping_add(u16::try_from(k & 0xFFFF).unwrap_or(0));
-                    return Some(units_to_string(&u));
-                }
+                Target::Base(units) => return increment_utf16_base(units, k),
                 Target::List(list) => {
                     return list.get(usize::try_from(k).ok()?).filter(|s| !s.is_empty()).cloned();
                 }
             }
+        }
+        None
+    }
+
+    /// CID for character `code` from `begincidchar` / `begincidrange`, if mapped.
+    pub(super) fn lookup_cid(&self, code: u32) -> Option<u32> {
+        if let Some(&cid) = self.cid_singles.get(&code) {
+            return Some(cid);
+        }
+        let upto = self.cid_ranges.partition_point(|r| r.0 <= code);
+        for &(lo, hi, base) in self.cid_ranges.get(..upto)?.iter().rev().take(8) {
+            if code > hi {
+                continue;
+            }
+            let offset = code.checked_sub(lo)?;
+            return base.checked_add(offset);
         }
         None
     }
@@ -203,7 +350,9 @@ impl CMap {
             let mut found = None;
             if !self.codespaces.is_empty() {
                 for n in 1..=4usize {
-                    let Some(chunk) = bytes.get(i..i + n) else { break };
+                    let Some(chunk) = bytes.get(i..i + n) else {
+                        break;
+                    };
                     let Some(code) = code_of(chunk) else { break };
                     if self
                         .codespaces
@@ -285,6 +434,85 @@ endcmap CMapName currentdict /CMap defineresource pop end end";
     fn ranges_may_not_wrap_or_invert() {
         let m = CMap::parse(b"1 beginbfrange <0010> <0005> <0041> endbfrange 1 beginbfrange <0000> <FFFF> <0041> endbfrange".as_slice());
         assert_eq!(m.lookup(0x10).as_deref(), Some("Q"));
+    }
+
+    #[test]
+    fn cidchar_cidrange_and_metadata_hints() {
+        let src = br"/CIDInit /ProcSet findresource begin 12 dict begin begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> def
+/CMapName /UniGB-UTF16-H def
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+2 begincidchar <0003> 1 <0010> 42 endcidchar
+2 begincidrange <0020> <0025> 100 <0100> <0110> 4294967290 endcidrange
+1 begincidrange <0050> <0040> 500 endcidrange
+1 begincidrange <0060> <0062> -5 endcidrange
+endcmap";
+        let m = CMap::parse(src);
+        assert_eq!(m.name(), Some("UniGB-UTF16-H"));
+        assert_eq!(m.ordering(), Some("GB1"));
+        assert_eq!(m.lookup_cid(0x0003), Some(1));
+        assert_eq!(m.lookup_cid(0x0010), Some(42));
+        assert_eq!(m.lookup_cid(0x0020), Some(100));
+        assert_eq!(m.lookup_cid(0x0025), Some(105));
+        assert_eq!(m.lookup_cid(0x0026), None);
+        // Overflow in start_cid + offset returns None instead of wrapping.
+        assert_eq!(m.lookup_cid(0x0105), Some(4_294_967_295));
+        assert_eq!(m.lookup_cid(0x0106), None);
+        // Inverted and negative CID ranges are skipped.
+        assert_eq!(m.lookup_cid(0x0045), None);
+        assert_eq!(m.lookup_cid(0x0060), None);
+    }
+
+    #[test]
+    fn bfrange_increments_utf16_surrogate_pairs() {
+        let src = br"4 beginbfrange
+<0001> <0003> <D840DC00>
+<0010> <0012> <D83DDFFF>
+<0020> <0022> <DBFFDFFE>
+<0030> <0031> <0041D83DDE00>
+endbfrange";
+        let m = CMap::parse(src);
+        assert_eq!(m.lookup(1).as_deref(), Some("\u{20000}"));
+        assert_eq!(m.lookup(2).as_deref(), Some("\u{20001}"));
+        assert_eq!(m.lookup(3).as_deref(), Some("\u{20002}"));
+        // Crossing low-surrogate boundary advances the high surrogate cleanly.
+        assert_eq!(m.lookup(0x10).as_deref(), Some("\u{1F7FF}"));
+        assert_eq!(m.lookup(0x11).as_deref(), Some("\u{1F800}"));
+        assert_eq!(m.lookup(0x12).as_deref(), Some("\u{1F801}"));
+        // Past U+10FFFF fails cleanly instead of producing broken surrogates.
+        assert_eq!(m.lookup(0x20).as_deref(), Some("\u{10FFFE}"));
+        assert_eq!(m.lookup(0x21).as_deref(), Some("\u{10FFFF}"));
+        assert_eq!(m.lookup(0x22), None);
+        // Prefix unit before trailing surrogate pair is preserved.
+        assert_eq!(m.lookup(0x30).as_deref(), Some("A\u{1F600}"));
+        assert_eq!(m.lookup(0x31).as_deref(), Some("A\u{1F601}"));
+    }
+
+    #[test]
+    fn entry_limit_caps_and_sorts_ranges() {
+        let src = br"2 begincidrange <0030> <0035> 30 <0010> <0015> 10 endcidrange
+2 begincidchar <0001> 1 <0002> 2 endcidchar";
+        let m = CMap::parse_with_limit(src, 3);
+        assert_eq!(m.lookup_cid(0x0010), Some(10));
+        assert_eq!(m.lookup_cid(0x0030), Some(30));
+        assert_eq!(m.lookup_cid(0x0001), Some(1));
+        assert_eq!(m.lookup_cid(0x0002), None);
+
+        let arr_src = br"1 beginbfrange <0001> <0004> [<0041> <0042> <0043> <0044>] endbfrange";
+        let a = CMap::parse_with_limit(arr_src, 2);
+        assert_eq!(a.lookup(1), None);
+        assert_eq!(a.lookup(2), None);
+    }
+
+    #[test]
+    fn malformed_metadata_does_not_eat_keywords() {
+        let src = br"/CMapName begincidchar <0001> 7 endcidchar
+/Ordering beginbfchar <0002> <0041> endbfchar";
+        let m = CMap::parse(src);
+        assert_eq!(m.name(), None);
+        assert_eq!(m.ordering(), None);
+        assert_eq!(m.lookup_cid(1), Some(7));
+        assert_eq!(m.lookup(2).as_deref(), Some("A"));
     }
 
     #[test]

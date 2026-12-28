@@ -36,6 +36,7 @@ mod decrypt;
 mod detect;
 mod doc;
 mod docx;
+mod eml;
 mod export;
 mod formula;
 #[cfg(feature = "fuzzing")]
@@ -57,6 +58,7 @@ mod rtf;
 pub mod sheet_draw;
 pub mod sink;
 mod slide_draw;
+mod svg;
 mod symbols;
 mod visio_draw;
 mod vsd;
@@ -72,6 +74,12 @@ mod testkit;
 mod tests_hardening;
 #[cfg(test)]
 mod tests_notice_details;
+#[cfg(test)]
+mod tests_wave10;
+#[cfg(test)]
+mod tests_wave8;
+#[cfg(test)]
+mod tests_wave9;
 
 use arca_container::cfb::CfbLimits;
 use arca_container::xml::XmlLimits;
@@ -218,6 +226,22 @@ pub fn sanitize_pdf(
     )
 }
 
+/// Returns the number of drawn pages for formats with a top-level page count (SVG).
+///
+/// # Errors
+/// See [`PreviewError`]; [`PreviewError::Unsupported`] for formats not handled here.
+pub fn page_count(data: &[u8], policy: &PreviewPolicy) -> Result<u32, PreviewError> {
+    if data.len() > policy.max_input_bytes {
+        return Err(PreviewError::TooLarge(policy.max_input_bytes));
+    }
+    match arca_xray::format::sniff(data) {
+        arca_xray::format::Magic::Text if detect::format_of(data, policy) == FileFormat::Svg => {
+            svg::page_count(data, policy)
+        }
+        _ => Err(PreviewError::Unsupported(detect::format_of(data, policy))),
+    }
+}
+
 /// Draws page `index` (from 0) of a document: what is on it, as a list of things to draw.
 ///
 /// PDF pages, presentation slides (PPTX family, ODP, PPT), workbook pages (XLSX family, ODS, XLS),
@@ -265,9 +289,12 @@ pub fn render_page(
             FileFormat::Vsd => visio_draw::render_visio_page(data, index, policy),
             FileFormat::Xls => sheet_draw::render_workbook_page(data, index, policy),
             FileFormat::Doc => word_draw::render_text_page(data, index, policy),
-            FileFormat::Ppt => word_draw::render_slide_page(data, index, policy),
+            FileFormat::Ppt => ppt::draw::render_ppt_slide(data, index, policy),
             other => Err(PreviewError::Unsupported(other)),
         },
+        arca_xray::format::Magic::Text if detect::format_of(data, policy) == FileFormat::Svg => {
+            svg::render_page(data, index, policy)
+        }
         _ => Err(PreviewError::Unsupported(detect::format_of(data, policy))),
     }
 }

@@ -104,7 +104,9 @@ const INTERESTING: &[u64] = &[
 
 /// Writes `value` little-endian (`width` bytes) at `at`, if it fits.
 fn put_le(buf: &mut [u8], at: usize, width: usize, value: u64) {
-    let Some(slot) = buf.get_mut(at..at.saturating_add(width)) else { return };
+    let Some(slot) = buf.get_mut(at..at.saturating_add(width)) else {
+        return;
+    };
     for (b, v) in slot.iter_mut().zip(value.to_le_bytes()) {
         *b = v;
     }
@@ -247,7 +249,9 @@ fn walk(data: &[u8], what: &str) -> Walk {
     let mut stopped = cat.stopped;
     for obj in objects.iter().filter(|o| o.kind == 1).take(MAX_TABLES) {
         mix(&mut digest, u64::from(obj.page));
-        let Some(table) = db.table(obj.page) else { continue };
+        let Some(table) = db.table(obj.page) else {
+            continue;
+        };
         tables += 1;
         assert!(table.columns.len() <= CAP_COLUMNS, "{what}: {} columns", table.columns.len());
         let mut seen = 0u64;
@@ -283,7 +287,9 @@ fn check(data: &[u8], what: &str) {
 
 /// Runs [`check`]; on failure saves the input and re-raises with its path.
 fn check_or_save(data: &[u8], what: &str) {
-    let Err(payload) = catch_unwind(AssertUnwindSafe(|| check(data, what))) else { return };
+    let Err(payload) = catch_unwind(AssertUnwindSafe(|| check(data, what))) else {
+        return;
+    };
     let digest: String = arca_digest::sha256(data).to_string().chars().take(16).collect();
     let path = std::env::temp_dir().join(format!("arca-fuzz-failure-{digest}.bin"));
     let saved = match std::fs::write(&path, data) {
@@ -299,7 +305,9 @@ fn check_or_save(data: &[u8], what: &str) {
 }
 
 fn env_u64(name: &str, default: u64) -> u64 {
-    let Ok(text) = std::env::var(name) else { return default };
+    let Ok(text) = std::env::var(name) else {
+        return default;
+    };
     let parsed = match text.strip_prefix("0x") {
         Some(hex) => u64::from_str_radix(hex, 16),
         None => text.parse(),

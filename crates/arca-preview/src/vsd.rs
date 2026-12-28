@@ -135,7 +135,9 @@ pub(crate) fn decompress(data: &[u8], limit: usize) -> Option<Vec<u8>> {
                 pos += 1;
                 out.push(b);
             } else {
-                let (Some(p1), Some(p2)) = (it.next(), it.next()) else { break 'outer };
+                let (Some(p1), Some(p2)) = (it.next(), it.next()) else {
+                    break 'outer;
+                };
                 let len = usize::from(p2 & 0x0F) + 3;
                 let mut ptr = usize::from(p1) + (usize::from(p2 & 0xF0) << 4);
                 ptr = if ptr > 4078 { ptr - 4078 } else { ptr + 18 };
@@ -195,7 +197,9 @@ pub(crate) fn chunks(data: &[u8], version: u16, max: usize) -> Vec<Chunk<'_>> {
             }
         }
         let body_at = pos + CHUNK_HEADER;
-        let Some(body) = data.get(body_at..body_at + len) else { break };
+        let Some(body) = data.get(body_at..body_at + len) else {
+            break;
+        };
         out.push(Chunk { ty, id, level: u32::from(level), body });
         let mut end = body_at + len;
         if has_trailer && end + 8 <= data.len() {
@@ -459,7 +463,9 @@ impl Walk<'_, '_> {
         if !self.seen.insert(p.offset) {
             return;
         }
-        let Some(content) = self.v.open(p) else { return };
+        let Some(content) = self.v.open(p) else {
+            return;
+        };
         let shift = if p.compressed() { 4 } else { 0 };
         let scoped = matches!(p.ty, 0x15 | 0x1a | 0x1d | 0x1e);
         if scoped {

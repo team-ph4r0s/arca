@@ -11,7 +11,7 @@ name: ios
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     tags: ["v*"]
     paths:
       - "app/**"
@@ -90,6 +90,33 @@ jobs:
       # with the real core, and the app for the Simulator and for a device (unsigned).
       - name: iOS checks (tools/ios/check-ios.sh)
         run: bash tools/ios/check-ios.sh
+
+      - name: Verify required bundle resources inside the built .app
+        if: success()
+        run: |
+          set -euo pipefail
+          ipa="target/ios-app/Arca-unsigned.ipa"
+          entries="$(unzip -Z1 "$ipa")"
+          for req in \
+            "Payload/Arca.app/Info.plist" \
+            "Payload/Arca.app/PrivacyInfo.xcprivacy" \
+            "Payload/Arca.app/THIRD_PARTY_NOTICES.txt"; do
+            if ! grep -qxF "$req" <<<"$entries"; then
+              echo "Missing $req in $ipa" >&2
+              exit 1
+            fi
+          done
+          if ! grep -qE '^Payload/Arca\.app/(AppIcon.*\.png|Assets\.car)$' <<<"$entries"; then
+            echo "Missing AppIcon asset (Assets.car or AppIcon*.png) in $ipa" >&2
+            exit 1
+          fi
+          if [[ -d app/ShareExtension ]]; then
+            if ! grep -qE '^Payload/Arca\.app/PlugIns/[^/]+\.appex/Info\.plist$' <<<"$entries"; then
+              echo "Missing ShareExtension .appex bundle in $ipa" >&2
+              exit 1
+            fi
+          fi
+          echo "Verified bundle resources in $ipa."
 
       - name: Pack the XCFramework
         if: success()

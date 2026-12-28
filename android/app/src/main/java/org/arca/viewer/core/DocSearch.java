@@ -76,7 +76,11 @@ public final class DocSearch extends PageScanner {
 
     // ---- folding and matching ---------------------------------------------------------------
 
-    /** Folded form of every character already folded (0 = not yet; a folded character is never 0). */
+    /**
+     * Folded form of every character already folded (0 = not yet; a folded character is never 0).
+     * Reads and writes of 16-bit {@code char} elements are atomic under the JMM and
+     * {@link #foldSlow(char)} is pure, so a benign race can at worst repeat the computation.
+     */
     private static final char[] CACHE = new char[0x10000];
 
     /** Folds one character: lower case, no accent. The result is always one character. */

@@ -398,12 +398,16 @@ pub(crate) mod check {
             self.eat(b'"')?;
             let mut out = Vec::new();
             loop {
-                let Some(&b) = self.s.get(self.i) else { return Err("unterminated string".into()) };
+                let Some(&b) = self.s.get(self.i) else {
+                    return Err("unterminated string".into());
+                };
                 self.i += 1;
                 match b {
                     b'"' => break,
                     b'\\' => {
-                        let Some(&e) = self.s.get(self.i) else { return Err("bad escape".into()) };
+                        let Some(&e) = self.s.get(self.i) else {
+                            return Err("bad escape".into());
+                        };
                         self.i += 1;
                         match e {
                             b'"' | b'\\' | b'/' => out.push(e),

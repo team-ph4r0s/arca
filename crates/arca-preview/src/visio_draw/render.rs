@@ -20,7 +20,9 @@ use std::borrow::Cow;
 use super::geom::{Builder, Flags, Seg, round_corners};
 use super::model::{Cells, Doc, Fmt, Geom, Kind, PageDef, Row, Sheet, Val, cell, num};
 use crate::model::IMAGE_NONE;
-use crate::page::{MAX_PATH_NUMBERS, MAX_PRIMS, PageModel, Prim, op, style as pstyle};
+use crate::page::{
+    MAX_DASH_LEN, MAX_PATH_NUMBERS, MAX_PRIMS, PageModel, Prim, cap, join, op, style as pstyle,
+};
 use crate::sink::{CleanCounts, clean_text};
 
 /// Most shapes drawn on one page.
@@ -240,7 +242,9 @@ impl<'a> Look<'a> {
                 break;
             }
             seen.push(id);
-            let Some(st) = self.doc.styles.get(&id) else { break };
+            let Some(st) = self.doc.styles.get(&id) else {
+                break;
+            };
             out.push(st);
             next = match grp {
                 Grp::Line => st.line_style,
@@ -362,113 +366,24 @@ fn dash_lengths(pattern: f64) -> Option<&'static [f64]> {
     }
 }
 
-/// Cuts the stroked polylines of `ops` into dashes. Curves are flattened first. Returns `None`
-/// where the result would be too big (the line is then drawn solid).
-fn dash_path(ops: &[f32], pattern: &[f64], width: f32, limit: usize) -> Option<Vec<f32>> {
-    type Pt = (f64, f64);
-    // Flatten into polylines.
-    let mut lines: Vec<Vec<Pt>> = Vec::new();
-    let mut cur: Vec<Pt> = Vec::new();
-    let mut i = 0usize;
-    let num = |k: usize| ops.get(k).map(|v| f64::from(*v));
-    let flush = |cur: &mut Vec<Pt>, lines: &mut Vec<Vec<Pt>>| {
-        if cur.len() > 1 {
-            lines.push(std::mem::take(cur));
-        } else {
-            cur.clear();
-        }
-    };
-    while let Some(&code) = ops.get(i) {
-        if code == op::MOVE {
-            flush(&mut cur, &mut lines);
-            cur.push((num(i + 1)?, num(i + 2)?));
-            i += 3;
-        } else if code == op::LINE {
-            cur.push((num(i + 1)?, num(i + 2)?));
-            i += 3;
-        } else if code == op::CURVE {
-            let (x0, y0) = *cur.last()?;
-            let (c1, c2, e) = (
-                (num(i + 1)?, num(i + 2)?),
-                (num(i + 3)?, num(i + 4)?),
-                (num(i + 5)?, num(i + 6)?),
-            );
-            for s in 1..=12u8 {
-                let t = f64::from(s) / 12.0;
-                let u = 1.0 - t;
-                let b = |a: f64, b1: f64, c: f64, d: f64| {
-                    u * u * u * a + 3.0 * u * u * t * b1 + 3.0 * u * t * t * c + t * t * t * d
-                };
-                cur.push((b(x0, c1.0, c2.0, e.0), b(y0, c1.1, c2.1, e.1)));
-            }
-            i += 7;
-        } else {
-            // CLOSE: back to where the subpath began.
-            if let Some(&first) = cur.first() {
-                cur.push(first);
-            }
-            flush(&mut cur, &mut lines);
-            i += 1;
-        }
-    }
-    flush(&mut cur, &mut lines);
-
-    let unit = f64::from(width.max(0.75));
-    let period: f64 = pattern.iter().sum::<f64>() * unit;
-    if period <= 0.0 {
+/// Builds a proportional, positive, finite dash array in points from a Visio line pattern.
+fn dash_array(pattern: &[f64], width: f32) -> Option<Vec<f32>> {
+    if pattern.is_empty() || pattern.len() > MAX_DASH_LEN {
         return None;
     }
-    let mut out: Vec<f32> = Vec::new();
-    for pts in &lines {
-        let length: f64 = pts.windows(2).map(|w| segment(w).2).sum();
-        if length / period * 6.0 * (pattern.len() as f64 / 2.0) > limit as f64 {
+    let unit = f64::from(if width.is_finite() { width.max(0.75) } else { 0.75 });
+    let mut out = Vec::with_capacity(pattern.len());
+    for &len in pattern {
+        if !len.is_finite() || len <= 0.0 {
             return None;
         }
-        let (mut k, mut left, mut on) = (0usize, pattern.first().copied()? * unit, true);
-        let mut open = false;
-        for w in pts.windows(2) {
-            let (a, (dx, dy), seg) = segment(w);
-            if seg < 1e-6 {
-                continue;
-            }
-            let mut at = 0.0f64;
-            while at < seg {
-                let step = left.min(seg - at);
-                let from = (a.0 + dx * at, a.1 + dy * at);
-                let to = (from.0 + dx * step, from.1 + dy * step);
-                if on {
-                    if !open {
-                        out.extend([op::MOVE, f32c(from.0), f32c(from.1)]);
-                        open = true;
-                    }
-                    out.extend([op::LINE, f32c(to.0), f32c(to.1)]);
-                }
-                at += step;
-                left -= step;
-                if left <= 1e-9 {
-                    k = (k + 1) % pattern.len();
-                    left = pattern.get(k).copied()? * unit;
-                    on = k % 2 == 0;
-                    open = false;
-                }
-                if out.len() > limit {
-                    return None;
-                }
-            }
+        let scaled = f32c((len * unit).min(1.0e4));
+        if !scaled.is_finite() || scaled <= 0.0 {
+            return None;
         }
+        out.push(scaled);
     }
     Some(out)
-}
-
-/// The start, unit direction and length of the segment between the first two points of `w`.
-fn segment(w: &[(f64, f64)]) -> ((f64, f64), (f64, f64), f64) {
-    let (Some(&a), Some(&b)) = (w.first(), w.get(1)) else { return ((0.0, 0.0), (0.0, 0.0), 0.0) };
-    let len = (b.0 - a.0).hypot(b.1 - a.1);
-    if len < 1e-12 {
-        (a, (0.0, 0.0), 0.0)
-    } else {
-        (a, ((b.0 - a.0) / len, (b.1 - a.1) / len), len)
-    }
 }
 
 // ---- the recorder -------------------------------------------------------------------------------
@@ -647,7 +562,9 @@ impl<'a> Painter<'a> {
         let (line_color, line_on) = self.line_color(look);
         self.pattern = line_pattern(look);
         let (fill_color, fill_on) = self.fill_color(look);
-        if !geoms.is_empty() && (line_on || fill_on) {
+        let is_bare =
+            geoms.is_empty() && look.cell("BeginX").is_some() && look.cell("EndX").is_some();
+        if (!geoms.is_empty() && (line_on || fill_on)) || (is_bare && line_on) {
             self.style_notes(look);
         }
         let mut first_path: Option<Vec<(f64, f64)>> = None;
@@ -676,8 +593,8 @@ impl<'a> Painter<'a> {
             }
             self.emit_path(&segs, m, want_fill, want_line, fill_color, line_color, line_pt);
         }
-        if geoms.is_empty() && look.cell("BeginX").is_some() && look.cell("EndX").is_some() {
-            self.straight(look, parent, line_pt, line_color, line_on);
+        if is_bare {
+            first_path = self.straight(look, parent, line_pt, line_color, line_on);
         }
         if line_on && let Some(pts) = first_path {
             self.arrows(look, &pts, line_pt, line_color);
@@ -809,22 +726,28 @@ impl<'a> Painter<'a> {
         }
         self.numbers += ops.len();
         let width = f32c(width_pt.max(0.25));
-        // A dashed line: the fill (if any) first, then the dashes as a path of their own.
-        let dashes = if want_line {
-            dash_lengths(self.pattern).and_then(|pat| dash_path(&ops, pat, width, MAX_PATH_NUMBERS))
+        // Non-solid line patterns use `Prim::PathEx`; solid pattern 1 stays `Prim::Path`.
+        let dash = if want_line {
+            dash_lengths(self.pattern).and_then(|pat| dash_array(pat, width))
         } else {
             None
         };
-        if let Some(dashes) = dashes {
-            if fill_on {
-                self.push(Prim::Path { ops, fill, stroke: 0, width, even_odd: true });
-            }
-            if self.numbers.saturating_add(dashes.len()) > MAX_SEGMENTS * 3 {
-                self.full = true;
-                return;
-            }
-            self.numbers += dashes.len();
-            self.push(Prim::Path { ops: dashes, fill: 0, stroke: line, width, even_odd: false });
+        if let Some(dash) = dash {
+            let cap_style =
+                if float_index(self.pattern) == Some(3) { cap::ROUND } else { cap::BUTT };
+            self.push(Prim::PathEx {
+                ops,
+                fill: if fill_on { fill } else { 0 },
+                stroke: line,
+                width,
+                even_odd: true,
+                dash,
+                dash_offset: 0.0,
+                cap: cap_style,
+                join: join::MITER,
+                miter_limit: 4.0,
+                gradient: None,
+            });
             return;
         }
         self.push(Prim::Path {
@@ -838,13 +761,22 @@ impl<'a> Painter<'a> {
 
     /// A one-dimensional shape without geometry: the straight line from begin to end (in the
     /// coordinates of its parent).
-    fn straight(&mut self, look: &Look<'_>, parent: Mat, width_pt: f64, line: u32, on: bool) {
+    fn straight(
+        &mut self,
+        look: &Look<'_>,
+        parent: Mat,
+        width_pt: f64,
+        line: u32,
+        on: bool,
+    ) -> Option<Vec<(f64, f64)>> {
         if !on {
-            return;
+            return None;
         }
         let g = |n: &str| fin(look.num(n).unwrap_or(0.0), 1.0e7);
         let segs = [Seg::M(g("BeginX"), g("BeginY")), Seg::L(g("EndX"), g("EndY"))];
+        let pts = points_of(&segs, parent);
         self.emit_path(&segs, parent, false, true, 0, line, width_pt);
+        Some(pts)
     }
 
     fn arrows(&mut self, look: &Look<'_>, pts: &[(f64, f64)], width_pt: f64, color: u32) {
@@ -859,19 +791,37 @@ impl<'a> Painter<'a> {
             let ix = float_index(look.num(name).unwrap_or(2.0)).unwrap_or(2).min(6);
             SIZES.get(ix).copied().unwrap_or(3.0) * width_pt.max(0.75)
         };
-        if end && let [.., from, tip] = pts {
-            self.arrow(*tip, *from, size_of("EndArrowSize"), color);
+        if end
+            && let Some(&tip) = pts.last()
+            && let Some(&from) =
+                pts.iter().rev().skip(1).find(|p| (tip.0 - p.0).hypot(tip.1 - p.1) >= 1e-6)
+        {
+            self.arrow(tip, from, size_of("EndArrowSize"), color);
         }
-        if begin && let [tip, from, ..] = pts {
-            self.arrow(*tip, *from, size_of("BeginArrowSize"), color);
+        if begin
+            && let Some(&tip) = pts.first()
+            && let Some(&from) =
+                pts.iter().skip(1).find(|p| (tip.0 - p.0).hypot(tip.1 - p.1) >= 1e-6)
+        {
+            self.arrow(tip, from, size_of("BeginArrowSize"), color);
         }
     }
 
     /// A filled triangle at `tip`, pointing away from `from`, `len` points long.
     fn arrow(&mut self, tip: (f64, f64), from: (f64, f64), len: f64, color: u32) {
+        if !tip.0.is_finite()
+            || !tip.1.is_finite()
+            || !from.0.is_finite()
+            || !from.1.is_finite()
+            || !len.is_finite()
+            || len <= 0.0
+        {
+            return;
+        }
+        let len = len.min(1.0e4);
         let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
         let d = dx.hypot(dy);
-        if d < 1e-9 {
+        if !d.is_finite() || d < 1e-9 {
             return;
         }
         let (ux, uy) = (dx / d, dy / d);
@@ -1169,6 +1119,7 @@ fn points_of(segs: &[Seg], m: Mat) -> Vec<(f64, f64)> {
         match *s {
             Seg::M(x, y) | Seg::L(x, y) => out.push(m.apply(x, y)),
             Seg::C(c) => {
+                out.push(m.apply(c[0], c[1]));
                 out.push(m.apply(c[2], c[3]));
                 out.push(m.apply(c[4], c[5]));
             }
@@ -1402,5 +1353,126 @@ pub(crate) fn draw_page<'a>(
         notes: p.notes,
         hidden_omitted: p.hidden_omitted,
         hidden_shown: p.hidden_shown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dash_array_is_proportional_positive_and_bounded() {
+        assert_eq!(dash_lengths(0.0), None);
+        assert_eq!(dash_lengths(1.0), None);
+        assert_eq!(dash_lengths(2.0), Some(&[4.0, 3.0][..]));
+        assert_eq!(dash_lengths(3.0), Some(&[1.0, 2.0][..]));
+        assert_eq!(dash_lengths(4.0), Some(&[4.0, 2.0, 1.0, 2.0][..]));
+        assert_eq!(dash_lengths(5.0), Some(&[4.0, 2.0, 1.0, 2.0, 1.0, 2.0][..]));
+        assert_eq!(dash_lengths(9.0), Some(&[8.0, 3.0][..]));
+
+        assert_eq!(dash_array(&[], 1.0), None);
+        let too_long = vec![1.0; MAX_DASH_LEN + 1];
+        assert_eq!(dash_array(&too_long, 1.0), None);
+        assert_eq!(dash_array(&[0.0, 2.0], 1.0), None);
+        assert_eq!(dash_array(&[f64::NAN, 2.0], 1.0), None);
+
+        let d = dash_array(&[4.0, 3.0], 2.0);
+        assert_eq!(d, Some(vec![8.0, 6.0]));
+        let nan_w = dash_array(&[4.0, 3.0], f32::NAN);
+        assert_eq!(nan_w, Some(vec![3.0, 2.25]));
+        let huge = dash_array(&[4.0, 3.0], 1.0e20);
+        assert!(matches!(huge, Some(v) if v.iter().all(|x| x.is_finite() && *x > 0.0)));
+    }
+
+    #[test]
+    fn non_solid_connector_emits_path_ex_with_balanced_state_and_arrows() {
+        let page = PageDef {
+            sheet: vec![("PageWidth", Val::Num(8.5)), ("PageHeight", Val::Num(11.0))],
+            shapes: vec![Sheet {
+                id: 1,
+                kind: Kind::Shape,
+                cells: vec![
+                    ("BeginX", Val::Num(1.0)),
+                    ("BeginY", Val::Num(2.0)),
+                    ("EndX", Val::Num(5.0)),
+                    ("EndY", Val::Num(2.0)),
+                    ("LinePattern", Val::Num(3.0)),
+                    ("LineWeight", Val::Num(2.0 / PT)),
+                    ("BeginArrow", Val::Num(13.0)),
+                    ("EndArrow", Val::Num(13.0)),
+                ],
+                ..Sheet::default()
+            }],
+            ..PageDef::default()
+        };
+        let doc = Doc::default();
+        let r = draw_page(&doc, &page, None, 0, 1, true);
+        assert!(r.page.prims.len() <= MAX_PRIMS);
+        assert!(r.notes.iter().any(|n| n.contains("dash patterns")));
+        assert!(r.notes.iter().any(|n| n.contains("arrowheads")));
+        let path_ex_count = r
+            .page
+            .prims
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p,
+                    Prim::PathEx { dash, cap: c, stroke, width, .. }
+                        if *stroke != 0
+                            && *width > 0.0
+                            && *c == cap::ROUND
+                            && dash.as_slice() == [2.0, 4.0]
+                )
+            })
+            .count();
+        assert_eq!(path_ex_count, 1);
+        let arrow_count = r
+            .page
+            .prims
+            .iter()
+            .filter(|p| matches!(p, Prim::Path { fill, stroke: 0, .. } if *fill != 0))
+            .count();
+        assert_eq!(arrow_count, 2);
+        let saves = r.page.prims.iter().filter(|p| matches!(p, Prim::Save)).count();
+        let restores = r.page.prims.iter().filter(|p| matches!(p, Prim::Restore)).count();
+        assert_eq!(saves, restores);
+        for p in &r.page.prims {
+            match p {
+                Prim::Path { ops, width, .. } => {
+                    assert!(ops.iter().all(|v| v.is_finite()) && width.is_finite());
+                }
+                Prim::PathEx { ops, width, dash, dash_offset, miter_limit, .. } => {
+                    assert!(ops.iter().all(|v| v.is_finite()) && width.is_finite());
+                    assert!(dash.iter().all(|v| v.is_finite() && *v > 0.0));
+                    assert!(dash_offset.is_finite() && miter_limit.is_finite());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn solid_line_stays_plain_path() {
+        let page = PageDef {
+            sheet: vec![("PageWidth", Val::Num(8.5)), ("PageHeight", Val::Num(11.0))],
+            shapes: vec![Sheet {
+                id: 1,
+                kind: Kind::Shape,
+                cells: vec![
+                    ("BeginX", Val::Num(1.0)),
+                    ("BeginY", Val::Num(1.0)),
+                    ("EndX", Val::Num(4.0)),
+                    ("EndY", Val::Num(1.0)),
+                    ("LinePattern", Val::Num(1.0)),
+                ],
+                ..Sheet::default()
+            }],
+            ..PageDef::default()
+        };
+        let doc = Doc::default();
+        let r = draw_page(&doc, &page, None, 0, 1, true);
+        assert_eq!(r.page.prims.len(), 1);
+        assert!(matches!(r.page.prims.first(), Some(Prim::Path { stroke, .. }) if *stroke != 0));
+        assert!(!r.page.approximate);
     }
 }

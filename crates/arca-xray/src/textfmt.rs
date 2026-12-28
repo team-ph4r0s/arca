@@ -7,8 +7,7 @@
 //! Text whose kind is not understood (an XML document with an unknown root element) is not
 //! passed as clean.
 
-use arca_container::xml::{self, XmlLimits};
-use quick_xml::events::BytesStart;
+use arca_container::xml::{self, StartTag, XmlLimits};
 
 use crate::format::{FileFormat, classify_text};
 use crate::ooxml::{self, Rel};
@@ -38,6 +37,21 @@ pub(crate) fn scan(ctx: &mut Ctx<'_>, data: &[u8], loc: &str) -> Result<FileForm
     if let Some(what) = executable_text(&text) {
         return executable(ctx, what, loc);
     }
+    if crate::mms_text::looks_like_vcard(data) {
+        ctx.identified(FileFormat::PlainText);
+        crate::mms_text::scan_vcard(ctx, data, loc)?;
+        return Ok(FileFormat::PlainText);
+    }
+    if crate::mms_text::looks_like_icalendar(data) {
+        ctx.identified(FileFormat::PlainText);
+        crate::mms_text::scan_icalendar(ctx, data, loc)?;
+        return Ok(FileFormat::PlainText);
+    }
+    if crate::mms_text::looks_like_smil(&text) {
+        ctx.identified(FileFormat::FlatXml);
+        crate::mms_text::scan_smil(ctx, data, loc)?;
+        return Ok(FileFormat::FlatXml);
+    }
     let mut format = classify_text(&text);
     if text.starts_with("ID;") {
         format = FileFormat::Csv;
@@ -49,7 +63,12 @@ pub(crate) fn scan(ctx: &mut Ctx<'_>, data: &[u8], loc: &str) -> Result<FileForm
     // Markup is looked for in every kind of text: a note, a CSV cell or a Markdown file can
     // all carry `<script>` or `onload=`, and which kind a file was taken for is the author's
     // choice.
-    scan_markup(ctx, &text, loc);
+    let markup_text = if format == FileFormat::Markdown {
+        strip_markdown_fences(&text)
+    } else {
+        std::borrow::Cow::Borrowed(text.as_ref())
+    };
+    scan_markup(ctx, &markup_text, loc);
     match format {
         FileFormat::Csv | FileFormat::Tsv => {
             if text.starts_with("ID;") {
@@ -223,7 +242,9 @@ impl Cells {
     /// Judges one cell. `line` is only used for the example in the report.
     fn cell(&mut self, ctx: &mut Ctx<'_>, line: usize, raw: &str, loc: &str) {
         let c = raw.trim();
-        let Some(first) = c.chars().next() else { return };
+        let Some(first) = c.chars().next() else {
+            return;
+        };
         if !matches!(first, '=' | '+' | '-' | '@') {
             return;
         }
@@ -407,9 +428,104 @@ fn name_ends(b: Option<&u8>) -> bool {
     !b.is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'))
 }
 
+/// Explicit allowlist of HTML event-handler attribute names (lower case).
+const HTML_EVENT_HANDLERS: &[&str] = &[
+    "onafterprint",
+    "onanimationstart",
+    "onauxclick",
+    "onbeforeunload",
+    "onblur",
+    "onchange",
+    "onclick",
+    "oncontextmenu",
+    "oncopy",
+    "oncut",
+    "ondblclick",
+    "ondrag",
+    "ondrop",
+    "onerror",
+    "onfocus",
+    "onfocusin",
+    "onfocusout",
+    "onhashchange",
+    "oninput",
+    "onkeydown",
+    "onkeypress",
+    "onkeyup",
+    "onload",
+    "onmessage",
+    "onmousedown",
+    "onmouseenter",
+    "onmouseleave",
+    "onmousemove",
+    "onmouseout",
+    "onmouseover",
+    "onmouseup",
+    "onpageshow",
+    "onpaste",
+    "onpointerdown",
+    "onresize",
+    "onscroll",
+    "onstorage",
+    "onsubmit",
+    "ontoggle",
+    "ontransitionend",
+    "onunload",
+    "onwheel",
+];
+
+/// Parses a CommonMark fenced code block marker at the start of a line.
+fn fence_marker(line: &str) -> Option<(u8, usize, &str)> {
+    let indent = line.bytes().take(4).take_while(|&b| b == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let rest = line.get(indent..)?;
+    let ch = *rest.as_bytes().first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let count = rest.bytes().take_while(|&b| b == ch).count();
+    if count < 3 {
+        return None;
+    }
+    let after = rest.get(count..)?;
+    Some((ch, count, after))
+}
+
+/// Returns `text` without Markdown fenced code blocks (`` ``` `` or `~~~`), so code examples
+/// in documentation are not treated as live HTML markup.
+fn strip_markdown_fences(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut fence: Option<(u8, usize)> = None;
+    let mut out: Option<String> = None;
+    let mut offset = 0usize;
+    for chunk in text.split_inclusive('\n') {
+        let line = chunk.trim_end_matches(['\r', '\n']);
+        let marker = fence_marker(line);
+        if let Some((fc, flen)) = fence {
+            if let Some((c, len, after)) = marker
+                && c == fc
+                && len >= flen
+                && after.trim().is_empty()
+            {
+                fence = None;
+            }
+        } else if let Some((c, len, after)) = marker
+            && (c == b'~' || !after.contains('`'))
+        {
+            fence = Some((c, len));
+            out.get_or_insert_with(|| text.get(..offset).unwrap_or_default().to_owned());
+        } else if let Some(buf) = out.as_mut() {
+            buf.push_str(chunk);
+        }
+        offset += chunk.len();
+    }
+    out.map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
+}
+
 /// One pass over `text` for the constructs that make markup active: script-bearing elements,
 /// event-handler attributes, script URLs and meta redirects. External pictures are recorded too.
-fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
+pub(crate) fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
     const TAGS: &[(&[u8], &str)] = &[
         (b"script", "<script> element"),
         (b"iframe", "<iframe> element"),
@@ -426,12 +542,26 @@ fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
             seen.push(what);
         }
     };
+    let mut in_tag = false;
+    let mut tag_quote: Option<u8> = None;
     let mut images = 0usize;
     let mut i = 0usize;
     while let Some(&b) = bytes.get(i) {
+        if in_tag {
+            match (tag_quote, b) {
+                (Some(q), c) if c == q => tag_quote = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') => tag_quote = Some(b),
+                (None, b'>') => in_tag = false,
+                _ => {}
+            }
+        }
         match b {
             b'<' => {
                 let rest = bytes.get(i + 1..).unwrap_or(&[]);
+                if tag_quote.is_none() && rest.first().is_some_and(u8::is_ascii_alphabetic) {
+                    in_tag = true;
+                }
                 for (name, what) in TAGS {
                     if starts_with_ci(rest, name) && name_ends(rest.get(name.len())) {
                         note(what);
@@ -460,8 +590,8 @@ fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
                     }
                 }
             }
-            b'=' => {
-                // `onload=`, `onerror =`: an identifier starting with "on" before the equals sign.
+            b'=' if in_tag && tag_quote.is_none() => {
+                // Only known HTML event-handler attributes inside an opening tag.
                 let mut end = i;
                 while end > 0 && bytes.get(end - 1).is_some_and(|c| c.is_ascii_whitespace()) {
                     end -= 1;
@@ -475,7 +605,9 @@ fn scan_markup(ctx: &mut Ctx<'_>, text: &str, loc: &str) {
                     || bytes.get(start - 1).is_some_and(|c| {
                         c.is_ascii_whitespace() || matches!(c, b'"' | b'\'' | b'/')
                     });
-                if ident.len() >= 4 && boundary && starts_with_ci(ident, b"on") {
+                if boundary
+                    && HTML_EVENT_HANDLERS.iter().any(|h| ident.eq_ignore_ascii_case(h.as_bytes()))
+                {
                     note("event handler attribute (on...=)");
                 }
             }
@@ -518,9 +650,9 @@ struct RootProbe {
 }
 
 impl Visitor for RootProbe {
-    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, anc: &Ancestors) {
+    fn start(&mut self, _ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, anc: &Ancestors) {
         if anc.is_empty() && self.name.is_none() {
-            let full: &str = e.name().into_inner();
+            let full: &str = e.name();
             self.name = Some(full.to_owned());
             for (k, v) in xml::attrs(e) {
                 if (k == "xmlns" || k.starts_with("xmlns:")) && self.namespaces.len() < 32 {
@@ -537,12 +669,15 @@ fn flat_xml(ctx: &mut Ctx<'_>, text: &str, loc: &str) -> Result<(), Abort> {
     if !xmlwalk::walk(ctx, text.as_bytes(), loc, &mut probe)? {
         return Ok(());
     }
-    let Some(name) = probe.name else { return Ok(()) };
+    let Some(name) = probe.name else {
+        return Ok(());
+    };
     let (prefix, local) = xml::split_qname(&name);
     let has_ns = |needle: &str| probe.namespaces.iter().any(|n| n.contains(needle));
     let bytes = text.as_bytes();
     match (prefix, local) {
-        (_, "svg") => ooxml::scan_svg(ctx, bytes, loc)?,
+        (_, "svg") => crate::svg::scan(ctx, bytes, loc)?,
+        (_, l) if l.eq_ignore_ascii_case("smil") => crate::mms_text::scan_smil(ctx, bytes, loc)?,
         // RDF metadata (ODF `manifest.rdf`): statements about the document, nothing that runs.
         (_, "RDF") => {}
         (Some("pkg"), "package") => scan_flat_opc(ctx, bytes, loc)?,
@@ -581,7 +716,7 @@ fn scan_excel_xml(ctx: &mut Ctx<'_>, bytes: &[u8], loc: &str) -> Result<(), Abor
         loc: String,
     }
     impl Visitor for V {
-        fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _a: &Ancestors) {
+        fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _a: &Ancestors) {
             for (k, v) in xml::attrs(e) {
                 let local = xml::split_qname(&k).1;
                 if local == "Formula" {
@@ -611,7 +746,7 @@ fn scan_flat_opc(ctx: &mut Ctx<'_>, bytes: &[u8], loc: &str) -> Result<(), Abort
         loc: String,
     }
     impl Visitor for Rels {
-        fn start(&mut self, ctx: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _a: &Ancestors) {
+        fn start(&mut self, ctx: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _a: &Ancestors) {
             if xml::local_name(e) == "Relationship" {
                 let external = xml::attrs(e).iter().any(|(k, v)| {
                     xml::split_qname(k).1 == "TargetMode" && v.eq_ignore_ascii_case("External")
@@ -644,7 +779,7 @@ fn scan_blobs(ctx: &mut Ctx<'_>, bytes: &[u8], loc: &str) -> Result<(), Abort> {
         parts: usize,
     }
     impl Visitor for V {
-        fn start(&mut self, _c: &mut Ctx<'_>, e: &BytesStart<'_>, _empty: bool, _a: &Ancestors) {
+        fn start(&mut self, _c: &mut Ctx<'_>, e: &StartTag<'_>, _empty: bool, _a: &Ancestors) {
             if matches!(xml::local_name(e), "binaryData" | "binData") && self.parts < 256 {
                 self.parts += 1;
                 let name = xml::attr(e, "name").unwrap_or_default();
@@ -724,33 +859,5 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_roundtrip() {
-        assert_eq!(base64_decode("SGVsbG8=").as_deref(), Some(&b"Hello"[..]));
-        assert_eq!(base64_decode("SGVs\nbG8").as_deref(), Some(&b"Hello"[..]));
-        assert_eq!(base64_decode("!!"), None);
-    }
-
-    #[test]
-    fn fields_follow_rfc_4180() {
-        let mut got = Vec::new();
-        for_each_field("a,\"b,c\",\"d\"\"e\"\n=x;y\n", Sep::Commas, |l, f| {
-            got.push((l, f.to_owned()))
-        });
-        assert_eq!(got[1].1, "b,c");
-        assert_eq!(got[2].1, "d\"e");
-        assert_eq!(got[3], (2, "=x".to_owned()));
-    }
-
-    #[test]
-    fn first_element_skips_the_prolog() {
-        assert_eq!(
-            first_element("<?xml version=\"1.0\"?><!-- c --><!DOCTYPE x><a:b x='1'/>"),
-            Some("a:b")
-        );
-        assert_eq!(first_element("no markup"), None);
-    }
-}
+#[path = "textfmt_tests.rs"]
+mod tests;

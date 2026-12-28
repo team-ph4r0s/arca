@@ -1,117 +1,177 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
-# Проверка iOS-клиента на Mac и iPhone
+# Сборка и тестирование iOS-клиента Arca
 
-Инструкция для того, кто впервые запускает Arca на iOS (задача «Первый живой прогон iOS-клиента на MacBook и iPhone»). Код клиента (`app/`, SwiftUI) и C-мост (`crates/arca-ffi`) собираются и проверяются на macOS-раннере GitHub Actions (`.github/workflows/ios.yml`), но **на реальном устройстве ещё не запускались**. Здесь описано, что поставить, какие команды выполнить и что записать, чтобы результат можно было превратить в исправления.
+Документ описывает автоматические проверки (`ArcaKitTests`, `ArcaUITests`), скрипты сборки (`tools/ios/`), рабочий процесс GitHub Actions (`.github/workflows/ios.yml`) и ручную проверку на физическом iPhone или iPad.
 
-Устройство и архитектура: [`docs/IOS_ARCHITECTURE.md`](IOS_ARCHITECTURE.md), [`app/README.md`](../app/README.md).
+Архитектура клиента: [`docs/IOS_ARCHITECTURE.md`](IOS_ARCHITECTURE.md).
 
-## 1. Что нужно
+---
 
-| Что | Зачем |
+## 1. Требования для локальной сборки
+
+| Компонент | Назначение |
 |---|---|
-| Mac на Apple silicon или Intel, macOS 14+ | сборка |
-| Xcode 15.4 или новее (с iOS-симуляторами) | сборка, подпись, запуск на iPhone |
-| [rustup](https://rustup.rs) | нужный Rust ставится сам из `rust-toolchain.toml` (1.97.0, с iOS-целями) |
-| XcodeGen: `brew install xcodegen` | делает `Arca.xcodeproj` из `app/project.yml` |
-| iPhone с iOS 16 или новее, кабель | проверка на устройстве |
-| Apple ID (бесплатного достаточно) | подпись приложения на свой iPhone |
+| Mac (Apple silicon или Intel) | сборка и запуск симулятора |
+| Xcode 15.4 или новее с платформой iOS Simulator | компиляция Swift, тесты, подпись на устройство |
+| [rustup](https://rustup.rs) | устанавливает тулчейн из `rust-toolchain.toml` и iOS-цели |
+| XcodeGen (`brew install xcodegen`) | генерирует `app/Xcode/Arca.xcodeproj` из `app/project.yml` |
+| iPhone / iPad с iOS 16.0+ и кабель | проверка на устройстве (с включённым «Режимом разработчика») |
+| Apple ID | подпись сборки для личного устройства |
 
-На iPhone: **Настройки ▸ Конфиденциальность и безопасность ▸ Режим разработчика** — включить (iPhone перезагрузится).
+Путь к репозиторию не должен содержать пробелов: `tools/ios/check-ios.sh` передаёт его во флаг линковщика `-L$SIM_LIB`.
 
-## 2. Быстрый путь: собрать и запустить
+---
+
+## 2. Быстрый запуск в Xcode
 
 ```bash
 git clone https://github.com/team-ph4r0s/arca.git
 cd arca
-rustup show                          # поставит Rust 1.97.0 и цели из rust-toolchain.toml
+rustup show
 brew install xcodegen
-bash tools/build-guest.sh            # Wasm-гость (парсер документов, он вшивается в библиотеку)
-bash tools/ios/build-app.sh project  # собирает ArcaCore.xcframework и пишет app/Xcode/Arca.xcodeproj
+bash tools/build-guest.sh
+bash tools/ios/build-app.sh project
 open app/Xcode/Arca.xcodeproj
 ```
 
-В Xcode: цель **Arca** ▸ **Signing & Capabilities** ▸ выбрать свой **Team** (при необходимости сменить Bundle Identifier на уникальный, например `org.arca.viewer.<ваше имя>`) ▸ вверху выбрать iPhone ▸ **Run** (⌘R).
+В Xcode для цели **Arca** выберите **Signing & Capabilities ▸ Team** (при необходимости измените Bundle Identifier, например на `org.arca.viewer.<имя>`), выберите устройство или симулятор и нажмите **Run** (⌘R). При первом запуске на iPhone подтвердите доверие разработчику: **Настройки ▸ Основные ▸ VPN и управление устройством**.
 
-При первом запуске на устройстве iOS попросит доверять разработчику: **Настройки ▸ Основные ▸ VPN и управление устройством ▸ ваш Apple ID ▸ Доверять**.
+---
 
-Симулятор вместо iPhone: выбрать любой iPhone в списке устройств Xcode и нажать Run, либо из готового архива (см. п. 3).
+## 3. Скрипт `tools/ios/build-app.sh`
 
-## 3. Готовые сборки из CI
+Скрипт генерирует `app/Xcode/Arca.xcodeproj` из `app/project.yml` (при отсутствии `app/Frameworks/ArcaCore.xcframework` предварительно вызывает `tools/ios/build-xcframework.sh`) и поддерживает три режима:
 
-Каждый прогон `ios` в GitHub Actions выкладывает артефакты:
+| Команда | Результат |
+|---|---|
+| `bash tools/ios/build-app.sh project` | только создаёт `app/Xcode/Arca.xcodeproj` для открытия в Xcode |
+| `bash tools/ios/build-app.sh simulator` | Debug-сборка под `iphonesimulator`, упакованная в `target/ios-app/Arca-simulator.app.zip` |
+| `bash tools/ios/build-app.sh device` | Release-сборка под `iphoneos` **без подписи** (`CODE_SIGNING_ALLOWED=NO`): создаёт `target/ios-app/arca-<MARKETING_VERSION>-ios.ipa`, совместимую копию `target/ios-app/Arca-unsigned.ipa` и файлы контрольных сумм `.sha256` для обоих архивов |
 
-* `arca-ios-app` — `Arca-simulator.app.zip` (для симулятора) и `Arca-unsigned.ipa` (неподписанный, для устройства: подписывается вашим Apple ID, например утилитой для sideloading);
-* `ArcaCore.xcframework.zip` — Rust-ядро для Xcode;
-* `ios-logs` — полные логи `xcodebuild` и результат тестов (`.xcresult`): читать, если какой-то шаг упал.
-
-Симулятор:
+Установка готовой сборки симулятора:
 
 ```bash
-unzip Arca-simulator.app.zip
+unzip target/ios-app/Arca-simulator.app.zip
 xcrun simctl boot "iPhone 15" || true
 xcrun simctl install booted Arca.app
 xcrun simctl launch booted org.arca.viewer
 ```
 
-## 4. Автоматическая проверка на своём Mac
+---
+
+## 4. Комплексная проверка `tools/ios/check-ios.sh`
 
 ```bash
 bash tools/ios/check-ios.sh
 ```
 
-Скрипт делает по порядку: проверка «ноль сети, ноль телеметрии» в исходниках Swift ▸ компиляция пакета `ArcaKit` под симулятор ▸ сборка `ArcaCore.xcframework` ▸ **тесты Swift на симуляторе** (в том числе `ArcaEngineTests`: запуск настоящего ядра и Wasm-гостя, самотест, открытие документов из `tests/fixtures`, пароль, стерильная копия) ▸ сборка приложения для симулятора и для устройства. Логи — в `target/ios-logs/`, результат тестов — `target/ios-test.xcresult`.
+По умолчанию скрипт выполняет пять этапов, а при `ARCA_RUN_UI_TESTS=1` добавляет шестой:
 
-## 5. Что проверить на iPhone
+1. **Инварианты Zero-Network / Zero-Telemetry и наличие ресурсов.** Проверяет все `.swift`-файлы в `app/Sources`, `app/App` и `app/ShareExtension` (после удаления однострочных комментариев) на отсутствие запрещённых сетевых, браузерных и аналитических API. Также убеждается в наличии `app/App/Resources/PrivacyInfo.xcprivacy`, `app/App/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png` и `app/App/Resources/THIRD_PARTY_NOTICES.txt`.
+2. **Компиляция пакета `ArcaKit`** под `generic/platform=iOS Simulator` (без линковки Rust, чтобы синтаксические ошибки Swift проявлялись сразу).
+3. **Сборка `ArcaCore.xcframework`** (`tools/ios/build-xcframework.sh` для `aarch64-apple-ios` и универсального симулятора `aarch64-apple-ios-sim` + `x86_64-apple-ios`).
+4. **Запуск `ArcaKitTests` на iOS Simulator** с линковкой реальной статической библиотеки `target/ios-sim-universal/libarca_ffi.a`. Отчёт сохраняется в `target/ios-test.xcresult`.
+5. **Сборка приложения** командами `build-app.sh simulator` и `build-app.sh device`.
+6. **Опционально (`ARCA_RUN_UI_TESTS=1`): запуск `ArcaUITests` на iOS Simulator** (`-only-testing:ArcaUITests`). Отчёт сохраняется в `target/ios-ui-test.xcresult`.
 
-Файлы берите из `tests/fixtures/` (безопасные тестовые документы; описание — `tests/fixtures/README.md`). Передать на iPhone: AirDrop, «Файлы» (iCloud Drive) или `xcrun devicectl device copy to`. Открывать: в приложении «Файлы» нажать на файл ▸ «Поделиться» ▸ **Arca**; либо в Arca кнопка «Нажмите для выбора файла».
+```bash
+ARCA_RUN_UI_TESTS=1 bash tools/ios/check-ios.sh
+```
 
-| № | Проверка | Ожидается |
-|---|---|---|
-| 1 | Запуск, главный экран | экран с щитом и зоной выбора файла, без падений |
-| 2 | Открыть по одному: `report.docx` `.doc` `.odt` `.rtf` `.pdf` `.txt`, `sheet.xlsx` `.xls` `.ods` `.csv`, `slides.pptx` `.ppt` `.odp`, `deck-rich.pptx`, `charts.pptx`, `drawing.vsdx`, `access-2016.accdb` | экран «Рентген безопасности» с вердиктом; «Безопасный просмотр» показывает содержимое |
-| 3 | Тот же файл через «Поделиться ▸ Arca» из «Файлов» и из Почты/Telegram | открывается так же (точка входа `onOpenURL`) |
-| 4 | Перетащить файл на зону выбора (iPad, Split View) | открывается |
-| 5 | Зашифрованные: `enc-agile.docx` (пароль `пароль-123`), `enc-agile.xlsx` (`s3cret`), `enc-standard.docx` (`Password1234_`), `enc-aes-256.pdf` (`user-256`) | в отчёте кнопка «Ввести пароль»; с верным паролем документ открывается, с неверным — остаётся запрос |
-| 6 | «Стерильная копия в один тап» на `report.docx` и `lo-rich.doc` | лист «Стерильная копия создана», «Поделиться» отдаёт новый файл, который открывается в Pages/Word |
-| 7 | Макросы: файлы лаборатории (п. 6) | «Рентген» показывает макрос и объяснение; «Копировать» кладёт исходник в буфер |
-| 8 | Картинки в документах (`deck-rich.pptx`) | значок картинки открывает просмотр во весь экран |
-| 9 | Экран «Паспорт»: карточка создателей ядра **первая**, темы переключаются, лицензия открывается | да |
-| 10 | Тёмная/светлая системная тема, поворот, iPad Stage Manager | интерфейс читается, ничего не обрезается |
-| 11 | Большой файл (`tools/fixtures/make_heavy_deck.py`, около 15 МБ) | не падает; запишите пик памяти в Xcode (Debug navigator ▸ Memory) и время до результата |
-| 12 | Режим полёта + **Настройки ▸ Конфиденциальность ▸ Отчёт о конфиденциальности приложений** (включить «Записывать активность приложений», поработать с Arca, потом открыть отчёт) | у Arca нет сетевых обращений и доступа к датчикам; ссылка поддержки открывается только по нажатию и только в браузере |
-| 13 | Закрыть документ и смотреть на память | после «закрыть» память возвращается (ручное зануление буферов в ядре) |
+Полные логи каждого вызова `xcodebuild` записываются в `target/ios-logs/<шаг>.log`.
 
-Файлы лаборатории атак (пятьдесят обезвреженных образцов) выгружаются командой `ARCA_LAB_OUT=/путь/к/папке cargo test -p arca-xray malware_lab`; антивирус Windows может их удалять, поэтому делайте это на Mac. Это не вирусы, но по виду они такие, и «Файлы» могут показывать их с предупреждением.
+---
 
-### Что на iOS пока не сделано (не считать багом прогона)
+## 5. Автоматические тесты
 
-* строки интерфейса только на русском, переключателя RU/EN нет;
-* постраничный вид (рисунок страницы PDF/слайда) не подключён: `renderPage` есть в движке, но интерфейс его не вызывает;
-* нет Share Extension и виджетов (описаны в `docs/IOS_ARCHITECTURE.md` как план);
-* нет блокировки скриншотов и размытия в переключателе приложений;
-* нет иконки приложения;
-* просмотр большого документа каждый раз заново запускает песочницу на каждую порцию — прокрутка может быть тяжёлой, запишите, насколько.
+### 5.1. `app/Tests/ArcaKitTests/` (XCTest)
 
-## 6. Что записать для каждой проблемы
+Набор покрывает Swift-обёртки, модели, политику безопасности, движок с реальным Wasm-гостем и логику просмотрщика:
 
-1. **Устройство и версия:** модель iPhone/iPad, версия iOS, симулятор это или устройство.
-2. **Версия Arca:** `git rev-parse --short HEAD` (или имя артефакта и номер прогона CI).
-3. **Файл:** имя из `tests/fixtures` (или как получен), формат, размер.
-4. **Шаги:** что нажимали, что ожидали, что получилось.
-5. **Скриншот или запись экрана** (боковая кнопка + громкость вверх).
-6. **Консоль Xcode:** окно **Debug area** во время запуска (⇧⌘Y) или **Window ▸ Devices and Simulators ▸ Open Console**; для симулятора — `xcrun simctl spawn booted log stream --predicate 'process == "Arca"'`.
-7. **Отчёт о падении**, если приложение закрылось: **Настройки ▸ Конфиденциальность и безопасность ▸ Аналитика и улучшения ▸ Данные аналитики** ▸ файл `Arca-…ips`; либо в Xcode **Window ▸ Organizer ▸ Crashes**. Отправлять его вручную: приложение само ничего никуда не отправляет.
-
-Завести задачу: **Issues ▸ New issue ▸ «iOS: баг живого прогона»** (шаблон просит ровно эти поля). Критичные (падение при запуске, при открытии любого файла, тихий «чистый» вердикт у заведомо опасного файла) отметить сразу и написать в чат: это блокеры релиза.
-
-## 7. Если сборка не идёт
-
-| Симптом | Причина и что делать |
+| Файл | Что проверяется |
 |---|---|
-| `xcodegen: command not found` | `brew install xcodegen` |
-| `no iPhone simulator is installed` | Xcode ▸ Settings ▸ Platforms ▸ скачать iOS Simulator |
-| `Undefined symbols … _arca_…` при линковке | не собран `app/Frameworks/ArcaCore.xcframework`: `bash tools/ios/build-xcframework.sh` |
-| `redefinition of module 'ArcaCore'` | в `xcframework` остался `module.modulemap`: пересобрать XCFramework скриптом (он кладёт только `arca.h`) |
-| `Signing for "Arca" requires a development team` | в Xcode выбрать Team у цели Arca |
-| `required symbol … missing from device library` | пересобрать; проверка символов читает таблицу через `llvm-nm` из Rust (Xcode `nm` не читает объекты свежего LLVM) |
-| Приложение запускается и сразу закрывается на устройстве | консоль Xcode и отчёт о падении (п. 6); частая причина — не включён «Режим разработчика» или не принят сертификат |
+| `ArcaEngineTests.swift` | запуск движка со встроенным гостем; прохождение встроенной самопроверки; порядок карточек на экране «О программе»; открытие офисных документов из `tests/fixtures`; предпросмотр и декодирование `PreviewItem` (включая rich runs, обрезку метрик, отказ на неизвестном типе и защиту `decodeImage` от невалидных ID); сценарии пароля и согласия на нешифрованную копию; верификация стерильной копии; обработка повреждённого файла; поведение закрытой сессии (`badHandle`) |
+| `ArcaKitTests.swift` | отображение кодов `ArcaError`; декодирование вердиктов, `Report`, `PreviewItem`, `SanitizedInfo`, `PatronAbout`, `EngineFacts` (включая `sandboxVersion`); контрастность четырёх тем `Light`/`Paper`/`Dark`/`OLED`; разрешение `ThemeMode` относительно системной темы; `DocumentColors` (контраст, подсветка, инверсия тона); `Capabilities` (включая форматы сообщений и медиаконтейнеров); поведение `ArcaStats` и `PatronStore` (включены по умолчанию, выключение стирает счётчики) |
+| `DocReaderTests.swift` | `DocSearch` (поиск без учёта регистра и диакритики по всем типам элементов, лимиты и фильтрация); `DocOutline` (уровни заголовков, пропуск пустых, лимит длины и сортировка секций); `BookmarksStore` (переключение, сортировка, удаление, сброс, нормализация); чистые функции `PageCanvasRenderer` (`normalizedDash`, `toneColor`, `safeGradientStops`, `hitTestImage`); полнота и различие ключевых строк EN/RU в `ArcaStrings` |
+| `ExternalLinkTests.swift` | допуск только http/https-ссылок с хостом, отбраковка пустых и слишком длинных URL, обнаружение подозрительных хостов (punycode, гомоглифы, userinfo, обратные слэши, схемы) |
+| `MacroExplainTests.swift` | декодирование статического объяснения макросов и совместимость отчёта без объяснения |
+| `PageDrawingTests.swift` | парсинг всех видов примитивов, десятичных ID изображений (и отказ при `> Int32.max`), `clipPath` (`evenOdd`), `pathEx` (штриховка, скругления, градиенты, лимиты безопасности), ориентация изображений, контраст палитр, отказ на неизвестном примитиве, прямая сборка `RunDiagnostics`, заливки и вертикальное объединение ячеек |
+
+### 5.2. `app/UITests/ArcaUITests.swift` (XCUITest)
+
+Цель `ArcaUITests` тестирует живой интерфейс приложения `Arca` (запуск с аргументами `-AppleLanguages (en) -AppleLocale en_US` и поддержкой локализованных подписей EN/RU):
+
+- `testHomeLoadsCleanly` — загрузка главного экрана и наличие основных кнопок (открытие файла, «О программе и поддержка», настройки).
+- `testSettingsThemeModeAndLanguageToggle` — проверка `ThemeMode` (`System` скрывает палитры, `Light` показывает `Light`/`Paper`, `Dark` показывает `Dark`/`OLED`, возврат в `System` снова скрывает палитры) и переключение языка `Русский` ↔ `English`.
+- `testDiagnosticsSelfTestPasses` — переход в «Диагностику», запуск самопроверки и ожидание успешного результата (таймаут 30 с с запасом под интерпретатор в симуляторе).
+- `testAboutAndLicencesNavigation` — переход в «О программе и поддержка» → «Лицензии» и переключение вкладок `AGPLv3` / `Third-party notices`.
+- `testHomeAccessibilityAudit` — вызов `app.performAccessibilityAudit` (на iOS 17+) на главном экране с исключением только системного статус-бара вне иерархии приложения.
+
+---
+
+## 6. CI: `.github/workflows/ios.yml`
+
+Пайплайн запускается на **`macos-15`** (Apple silicon) при push в `main`/`release/**`, тегах `v*`, pull request по релевантным путям (`app/**`, `crates/**`, `include/**`, `tests/fixtures/**`, `tools/ios/**`, `tools/build-guest.sh`, `tools/check-unsafe.sh`, Cargo-манифесты, `rust-toolchain.toml`, сам workflow) и вручную (`workflow_dispatch`). Все сторонние GitHub Actions закреплены по полным SHA коммитов.
+
+Шаги задания `ios-suite`:
+
+1. `bash tools/check-unsafe.sh` — проверка политик репозитория.
+2. Установка закреплённого тулчейна Rust и целей `wasm32-unknown-unknown`, `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`.
+3. Установка XcodeGen `2.46.0` со сверкой SHA-256.
+4. `bash tools/build-guest.sh` — сборка Wasm-гостя.
+5. `bash tools/ios/check-ios.sh` — этапы 1–5 из раздела 4. (Переменная `ARCA_RUN_UI_TESTS=1` в CI по умолчанию **не задаётся**, поэтому `ArcaUITests` сейчас запускаются локально по запросу.)
+6. Проверка содержимого `target/ios-app/Arca-unsigned.ipa`: наличие `Payload/Arca.app/Info.plist`, `PrivacyInfo.xcprivacy`, `THIRD_PARTY_NOTICES.txt`, ресурса иконки (`Assets.car` или `AppIcon*.png`) и `PlugIns/*.appex/Info.plist` для `ShareExtension`.
+7. Упаковка и загрузка артефактов:
+   - `ArcaCore.xcframework.zip` — собранный XCFramework;
+   - `arca-ios-app` — `Arca-simulator.app.zip` и `Arca-unsigned.ipa`;
+   - `arca-ios-release` (только для тегов `v*`) — `arca-<ver>-ios.ipa`, `arca-<ver>-ios-simulator.app.zip`, `ArcaCore.xcframework.zip` и файлы `.sha256`;
+   - `ios-logs` (выполняется всегда) — `target/ios-logs/` и `target/ios-test.xcresult`.
+
+При пуше тега `v*` отдельное задание `release-ios` (`ubuntu-24.04`) скачивает `arca-ios-release`, дожидается публикации соответствующего релиза на GitHub и прикрепляет к нему файлы.
+
+---
+
+## 7. Ручная проверка на iPhone и iPad
+
+Тестовые файлы находятся в `tests/fixtures/` (`tests/fixtures/README.md`). Передать их на устройство можно через AirDrop, «Файлы» или `xcrun devicectl device copy to`.
+
+| № | Сценарий | Ожидаемое поведение |
+|---|---|---|
+| 1 | Запуск приложения | главный экран открывается без сбоев; отображается иконка на домашнем экране |
+| 2 | Открытие `report.docx`, `.doc`, `.odt`, `.rtf`, `.pdf`, `.txt`, `sheet.xlsx`, `.xls`, `.ods`, `.csv`, `slides.pptx`, `.ppt`, `.odp`, `deck-rich.pptx`, `charts.pptx`, `drawing.vsdx`, `access-2016.accdb` | показывается отчёт с вердиктом и доступным безопасным просмотром |
+| 3 | Открытие через «Файлы ▸ Поделиться ▸ Arca» и drag-and-drop (iPad) | файл проверяется без копирования через сеть; в неподписанной сборке Share Extension предлагает сохранить файл в «Файлы» (см. ограничение App Group в `IOS_ARCHITECTURE.md`) |
+| 4 | Зашифрованные документы (`enc-agile.docx`, `enc-agile.xlsx`, `enc-standard.docx`, `enc-aes-256.pdf`) | запрос пароля; неверный пароль оставляет диалог, верный открывает файл |
+| 5 | Стерильная копия (`report.docx`, `lo-rich.doc`) | создаётся и передаётся через системный лист «Поделиться»; копия зашифрованного документа запрашивает явное согласие |
+| 6 | Постраничный вид (`PageCanvasRenderer`) и чтение (`DocumentViewer`) | корректная отрисовка страниц/слайдов, работа поиска, оглавления и закладок в памяти |
+| 7 | Изображения (`deck-rich.pptx`) | полноэкранный `ImageViewer` с масштабированием `1x–8x`, двойным тапом и панелью метаданных |
+| 8 | Темы и язык | режимы `System` / `Light` / `Dark`, палитры `Light` / `Paper` / `Dark` / `OLED`, переключение `Русский` / `English` |
+| 9 | «Диагностика» | все 8 шагов самопроверки проходят; текстовый отчёт копируется через `SafeClipboard` |
+| 10 | «Паспорт» и настройки | счётчик включён по умолчанию; выключение немедленно обнуляет его; экран «О программе и поддержка» открывается |
+| 11 | Скрытие в переключателе приложений | при включённой настройке в списке недавних приложений документ закрыт завесой `privacyVeil` |
+| 12 | Режим полёта и «Отчёт о конфиденциальности приложений» | отсутствуют сетевые обращения и запросы к датчикам |
+| 13 | Крупный файл (`tools/fixtures/make_heavy_deck.py`) | отсутствие падения по памяти; после закрытия документа память освобождается |
+
+---
+
+## 8. Фиксация проблем и диагностика сборки
+
+Для каждой обнаруженной ошибки на устройстве укажите:
+
+1. модель iPhone/iPad, версию iOS (или симулятор);
+2. коммит (`git rev-parse --short HEAD`) либо номер прогона CI;
+3. имя, формат и размер тестового файла;
+4. шаги воспроизведения, ожидаемый и фактический результат;
+5. снимок экрана, логи консоли (`xcrun simctl spawn booted log stream --predicate 'process == "Arca"'` для симулятора или **Window ▸ Devices and Simulators ▸ Open Console** для устройства);
+6. отчёт о падении `Arca-*.ips` (**Настройки ▸ Конфиденциальность и безопасность ▸ Аналитика и улучшения ▸ Данные аналитики**).
+
+Частые проблемы сборки:
+
+| Симптом | Причина и решение |
+|---|---|
+| `xcodegen: command not found` | установить XcodeGen: `brew install xcodegen` |
+| `no iPhone simulator is installed` | скачать среду iOS Simulator в **Xcode ▸ Settings ▸ Platforms** |
+| `Undefined symbols … _arca_…` | собрать фреймворк: `bash tools/ios/build-xcframework.sh` |
+| `redefinition of module 'ArcaCore'` | в `ArcaCore.xcframework` попал `module.modulemap`; пересобрать скриптом `build-xcframework.sh` |
+| `Signing for "Arca" requires a development team` | указать Team у цели `Arca` в Xcode |
+| Приложение сразу закрывается на iPhone | проверить «Режим разработчика», доверие сертификату и `.ips`-отчёт |
+| Путь содержит пробелы | перенести репозиторий в каталог без пробелов перед запуском `check-ios.sh` |

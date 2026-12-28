@@ -89,7 +89,9 @@ fn pairs() -> Vec<(String, Vec<u8>, String)> {
     }
     let mut out = Vec::new();
     for dir in dirs {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in rd.flatten() {
             let path = e.path();
             let name =
@@ -315,13 +317,13 @@ fn the_relationship_diagram_names_every_table_and_only_one_page_exists() {
         assert_eq!(page.pages, 1, "{name}");
         assert!(page.width > 100.0 && page.width < 20_000.0, "{name}: {}", page.width);
         assert!(page.height > 100.0 && page.height < 20_000.0, "{name}: {}", page.height);
-        let texts: Vec<&str> = page
-            .prims
-            .iter()
-            .filter_map(
-                |p| if let Prim::Text { text, .. } = p { Some(text.as_str()) } else { None },
-            )
-            .collect();
+        let texts: Vec<&str> =
+            page.prims
+                .iter()
+                .filter_map(|p| {
+                    if let Prim::Text { text, .. } = p { Some(text.as_str()) } else { None }
+                })
+                .collect();
         for table in ["Customers", "Orders", "Everything"] {
             assert!(texts.contains(&table), "{name}: {table} not drawn in {texts:?}");
         }

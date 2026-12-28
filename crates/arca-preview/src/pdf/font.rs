@@ -19,6 +19,10 @@ const MAX_CMAP_BYTES: usize = 8 << 20;
 const MAX_WIDTH_RANGES: usize = 1 << 17;
 /// Most text decoded from one shown string; the rest is cut and reported.
 const MAX_SHOWN_TEXT: usize = 1 << 20;
+/// Default `FontMatrix` for Type 3 fonts (ISO 32000-1 §9.6.5).
+const DEFAULT_TYPE3_MATRIX: [f64; 6] = [0.001, 0.0, 0.0, 0.001, 0.0, 0.0];
+/// Clamp bound for scaled Type 3 advance widths (thousandths of an em).
+const MAX_TYPE3_WIDTH: f64 = 10_000.0;
 
 /// Helvetica advance widths (1/1000 em) for U+0020..=U+007E.
 const HELVETICA: [u16; 95] = [
@@ -56,10 +60,19 @@ enum Kind {
         family: Family,
         has_widths: bool,
     },
+    Type3 {
+        /// 256 entries: the text each code stands for.
+        table: Vec<Option<String>>,
+        first_char: i64,
+        last_char: i64,
+        widths: Vec<f64>,
+        missing_width: f64,
+        has_char_procs: bool,
+    },
     Cid {
         /// How codes relate to text without a `ToUnicode` map.
         direct: CidDirect,
-        /// Code-space ranges of an embedded encoding CMap.
+        /// Embedded encoding CMap (code-space ranges, CID map, and metadata hints).
         encoding: Option<CMap>,
         default_width: f64,
         /// Sorted `(first, last, width)`.
@@ -67,12 +80,26 @@ enum Kind {
     },
 }
 
+/// Standard Adobe CID character collections whose CIDs are not Unicode code points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CidCollection {
+    Gb1,
+    Cns1,
+    Japan1,
+    Korea1,
+}
+
 /// What a CID code means when the font has no `ToUnicode` CMap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CidDirect {
-    /// The code is the Unicode value (UCS-2 CMaps, `Adobe-UCS` ordering).
+    /// The encoding is UTF-16BE (`Uni*-UTF16-*`); surrogate pairs combine into scalar values.
+    Utf16,
+    /// The code is the Unicode value (`Uni*-UCS2-*`, `Adobe-UCS` ordering).
     Unicode,
-    /// Nothing is known.
+    /// A legacy character collection (`GB1`, `CNS1`, `Japan1`, `Korea1`) without a `ToUnicode`
+    /// CMap or UTF-16/UCS-2 encoding. Never guessed into mojibake.
+    Collection(CidCollection),
+    /// Nothing is known (including `Identity` without `ToUnicode` or `UCS` ordering).
     Unknown,
 }
 
@@ -155,6 +182,8 @@ impl Font {
             let cid = desc.first().and_then(Obj::as_dict).cloned().unwrap_or_default();
             let kind = load_cid(pdf, dict, &cid);
             (cid, kind)
+        } else if subtype == "Type3" {
+            (dict.clone(), load_type3(pdf, dict))
         } else {
             (dict.clone(), load_simple(pdf, dict, &subtype, &name))
         };
@@ -183,6 +212,12 @@ impl Font {
     #[cfg(test)]
     pub(super) const fn is_cid(&self) -> bool {
         matches!(self.kind, Kind::Cid { .. })
+    }
+
+    /// `true` if this is a Type 3 font.
+    #[cfg(test)]
+    pub(super) const fn is_type3(&self) -> bool {
+        matches!(self.kind, Kind::Type3 { .. })
     }
 
     /// Decodes a shown string.
@@ -227,6 +262,40 @@ impl Font {
                     }
                 }
             }
+            Kind::Type3 { table, first_char, last_char, widths, missing_width, has_char_procs } => {
+                for &code in bytes {
+                    if out.text.len() > MAX_SHOWN_TEXT {
+                        out.clipped = true;
+                        break;
+                    }
+                    out.glyphs += 1;
+                    let from_map = self.to_unicode.as_ref().and_then(|m| m.lookup(u32::from(code)));
+                    let from_table = table.get(usize::from(code)).cloned().flatten();
+                    if let (Some(a), Some(b)) = (&from_map, &from_table)
+                        && differs_in_meaning(a, b)
+                    {
+                        out.mismatched += 1;
+                    }
+                    let mapped = from_map.or(from_table);
+                    let width = if !*has_char_procs && widths.is_empty() && mapped.is_none() {
+                        0.0
+                    } else {
+                        type3_width(code, *first_char, *last_char, widths, *missing_width)
+                    };
+                    out.advance += width;
+                    if code == 0x20 {
+                        out.spaces += 1;
+                    }
+                    match mapped {
+                        Some(t) => out.text.push_str(&t),
+                        None if code >= 0x20 => {
+                            out.unmapped += 1;
+                            out.text.push(char::REPLACEMENT_CHARACTER);
+                        }
+                        None => {}
+                    }
+                }
+            }
             Kind::Cid { direct, encoding, default_width, widths } => {
                 let fixed = 2;
                 let codes = match encoding {
@@ -238,20 +307,48 @@ impl Font {
                         _ => CMap::default().codes(bytes, fixed),
                     },
                 };
-                for (code, _len) in codes {
+                let mut idx = 0usize;
+                while let Some(&(code, code_len)) = codes.get(idx) {
                     if out.text.len() > MAX_SHOWN_TEXT {
                         out.clipped = true;
                         break;
                     }
                     out.glyphs += 1;
-                    out.advance += cid_width(widths, code, *default_width);
-                    let mapped =
-                        self.to_unicode.as_ref().and_then(|m| m.lookup(code)).or_else(|| {
-                            match direct {
-                                CidDirect::Unicode => char::from_u32(code).map(String::from),
-                                CidDirect::Unknown => None,
+                    let from_tu = self.to_unicode.as_ref().and_then(|m| m.lookup(code));
+                    if from_tu.is_none()
+                        && matches!(direct, CidDirect::Utf16 | CidDirect::Unicode)
+                        && code_len == 2
+                        && let Ok(hi) = u16::try_from(code)
+                        && (0xD800..=0xDBFF).contains(&hi)
+                        && let Some(&(next_code, next_len)) = codes.get(idx + 1)
+                        && next_len == 2
+                        && self.to_unicode.as_ref().and_then(|m| m.lookup(next_code)).is_none()
+                        && let Ok(lo) = u16::try_from(next_code)
+                        && let Some(ch) = combine_surrogate_pair(hi, lo)
+                    {
+                        let combined = (code << 16) | next_code;
+                        let cid = encoding
+                            .as_ref()
+                            .and_then(|e| e.lookup_cid(combined).or_else(|| e.lookup_cid(code)))
+                            .unwrap_or(combined);
+                        out.advance += cid_width(widths, cid, *default_width);
+                        out.text.push(ch);
+                        idx += 2;
+                        continue;
+                    }
+                    let cid = encoding.as_ref().and_then(|e| e.lookup_cid(code)).unwrap_or(code);
+                    out.advance += cid_width(widths, cid, *default_width);
+                    let mapped = from_tu.or_else(|| match direct {
+                        CidDirect::Utf16 => {
+                            if code_len == 2 || code_len == 4 {
+                                decode_utf16_code(code).map(String::from)
+                            } else {
+                                None
                             }
-                        });
+                        }
+                        CidDirect::Unicode => decode_utf16_code(code).map(String::from),
+                        CidDirect::Collection(_) | CidDirect::Unknown => None,
+                    });
                     match mapped {
                         Some(t) => out.text.push_str(&t),
                         None => {
@@ -259,6 +356,7 @@ impl Font {
                             out.text.push(char::REPLACEMENT_CHARACTER);
                         }
                     }
+                    idx += 1;
                 }
             }
         }
@@ -321,6 +419,97 @@ fn lookup95(table: &[u16; 95], c: char) -> f64 {
     f64::from(table.get(idx).copied().unwrap_or(500))
 }
 
+fn type3_width(code: u8, first_char: i64, last_char: i64, widths: &[f64], missing: f64) -> f64 {
+    let c = i64::from(code);
+    if c < first_char || c > last_char {
+        return missing;
+    }
+    let idx = c.saturating_sub(first_char);
+    if let Some(w) = usize::try_from(idx).ok().and_then(|i| widths.get(i)) {
+        return *w;
+    }
+    missing
+}
+
+fn sanitize_type3_width(w: f64) -> f64 {
+    if w.is_finite() { w.clamp(-MAX_TYPE3_WIDTH, MAX_TYPE3_WIDTH) } else { 0.0 }
+}
+
+fn parse_type3_matrix(pdf: &mut PdfFile<'_>, dict: &Dict) -> [f64; 6] {
+    let nums = pdf.get_numbers(dict, "FontMatrix");
+    if let (Some(&a), Some(&b), Some(&c), Some(&d), Some(&e), Some(&f)) =
+        (nums.first(), nums.get(1), nums.get(2), nums.get(3), nums.get(4), nums.get(5))
+        && [a, b, c, d, e, f].iter().all(|v| v.is_finite())
+        && a != 0.0
+    {
+        [a, b, c, d, e, f]
+    } else {
+        DEFAULT_TYPE3_MATRIX
+    }
+}
+
+fn parse_type3_bbox(pdf: &mut PdfFile<'_>, dict: &Dict) -> Option<[f64; 4]> {
+    let nums = pdf.get_numbers(dict, "FontBBox");
+    if let (Some(&x0), Some(&y0), Some(&x1), Some(&y1)) =
+        (nums.first(), nums.get(1), nums.get(2), nums.get(3))
+        && [x0, y0, x1, y1].iter().all(|v| v.is_finite())
+    {
+        Some([x0, y0, x1, y1])
+    } else {
+        None
+    }
+}
+
+fn apply_differences(pdf: &mut PdfFile<'_>, enc: &Obj, table: &mut [Option<String>]) {
+    if let Obj::Dict(d) = enc {
+        let diffs = pdf.get_array(d, "Differences");
+        let mut code: i64 = 0;
+        for item in &diffs {
+            match item {
+                Obj::Int(n) => code = *n,
+                Obj::Real(r) => code = super::lex::to_i64(*r),
+                Obj::Name(n) => {
+                    if let Some(slot) = usize::try_from(code).ok().and_then(|c| table.get_mut(c)) {
+                        *slot = glyph_to_string(n);
+                    }
+                    code = code.saturating_add(1);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn combine_surrogate_pair(hi: u16, lo: u16) -> Option<char> {
+    if !(0xD800..=0xDBFF).contains(&hi) || !(0xDC00..=0xDFFF).contains(&lo) {
+        return None;
+    }
+    let hi_part = u32::from(hi.checked_sub(0xD800)?) << 10;
+    let lo_part = u32::from(lo.checked_sub(0xDC00)?);
+    let cp = 0x10000u32.checked_add(hi_part)?.checked_add(lo_part)?;
+    char::from_u32(cp)
+}
+
+fn decode_utf16_code(code: u32) -> Option<char> {
+    if code > 0xFFFF {
+        let hi = u16::try_from(code >> 16).ok()?;
+        let lo = u16::try_from(code & 0xFFFF).ok()?;
+        return combine_surrogate_pair(hi, lo);
+    }
+    char::from_u32(code)
+}
+
+fn ordering_from_str(s: &str) -> CidDirect {
+    match s {
+        "UCS" => CidDirect::Unicode,
+        "GB1" => CidDirect::Collection(CidCollection::Gb1),
+        "CNS1" => CidDirect::Collection(CidCollection::Cns1),
+        "Japan1" => CidDirect::Collection(CidCollection::Japan1),
+        "Korea1" => CidDirect::Collection(CidCollection::Korea1),
+        _ => CidDirect::Unknown,
+    }
+}
+
 fn cid_width(widths: &[(u32, u32, f64)], code: u32, default: f64) -> f64 {
     let upto = widths.partition_point(|r| r.0 <= code);
     match upto.checked_sub(1).and_then(|i| widths.get(i)) {
@@ -374,36 +563,10 @@ fn load_simple(pdf: &mut PdfFile<'_>, dict: &Dict, subtype: &str, name: &str) ->
     let base = base.unwrap_or(BaseEncoding::Standard);
     let mut table: Vec<Option<String>> =
         (0..=255u8).map(|c| base_char(base, c).map(String::from)).collect();
-    if let Obj::Dict(d) = &enc {
-        let diffs = pdf.get_array(d, "Differences");
-        let mut code: i64 = 0;
-        for item in &diffs {
-            match item {
-                Obj::Int(n) => code = *n,
-                Obj::Real(r) => code = super::lex::to_i64(*r),
-                Obj::Name(n) => {
-                    if let Some(slot) = usize::try_from(code).ok().and_then(|c| table.get_mut(c)) {
-                        *slot = glyph_to_string(n);
-                    }
-                    code = code.saturating_add(1);
-                }
-                _ => {}
-            }
-        }
-    }
+    apply_differences(pdf, &enc, &mut table);
     let first_char = pdf.get(dict, "FirstChar").as_int().unwrap_or(0);
-    let scale = if subtype == "Type3" {
-        let m = pdf.get_numbers(dict, "FontMatrix");
-        m.first().copied().filter(|v| *v != 0.0).map_or(1.0, |v| v * 1000.0)
-    } else {
-        1.0
-    };
-    let widths: Vec<f64> = pdf
-        .get_array(dict, "Widths")
-        .iter()
-        .take(256)
-        .map(|o| o.as_f64().unwrap_or(0.0) * scale)
-        .collect();
+    let widths: Vec<f64> =
+        pdf.get_array(dict, "Widths").iter().take(256).map(|o| o.as_f64().unwrap_or(0.0)).collect();
     let missing_width = descriptor
         .as_dict()
         .and_then(|d| pdf.get(d, "MissingWidth").as_f64())
@@ -418,13 +581,63 @@ fn load_simple(pdf: &mut PdfFile<'_>, dict: &Dict, subtype: &str, name: &str) ->
     }
 }
 
+fn load_type3(pdf: &mut PdfFile<'_>, dict: &Dict) -> Kind {
+    let descriptor = pdf.get(dict, "FontDescriptor");
+    let enc = pdf.get(dict, "Encoding");
+    let base: Option<BaseEncoding> = match &enc {
+        Obj::Name(n) => BaseEncoding::from_name(n),
+        Obj::Dict(d) => pdf.get(d, "BaseEncoding").as_name().and_then(BaseEncoding::from_name),
+        _ => None,
+    };
+    let mut table: Vec<Option<String>> = match base {
+        Some(b) => (0..=255u8).map(|c| base_char(b, c).map(String::from)).collect(),
+        None => vec![None; 256],
+    };
+    apply_differences(pdf, &enc, &mut table);
+    let matrix = parse_type3_matrix(pdf, dict);
+    let [m0, ..] = matrix;
+    let raw_scale = m0 * 1000.0;
+    let scale = if raw_scale.is_finite() && m0 != 0.0 { raw_scale } else { 1.0 };
+    let bbox = parse_type3_bbox(pdf, dict);
+    let bbox_width = bbox.and_then(|[x0, _, x1, _]| {
+        let w = sanitize_type3_width((x1 - x0).abs() * scale);
+        (w > 0.0).then_some(w)
+    });
+    let first_char = pdf.get(dict, "FirstChar").as_int().unwrap_or(0);
+    let last_char = pdf.get(dict, "LastChar").as_int().unwrap_or(255);
+    let width_count = if last_char >= first_char {
+        usize::try_from(last_char.saturating_sub(first_char).saturating_add(1))
+            .unwrap_or(256)
+            .min(256)
+    } else {
+        0
+    };
+    let widths: Vec<f64> = pdf
+        .get_array(dict, "Widths")
+        .iter()
+        .take(width_count)
+        .map(|o| sanitize_type3_width(o.as_f64().unwrap_or(0.0) * scale))
+        .collect();
+    let missing_width = descriptor
+        .as_dict()
+        .and_then(|d| pdf.get(d, "MissingWidth").as_f64())
+        .map(|w| sanitize_type3_width(w * scale))
+        .or(bbox_width)
+        .unwrap_or(if widths.is_empty() { 500.0 } else { 0.0 });
+    // CharProcs glyph streams are never executed; we only record whether the dictionary exists.
+    let has_char_procs = pdf.get(dict, "CharProcs").as_dict().is_some_and(|d| !d.is_empty());
+    Kind::Type3 { table, first_char, last_char, widths, missing_width, has_char_procs }
+}
+
 fn load_cid(pdf: &mut PdfFile<'_>, font: &Dict, cid: &Dict) -> Kind {
     let default_width = pdf.get(cid, "DW").as_f64().unwrap_or(1000.0);
     let mut widths: Vec<(u32, u32, f64)> = Vec::new();
     let w = pdf.get_array(cid, "W");
     let mut i = 0usize;
     while let Some(first) = w.get(i).and_then(Obj::as_int) {
-        let Ok(first) = u32::try_from(first) else { break };
+        let Ok(first) = u32::try_from(first) else {
+            break;
+        };
         match w.get(i + 1) {
             Some(Obj::Arr(list)) => {
                 for (k, v) in list.iter().enumerate() {
@@ -438,8 +651,12 @@ fn load_cid(pdf: &mut PdfFile<'_>, font: &Dict, cid: &Dict) -> Kind {
                 i += 2;
             }
             Some(o) => {
-                let Some(last) = o.as_int().and_then(|v| u32::try_from(v).ok()) else { break };
-                let Some(v) = w.get(i + 2).and_then(Obj::as_f64) else { break };
+                let Some(last) = o.as_int().and_then(|v| u32::try_from(v).ok()) else {
+                    break;
+                };
+                let Some(v) = w.get(i + 2).and_then(Obj::as_f64) else {
+                    break;
+                };
                 widths.push((first, last.max(first), v));
                 i += 3;
             }
@@ -455,14 +672,29 @@ fn load_cid(pdf: &mut PdfFile<'_>, font: &Dict, cid: &Dict) -> Kind {
     let mut encoding = None;
     match &enc {
         Obj::Name(n) => {
-            if n.contains("UCS2") || n.contains("UTF16") {
+            if n.contains("UTF16") {
+                direct = CidDirect::Utf16;
+            } else if n.contains("UCS2") {
                 direct = CidDirect::Unicode;
             }
         }
         Obj::Stream(s) => {
             let s = s.clone();
             if let Ok(d) = pdf.stream_data(&s, MAX_CMAP_BYTES) {
-                encoding = Some(CMap::parse(&d.data));
+                let cmap = CMap::parse(&d.data);
+                if let Some(name) = cmap.name() {
+                    if name.contains("UTF16") {
+                        direct = CidDirect::Utf16;
+                    } else if name.contains("UCS2") {
+                        direct = CidDirect::Unicode;
+                    }
+                }
+                if direct == CidDirect::Unknown
+                    && let Some(ord) = cmap.ordering()
+                {
+                    direct = ordering_from_str(ord);
+                }
+                encoding = Some(cmap);
             }
         }
         _ => {}
@@ -470,9 +702,18 @@ fn load_cid(pdf: &mut PdfFile<'_>, font: &Dict, cid: &Dict) -> Kind {
     let info = pdf.get(cid, "CIDSystemInfo");
     if let Some(d) = info.as_dict()
         && let Some(o) = pdf.get(d, "Ordering").as_str()
-        && truncate_utf8(&String::from_utf8_lossy(o), 16) == "UCS"
     {
-        direct = CidDirect::Unicode;
+        let lossy = String::from_utf8_lossy(o);
+        let ordering = truncate_utf8(&lossy, 16);
+        match (direct, ordering_from_str(ordering)) {
+            (CidDirect::Unknown | CidDirect::Collection(_), CidDirect::Unicode) => {
+                direct = CidDirect::Unicode;
+            }
+            (CidDirect::Unknown, CidDirect::Collection(c)) => {
+                direct = CidDirect::Collection(c);
+            }
+            _ => {}
+        }
     }
     Kind::Cid { direct, encoding, default_width, widths }
 }
@@ -626,6 +867,154 @@ mod tests {
             (11, "<< /Type /FontDescriptor /FontName /Foo /Flags 262208 /ItalicAngle 0 >>"),
         ]);
         assert!(f.bold && f.italic);
+    }
+
+    #[test]
+    fn type3_font_matrix_widths_differences_and_to_unicode() {
+        let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <03> <0078> <04> <0079> endbfchar";
+        let f = load_with_streams(
+            &[(
+                10,
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 80 100] /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 1 /LastChar 4 /Widths [50 60 70 80] /CharProcs << /a 15 0 R >> /Encoding << /Type /Encoding /Differences [1 /Alpha 2 /Beta 3 /a] >> /ToUnicode 11 0 R >>",
+            )],
+            &[(11, "", cmap)],
+        );
+        assert!(f.is_type3());
+        let s = f.show(&[1, 2, 3, 4, 0x41]);
+        assert_eq!(s.text, "ΑΒxy\u{FFFD}");
+        assert_eq!((s.glyphs, s.unmapped, s.mismatched), (5, 1, 1));
+        assert!(
+            (s.advance - (500.0 + 600.0 + 700.0 + 800.0 + 800.0)).abs() < 1e-6,
+            "{}",
+            s.advance
+        );
+
+        let default_matrix = load(&[(
+            10,
+            "<< /Type /Font /Subtype /Type3 /FirstChar 65 /LastChar 66 /Widths [500 600] /Encoding /WinAnsiEncoding >>",
+        )]);
+        assert!(default_matrix.is_type3());
+        let dm = default_matrix.show(b"AB");
+        assert_eq!(dm.text, "AB");
+        assert!((dm.advance - 1100.0).abs() < 1e-6, "{}", dm.advance);
+
+        let hostile = load(&[(
+            10,
+            "<< /Type /Font /Subtype /Type3 /FontMatrix [100 0 0 100 0 0] /FirstChar 65 /LastChar 65 /Widths [500] /Encoding /WinAnsiEncoding >>",
+        )]);
+        let hs = hostile.show(b"A");
+        assert!(hs.advance.is_finite() && (hs.advance - MAX_TYPE3_WIDTH).abs() < 1e-6);
+        assert!(sanitize_type3_width(f64::NAN).abs() < 1e-6);
+        assert!(sanitize_type3_width(f64::INFINITY).abs() < 1e-6);
+        assert!((sanitize_type3_width(-50_000.0) + MAX_TYPE3_WIDTH).abs() < 1e-6);
+
+        let empty = load(&[(10, "<< /Type /Font /Subtype /Type3 >>")]);
+        let es = empty.show(b"A");
+        assert_eq!((es.text.as_str(), es.unmapped), ("\u{FFFD}", 1));
+        assert!(es.advance.abs() < 1e-6);
+    }
+
+    #[test]
+    fn cid_utf16_surrogate_pairs_and_legacy_collections() {
+        let utf16 = load(&[
+            (
+                10,
+                "<< /Type /Font /Subtype /Type0 /BaseFont /SimSun /Encoding /UniGB-UTF16-H /DescendantFonts [12 0 R] >>",
+            ),
+            (
+                12,
+                "<< /Type /Font /Subtype /CIDFontType0 /DW 1000 /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> >>",
+            ),
+        ]);
+        let pair = utf16.show(&[0x4E, 0x2D, 0xD8, 0x40, 0xDC, 0x00]);
+        assert_eq!(pair.text, "中\u{20000}");
+        assert_eq!((pair.glyphs, pair.unmapped), (2, 0));
+        assert!((pair.advance - 2000.0).abs() < 1e-6, "{}", pair.advance);
+
+        let lone = utf16.show(&[0xD8, 0x40]);
+        assert_eq!((lone.text.as_str(), lone.unmapped), ("\u{FFFD}", 1));
+
+        let odd = utf16.show(&[0x00, 0x41, 0x42]);
+        assert_eq!((odd.text.as_str(), odd.unmapped), ("A\u{FFFD}", 1));
+
+        let ucs = load(&[
+            (
+                10,
+                "<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts [12 0 R] >>",
+            ),
+            (
+                12,
+                "<< /Type /Font /Subtype /CIDFontType2 /DW 900 /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> >>",
+            ),
+        ]);
+        let ucs_pair = ucs.show(&[0xD8, 0x40, 0xDC, 0x00]);
+        assert_eq!(ucs_pair.text, "\u{20000}");
+        assert_eq!((ucs_pair.glyphs, ucs_pair.unmapped), (1, 0));
+        assert!((ucs_pair.advance - 900.0).abs() < 1e-6, "{}", ucs_pair.advance);
+
+        for (enc, ord) in [
+            ("GBK-EUC-H", "GB1"),
+            ("ETen-B5-H", "CNS1"),
+            ("90ms-RKSJ-H", "Japan1"),
+            ("KSC-EUC-H", "Korea1"),
+        ] {
+            let font_dict = format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /CJK /Encoding /{enc} /DescendantFonts [12 0 R] >>"
+            );
+            let cid_dict = format!(
+                "<< /Type /Font /Subtype /CIDFontType0 /CIDSystemInfo << /Registry (Adobe) /Ordering ({ord}) /Supplement 0 >> >>"
+            );
+            let legacy = load(&[(10, &font_dict), (12, &cid_dict)]);
+            let res = legacy.show(&[0xB0, 0xA1]);
+            assert_eq!((res.text.as_str(), res.unmapped), ("\u{FFFD}", 1), "{enc}/{ord}");
+        }
+    }
+
+    #[test]
+    fn cid_encoding_cmap_lookup_cid_and_four_byte_utf16() {
+        let enc_cmap = br"/CMapName /Custom-GB1-H def
+/CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> def
+1 begincodespacerange <0000> <FFFF> endcodespacerange
+1 begincidchar <0001> 50 endcidchar
+1 begincidrange <0010> <0012> 100 endcidrange";
+        let tu_cmap = br"1 begincodespacerange <0000> <FFFF> endcodespacerange
+2 beginbfchar <0001> <4E2D> <0011> <6587> endbfchar";
+        let f = load_with_streams(
+            &[
+                (
+                    10,
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /Custom /Encoding 13 0 R /ToUnicode 11 0 R /DescendantFonts [12 0 R] >>",
+                ),
+                (
+                    12,
+                    "<< /Type /Font /Subtype /CIDFontType0 /DW 1000 /W [50 [400] 100 105 600] /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> >>",
+                ),
+            ],
+            &[(11, "", tu_cmap), (13, "", enc_cmap)],
+        );
+        let s = f.show(&[0x00, 0x01, 0x00, 0x11]);
+        assert_eq!(s.text, "中文");
+        assert_eq!((s.glyphs, s.unmapped), (2, 0));
+        assert!((s.advance - 1000.0).abs() < 1e-6, "{}", s.advance);
+
+        let four_byte_cmap = br"/CMapName /UniGB-UTF16-H def
+1 begincodespacerange <D800DC00> <DBFFDFFF> endcodespacerange";
+        let fb = load_with_streams(
+            &[
+                (
+                    10,
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /ExtB /Encoding 13 0 R /DescendantFonts [12 0 R] >>",
+                ),
+                (
+                    12,
+                    "<< /Type /Font /Subtype /CIDFontType0 /DW 1000 /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 2 >> >>",
+                ),
+            ],
+            &[(13, "", four_byte_cmap)],
+        );
+        let s4 = fb.show(&[0xD8, 0x40, 0xDC, 0x00]);
+        assert_eq!(s4.text, "\u{20000}");
+        assert_eq!((s4.glyphs, s4.unmapped), (1, 0));
     }
 
     #[test]

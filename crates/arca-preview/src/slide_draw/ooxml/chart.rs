@@ -195,7 +195,9 @@ fn cache_of(n: &Node) -> Option<&Node> {
 
 /// The text of rich text (`c:tx/c:rich`): runs of a paragraph joined, paragraphs by a space.
 fn rich_text(tx: Option<&Node>) -> String {
-    let Some(rich) = tx.and_then(|t| t.child("rich")) else { return String::new() };
+    let Some(rich) = tx.and_then(|t| t.child("rich")) else {
+        return String::new();
+    };
     let paras: Vec<String> = rich
         .kids_named("p")
         .map(|p| p.kids_named("r").filter_map(|r| r.child("t")).map(Node::own_text).collect())
@@ -1179,7 +1181,9 @@ fn bars(
                 if p.horizontal { (va, c0, vb, c1) } else { (c0, va.min(vb), c1, va.max(vb)) };
             pen.rect(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1), color);
             if s.labels.any() && pen.left > 0 {
-                let Some(v) = s.vals.get(i).copied().flatten() else { continue };
+                let Some(v) = s.vals.get(i).copied().flatten() else {
+                    continue;
+                };
                 let text = label_text(s, v, i, None);
                 if text.is_empty() {
                     continue;
@@ -1231,7 +1235,9 @@ fn areas(pen: &mut Pen<'_>, p: &Plot, g: &Group, sp: &[Vec<Option<(f64, f64)>>])
             top.push(p.pt(p.centre(i), b));
             base.push(p.pt(p.centre(i), a));
         }
-        let Some(&(sx, sy)) = top.first() else { continue };
+        let Some(&(sx, sy)) = top.first() else {
+            continue;
+        };
         let mut segs = vec![Seg::M(sx, sy)];
         segs.extend(top.iter().skip(1).map(|&(x, y)| Seg::L(x, y)));
         segs.extend(base.iter().rev().map(|&(x, y)| Seg::L(x, y)));
@@ -1301,7 +1307,9 @@ fn lines(
 
 fn polyline(pts: &[(f64, f64)]) -> Vec<Seg> {
     let mut it = pts.iter();
-    let Some(&(x, y)) = it.next() else { return Vec::new() };
+    let Some(&(x, y)) = it.next() else {
+        return Vec::new();
+    };
     let mut segs = vec![Seg::M(x, y)];
     segs.extend(it.map(|&(x, y)| Seg::L(x, y)));
     segs
@@ -1309,7 +1317,9 @@ fn polyline(pts: &[(f64, f64)]) -> Vec<Seg> {
 
 /// A curve through the points (Catmull-Rom as Bézier segments).
 fn smooth(pts: &[(f64, f64)]) -> Vec<Seg> {
-    let Some(&(sx, sy)) = pts.first() else { return Vec::new() };
+    let Some(&(sx, sy)) = pts.first() else {
+        return Vec::new();
+    };
     let mut segs = vec![Seg::M(sx, sy)];
     let at = |i: usize| pts.get(i).or_else(|| pts.last()).copied().unwrap_or((sx, sy));
     for i in 0..pts.len().saturating_sub(1) {

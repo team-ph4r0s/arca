@@ -79,6 +79,33 @@ public struct Finding: Codable, Sendable, Equatable, Identifiable {
         case blocked
     }
 
+    public init(
+        kind: String = "",
+        category: String = "",
+        severity: String = "Info",
+        location: String = "",
+        detail: String = "",
+        blocked: Bool = false
+    ) {
+        self.kind = kind
+        self.category = category
+        self.severity = severity
+        self.location = location
+        self.detail = detail
+        self.blocked = blocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
+        let rawSeverity = try c.decodeIfPresent(String.self, forKey: .severity) ?? ""
+        severity = rawSeverity.isEmpty ? "Info" : rawSeverity
+        location = try c.decodeIfPresent(String.self, forKey: .location) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        blocked = try c.decodeIfPresent(Bool.self, forKey: .blocked) ?? false
+    }
+
     /// Severity rank from 0 (Info) to 4 (Critical).
     public var severityRank: Int {
         switch severity {
@@ -140,18 +167,19 @@ public struct MacroModule: Codable, Sendable, Equatable, Identifiable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        language = try c.decode(String.self, forKey: .language)
-        location = try c.decode(String.self, forKey: .location)
-        name = try c.decode(String.self, forKey: .name)
-        source = try c.decode(String.self, forKey: .source)
-        truncated = try c.decode(Bool.self, forKey: .truncated)
-        autoExec = try c.decode([String].self, forKey: .autoExec)
-        suspicious = try c.decode([String].self, forKey: .suspicious)
-        iocs = try c.decode([String].self, forKey: .iocs)
-        intent = try c.decodeIfPresent(String.self, forKey: .intent) ?? "Suspicious"
+        language = try c.decodeIfPresent(String.self, forKey: .language) ?? ""
+        location = try c.decodeIfPresent(String.self, forKey: .location) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        autoExec = try c.decodeIfPresent([String].self, forKey: .autoExec) ?? []
+        suspicious = try c.decodeIfPresent([String].self, forKey: .suspicious) ?? []
+        iocs = try c.decodeIfPresent([String].self, forKey: .iocs) ?? []
+        let rawIntent = try c.decodeIfPresent(String.self, forKey: .intent) ?? ""
+        intent = rawIntent.isEmpty ? "Suspicious" : rawIntent
         procs = try c.decodeIfPresent([String].self, forKey: .procs) ?? []
         behaviors = try c.decodeIfPresent([MacroBehavior].self, forKey: .behaviors) ?? []
-        explain = try c.decodeIfPresent(MacroExplain.self, forKey: .explain)
+        explain = (try? c.decodeIfPresent(MacroExplain.self, forKey: .explain)) ?? nil
     }
 }
 
@@ -159,6 +187,17 @@ public struct MacroModule: Codable, Sendable, Equatable, Identifiable {
 public struct LocalText: Codable, Sendable, Equatable {
     public let ru: String
     public let en: String
+
+    public init(ru: String = "", en: String = "") {
+        self.ru = ru
+        self.en = en
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ru = try c.decodeIfPresent(String.self, forKey: .ru) ?? ""
+        en = try c.decodeIfPresent(String.self, forKey: .en) ?? ""
+    }
 
     /// The sentence in the reader's language (Russian for a Russian-first device, else English).
     public var localized: String {
@@ -173,6 +212,17 @@ public struct ExplainIoc: Codable, Sendable, Equatable, Identifiable {
     /// "Url", "Unc", "Call" or "Other".
     public let kind: String
     public let value: String
+
+    public init(kind: String = "", value: String = "") {
+        self.kind = kind
+        self.value = value
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        value = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
+    }
 }
 
 /// What the "More" button shows for a macro: what it is, a static step-by-step trace (nothing is
@@ -183,6 +233,30 @@ public struct MacroExplain: Codable, Sendable, Equatable {
     public let summary: LocalText
     public let steps: [LocalText]
     public let iocs: [ExplainIoc]
+
+    public init(
+        verdict: String = "Suspicious",
+        title: LocalText = LocalText(),
+        summary: LocalText = LocalText(),
+        steps: [LocalText] = [],
+        iocs: [ExplainIoc] = []
+    ) {
+        self.verdict = verdict
+        self.title = title
+        self.summary = summary
+        self.steps = steps
+        self.iocs = iocs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawVerdict = try c.decodeIfPresent(String.self, forKey: .verdict) ?? ""
+        verdict = rawVerdict.isEmpty ? "Suspicious" : rawVerdict
+        title = try c.decodeIfPresent(LocalText.self, forKey: .title) ?? LocalText()
+        summary = try c.decodeIfPresent(LocalText.self, forKey: .summary) ?? LocalText()
+        steps = try c.decodeIfPresent([LocalText].self, forKey: .steps) ?? []
+        iocs = try c.decodeIfPresent([ExplainIoc].self, forKey: .iocs) ?? []
+    }
 }
 
 /// One thing a macro does: what, in which procedure, and the line of source that shows it.
@@ -195,6 +269,19 @@ public struct MacroBehavior: Codable, Sendable, Equatable, Identifiable {
     public let proc: String
     /// The line of source that shows it, or a short description.
     public let detail: String
+
+    public init(kind: String = "", proc: String = "", detail: String = "") {
+        self.kind = kind
+        self.proc = proc
+        self.detail = detail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        proc = try c.decodeIfPresent(String.self, forKey: .proc) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+    }
 }
 
 /// Blocked external reference or hyperlink.
@@ -219,6 +306,29 @@ public struct ExternalRef: Codable, Sendable, Equatable, Identifiable {
         case location = "loc"
         case isAuto = "auto"
     }
+
+    public init(
+        target: String = "",
+        kind: String = "",
+        classification: String = "",
+        location: String = "",
+        isAuto: Bool = false
+    ) {
+        self.target = target
+        self.kind = kind
+        self.classification = classification
+        self.location = location
+        self.isAuto = isAuto
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        target = try c.decodeIfPresent(String.self, forKey: .target) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        classification = try c.decodeIfPresent(String.self, forKey: .classification) ?? ""
+        location = try c.decodeIfPresent(String.self, forKey: .location) ?? ""
+        isAuto = try c.decodeIfPresent(Bool.self, forKey: .isAuto) ?? false
+    }
 }
 
 /// Extracted forensic document metadata.
@@ -239,6 +349,21 @@ public struct DocMetadata: Codable, Sendable, Equatable, Identifiable {
         case name
         case value
         case source = "src"
+    }
+
+    public init(key: String = "", name: String = "", value: String = "", source: String = "") {
+        self.key = key
+        self.name = name
+        self.value = value
+        self.source = source
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decodeIfPresent(String.self, forKey: .key) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        value = try c.decodeIfPresent(String.self, forKey: .value) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
     }
 }
 
@@ -269,6 +394,35 @@ public struct EmbeddedObject: Codable, Sendable, Equatable, Identifiable {
         case file
         case size
         case sha256
+    }
+
+    public init(
+        location: String = "",
+        kind: String = "",
+        className: String = "",
+        clsid: String = "",
+        file: String = "",
+        size: Int64 = 0,
+        sha256: String = ""
+    ) {
+        self.location = location
+        self.kind = kind
+        self.className = className
+        self.clsid = clsid
+        self.file = file
+        self.size = size
+        self.sha256 = sha256
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        location = try c.decodeIfPresent(String.self, forKey: .location) ?? ""
+        kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        className = try c.decodeIfPresent(String.self, forKey: .className) ?? ""
+        clsid = try c.decodeIfPresent(String.self, forKey: .clsid) ?? ""
+        file = try c.decodeIfPresent(String.self, forKey: .file) ?? ""
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256) ?? ""
     }
 }
 
@@ -318,16 +472,16 @@ public struct Report: Decodable, Sendable, Equatable {
     }
 
     private struct Counters: Codable {
-        let trackers: Int64
-        let active: Int64
-        let findings: Int64
+        let trackers: Int64?
+        let active: Int64?
+        let findings: Int64?
     }
 
     private struct Stats: Codable {
-        let parts: Int64
-        let xmlEvents: Int64
-        let inflated: Int64
-        let nesting: Int64
+        let parts: Int64?
+        let xmlEvents: Int64?
+        let inflated: Int64?
+        let nesting: Int64?
     }
 
     public init(from decoder: Decoder) throws {
@@ -368,5 +522,25 @@ public struct Report: Decodable, Sendable, Equatable {
     /// Highest severity rank among all findings (0 to 4).
     public var topSeverityRank: Int {
         findings.reduce(0) { max($0, $1.severityRank) }
+    }
+
+    /// Human-readable display label for a wire format name.
+    public static func formatDisplayName(_ format: String, isRussian: Bool) -> String {
+        switch format {
+        case "Pdf": return "PDF"
+        case "Svg": return "SVG"
+        case "EncryptedOoxml": return isRussian ? "Зашифрованный Office" : "Encrypted Office"
+        case "PlainText": return isRussian ? "Текст" : "Plain text"
+        case "Smil": return isRussian ? "Сценарий MMS (SMIL)" : "MMS presentation (SMIL)"
+        case "Vcard": return isRussian ? "Контакт (vCard)" : "Contact (vCard)"
+        case "Icalendar": return isRussian ? "Событие календаря (iCalendar)" : "Calendar event (iCalendar)"
+        case "MediaContainer": return isRussian ? "Медиаконтейнер" : "Media container"
+        default: return format
+        }
+    }
+
+    /// Human-readable display label for this report's detected format.
+    public func formatDisplayName(isRussian: Bool) -> String {
+        Self.formatDisplayName(format, isRussian: isRussian)
     }
 }

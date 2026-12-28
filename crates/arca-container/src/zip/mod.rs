@@ -499,7 +499,9 @@ impl<'a> ZipArchive<'a> {
                 // another reader may interpret differently.
                 InflateFailure::Trailing => ZipError::CompressedSizeMismatch(name()),
             })?,
-            method => return Err(ZipError::UnsupportedCompression { name: name(), method }),
+            method => {
+                return Err(ZipError::UnsupportedCompression { name: name(), method });
+            }
         };
         if out.len() != expected {
             return Err(ZipError::SizeMismatch(name()));
@@ -583,7 +585,9 @@ fn find_eocd(data: &[u8], anomalies: &mut Vec<ZipAnomaly>) -> Result<Eocd, ZipEr
         if u32_le(data, pos) != Some(SIG_EOCD) {
             continue;
         }
-        let Some(comment_len) = u16_le(data, pos + 20) else { continue };
+        let Some(comment_len) = u16_le(data, pos + 20) else {
+            continue;
+        };
         let end = pos.saturating_add(EOCD_LEN).saturating_add(usize::from(comment_len));
         if end <= data.len() {
             found = Some((pos, comment_len, data.len() - end));

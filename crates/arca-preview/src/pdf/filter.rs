@@ -1,6 +1,6 @@
-//! Stream filters (ISO 32000-1 §7.4): Flate, LZW, ASCII85, ASCIIHex, RunLength and the
-//! PNG/TIFF predictors. Image codecs (DCT, JPX, CCITT, JBIG2) are *not* decoded: pixels
-//! are never needed and every image decoder is a proven attack surface.
+//! Stream filters (ISO 32000-1 §7.4): Flate, LZW, ASCII85, ASCIIHex, RunLength, CCITTFax
+//! (Group 3 1D/2D and Group 4), and the PNG/TIFF predictors. Other image codecs (DCT, JPX,
+//! JBIG2) and encryption (`Crypt`) are *not* decoded.
 
 use arca_container::InflateBudget;
 use arca_container::inflate::{Stop, inflate_auto};
@@ -15,6 +15,13 @@ pub(super) struct FilterSpec {
     pub(super) bpc: i64,
     pub(super) columns: i64,
     pub(super) early_change: i64,
+    // CCITTFaxDecode parameters (ISO 32000-1 Table 11).
+    pub(super) k: i64,
+    pub(super) end_of_line: bool,
+    pub(super) encoded_byte_align: bool,
+    pub(super) rows: i64,
+    pub(super) end_of_block: bool,
+    pub(super) black_is_1: bool,
 }
 
 impl FilterSpec {
@@ -34,8 +41,14 @@ impl FilterSpec {
             predictor: 1,
             colors: 1,
             bpc: 8,
-            columns: 1,
+            columns: if canonical == "CCITTFaxDecode" { 1728 } else { 1 },
             early_change: 1,
+            k: 0,
+            end_of_line: false,
+            encoded_byte_align: false,
+            rows: 0,
+            end_of_block: true,
+            black_is_1: false,
         }
     }
 }
@@ -119,6 +132,27 @@ fn decode_one(
         "RunLengthDecode" => {
             let (d, cap) = run_length(input, limit);
             (d, false, cap, input.len())
+        }
+        "CCITTFaxDecode" => {
+            let columns = if spec.columns > 0 {
+                usize::try_from(spec.columns).unwrap_or(usize::MAX)
+            } else {
+                1728
+            };
+            let rows =
+                if spec.rows > 0 { usize::try_from(spec.rows).unwrap_or(usize::MAX) } else { 0 };
+            let params = super::ccitt::CcittParams {
+                k: spec.k,
+                end_of_line: spec.end_of_line,
+                encoded_byte_align: spec.encoded_byte_align,
+                columns,
+                rows,
+                end_of_block: spec.end_of_block,
+                black_is_1: spec.black_is_1,
+                damaged_rows_before_error: 0,
+            };
+            let (d, dmg, cap) = super::ccitt::decode(input, params, limit);
+            (d, dmg, cap, input.len())
         }
         other => return Err(FilterError::Unsupported(other.to_owned())),
     };
@@ -329,7 +363,9 @@ fn lzw(input: &[u8], limit: usize, early_change: bool) -> (Vec<u8>, bool, bool) 
     let mut bytes = input.iter();
     loop {
         while nbits < width {
-            let Some(&b) = bytes.next() else { return (out, true, false) };
+            let Some(&b) = bytes.next() else {
+                return (out, true, false);
+            };
             bits = bits << 8 | u32::from(b);
             nbits += 8;
         }
@@ -357,7 +393,9 @@ fn lzw(input: &[u8], limit: usize, early_change: bool) -> (Vec<u8>, bool, bool) 
             }
         } else if code == next_code {
             // The "KwKwK" case: previous string followed by its own first byte.
-            let Some(p) = prev else { return (out, true, false) };
+            let Some(p) = prev else {
+                return (out, true, false);
+            };
             if out.len().saturating_add(table.string_len(p)).saturating_add(1) > limit {
                 return (out, false, true);
             }
@@ -393,7 +431,9 @@ fn clamp_params(spec: &FilterSpec) -> Option<(usize, usize, usize)> {
 /// Undoes the PNG (10..=15) or TIFF (2) predictor. Unsupported combinations return the
 /// data unchanged.
 fn predict(data: Vec<u8>, spec: &FilterSpec) -> Vec<u8> {
-    let Some((colors, bpc, columns)) = clamp_params(spec) else { return data };
+    let Some((colors, bpc, columns)) = clamp_params(spec) else {
+        return data;
+    };
     let row_bytes = (colors * bpc * columns).div_ceil(8);
     let bpp = (colors * bpc).div_ceil(8).max(1);
     if spec.predictor == 2 {
@@ -419,7 +459,9 @@ fn predict(data: Vec<u8>, spec: &FilterSpec) -> Vec<u8> {
     // never needs to be padded to `row_bytes`, which a file may declare as tens of megabytes.
     let mut prev: Vec<u8> = Vec::new();
     for chunk in data.chunks(row_bytes + 1) {
-        let Some((&filter, body)) = chunk.split_first() else { break };
+        let Some((&filter, body)) = chunk.split_first() else {
+            break;
+        };
         let mut cur: Vec<u8> = body.to_vec();
         for i in 0..cur.len() {
             let a = if i >= bpp { cur.get(i - bpp).copied().unwrap_or(0) } else { 0 };

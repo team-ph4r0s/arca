@@ -6,8 +6,8 @@ package org.arca.viewer.core;
 /**
  * Keeps the opaque counter blob of the Rust core in private storage, and nothing else: the app
  * never learns, stores or sends anything about a document beyond the flat totals inside the blob.
- * The counter ("Passport") is OFF unless the person switches it on, so a fresh install leaves no
- * trace of use. The class holds the rules around the blob:
+ * The counter ("Passport") is ON by default on fresh Android/iOS installs and can be switched off
+ * or reset in Settings. The class holds the rules around the blob:
  *
  * <ul>
  *   <li>while the counter is off nothing is recorded, and any blob found in storage is deleted;

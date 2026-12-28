@@ -90,15 +90,74 @@ final class ArcaEngineTests: XCTestCase {
     }
 
     func testPreviewItemDecodesEngineRichRunJSON() throws {
-        let data = Data(#"[{"k":"p","s":"Heading1","a":3,"r":[["Title",1,"",16711680,255,175]]}]"#.utf8)
-        let raw = try JSONSerialization.jsonObject(with: data) as! [[String: Any]]
+        let data = Data(#"[{"k":"p","s":"Heading1","a":3,"il":24,"if":-12,"ls":150,"bd":4281549909,"r":[["Title",1025,"",4294901760,4278190335,175],["NoAlpha",0,"",16711680,0,100]]}]"#.utf8)
+        let raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
         guard case .paragraph(let paragraph) = try PreviewItem.parse(from: raw[0]) else {
             return XCTFail("expected a paragraph")
         }
         XCTAssertEqual(paragraph.align, 3)
-        XCTAssertEqual(paragraph.runs.first?.foregroundColor, 0xff0000)
-        XCTAssertEqual(paragraph.runs.first?.backgroundColor, 0x0000ff)
+        XCTAssertEqual(paragraph.indentLeft, 24)
+        XCTAssertEqual(paragraph.indentFirst, -12)
+        XCTAssertEqual(paragraph.lineSpacing, 150)
+        XCTAssertEqual(paragraph.border, 0xFF33_4455)
+        XCTAssertTrue(paragraph.hasSynthetic)
+        XCTAssertEqual(paragraph.runs.first?.style, [.bold, .synthetic])
+        XCTAssertEqual(paragraph.runs.first?.foregroundColor, 0xFFFF_0000)
+        XCTAssertEqual(paragraph.runs.first?.backgroundColor, 0xFF00_00FF)
         XCTAssertEqual(paragraph.runs.first?.fontScale, 175)
+        XCTAssertNil(paragraph.runs[1].foregroundColor)
+        XCTAssertNil(paragraph.runs[1].backgroundColor)
+    }
+
+    func testPreviewItemClampsParagraphMetricsAndHandlesImageNone() throws {
+        let paraObj: [String: Any] = [
+            "k": "p", "il": 5000, "if": -5000, "ls": 999,
+            "r": [["Synthetic", RunStyle.synthetic.rawValue]]
+        ]
+        guard case .paragraph(let para) = try PreviewItem.parse(from: paraObj) else {
+            return XCTFail("expected a paragraph")
+        }
+        XCTAssertEqual(para.indentLeft, 2000)
+        XCTAssertEqual(para.indentFirst, -2000)
+        XCTAssertEqual(para.lineSpacing, 500)
+        XCTAssertTrue(para.hasSynthetic)
+
+        let badIds: [Any?] = [
+            nil,
+            NSNumber(value: UInt32.max),
+            NSNumber(value: Int32.max),
+            NSNumber(value: -1),
+        ]
+        for rawId in badIds {
+            var imgObj: [String: Any] = ["k": "i", "alt": "x", "media": "png", "bytes": 10, "ext": false]
+            if let rawId { imgObj["id"] = rawId }
+            guard case .image(let placeholder) = try PreviewItem.parse(from: imgObj) else {
+                return XCTFail("expected an image placeholder")
+            }
+            XCTAssertEqual(placeholder.imageId, ImagePlaceholder.imageNone)
+            XCTAssertFalse(placeholder.hasValidImageId)
+        }
+
+        let validObj: [String: Any] = ["k": "i", "alt": "ok", "media": "png", "bytes": 10, "ext": false, "id": 7]
+        guard case .image(let valid) = try PreviewItem.parse(from: validObj) else {
+            return XCTFail("expected a valid image placeholder")
+        }
+        XCTAssertEqual(valid.imageId, 7)
+        XCTAssertTrue(valid.hasValidImageId)
+    }
+
+    func testDecodeImageRejectsImageNoneAndOutOfRangeIds() async throws {
+        let engine = ArcaEngine.shared
+        let session = try await engine.openDocument(data: Data("x".utf8))
+        defer { session.close() }
+        for badId in [ImagePlaceholder.imageNone, -1, Int(Int32.max)] {
+            do {
+                _ = try await engine.decodeImage(document: session, imageId: badId)
+                XCTFail("expected ArcaError.badArgument for imageId=\(badId)")
+            } catch let error as ArcaError {
+                XCTAssertEqual(error, .badArgument)
+            }
+        }
     }
 
     func testPreviewItemRejectsUnknownKindInsteadOfDroppingIt() throws {

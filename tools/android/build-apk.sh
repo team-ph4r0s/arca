@@ -9,12 +9,16 @@
 #   tools/android/build-apk.sh
 #
 # Inputs (environment):
-#   ANDROID_HOME            SDK root (default: $ANDROID_SDK_ROOT)
-#   ARCA_BUILD_TOOLS        build-tools version directory name (default: newest installed)
-#   ARCA_NATIVE_DIR         directory with <abi>/libarca_jni.so for arm64-v8a, armeabi-v7a, x86_64
+#   ANDROID_HOME            SDK root (default: $ANDROID_SDK_ROOT, then $HOME/android-sdk,
+#                           /root/android-sdk, /opt/android-sdk)
+#   ARCA_BUILD_TOOLS        build-tools version directory name (default: newest installed with aapt2)
+#   ARCA_ABIS               ABIs to package, space- or comma-separated
+#                           (default: "arm64-v8a armeabi-v7a x86_64")
+#   ARCA_NATIVE_DIR         directory with <abi>/libarca_jni.so for every selected ABI
 #   ARCA_VERSION_NAME       default: versionName from the manifest
 #   ARCA_VERSION_CODE       default: versionCode from the manifest
 #   ARCA_OUT                output directory (default: dist)
+#   ARCA_CARGO_FLAGS        extra flags passed to cargo (for example --offline)
 #   Signing, either
 #     ARCA_KEYSTORE, ARCA_KEYSTORE_PASS, ARCA_KEY_ALIAS [, ARCA_KEY_PASS]   a release key, or
 #     ARCA_THROWAWAY_KEY=1    a key generated for this build and thrown away: the package
@@ -36,23 +40,93 @@ APP="$ROOT/android/app/src/main"
 OUT="${ARCA_OUT:-$ROOT/dist}"
 MIN_SDK=26
 TARGET_SDK=36
-ABIS=(arm64-v8a armeabi-v7a x86_64)
 
 die() { printf 'build-apk: %s\n' "$*" >&2; exit 1; }
 step() { printf '\n== %s\n' "$*"; }
 
+parse_abis() {
+    local raw="${ARCA_ABIS:-arm64-v8a armeabi-v7a x86_64}"
+    local tokens=() want_arm64=0 want_armv7=0 want_x86_64=0 tok
+    raw="${raw//,/ }"
+    read -r -a tokens <<< "$raw" || true
+    [ "${#tokens[@]}" -gt 0 ] || die "ARCA_ABIS must not be empty"
+    for tok in "${tokens[@]}"; do
+        case "$tok" in
+            arm64-v8a) want_arm64=1 ;;
+            armeabi-v7a) want_armv7=1 ;;
+            x86_64) want_x86_64=1 ;;
+            *) die "unknown ABI '$tok' in ARCA_ABIS (expected: arm64-v8a, armeabi-v7a, x86_64)" ;;
+        esac
+    done
+    ABIS=()
+    if [ "$want_arm64" = 1 ]; then ABIS+=(arm64-v8a); fi
+    if [ "$want_armv7" = 1 ]; then ABIS+=(armeabi-v7a); fi
+    if [ "$want_x86_64" = 1 ]; then ABIS+=(x86_64); fi
+}
+
+resolve_sdk() {
+    if [ -n "${ANDROID_HOME:-}" ]; then
+        [ -d "$ANDROID_HOME" ] || die "ANDROID_HOME ($ANDROID_HOME) does not exist"
+        printf '%s\n' "$ANDROID_HOME"
+    elif [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+        [ -d "$ANDROID_SDK_ROOT" ] || die "ANDROID_SDK_ROOT ($ANDROID_SDK_ROOT) does not exist"
+        printf '%s\n' "$ANDROID_SDK_ROOT"
+    else
+        local cand
+        for cand in "$HOME/android-sdk" /root/android-sdk /opt/android-sdk; do
+            if [ -d "$cand" ]; then
+                printf '%s\n' "$cand"
+                return 0
+            fi
+        done
+        die "set ANDROID_HOME to the Android SDK (checked \$HOME/android-sdk, /root/android-sdk, /opt/android-sdk)"
+    fi
+}
+
+resolve_build_tools() {
+    local sdk="$1" available="" d="" cand=""
+    if [ -d "$sdk/build-tools" ]; then
+        for d in "$sdk/build-tools"/*; do
+            [ -d "$d" ] || continue
+            available+="${available:+$'\n'}$(basename "$d")"
+        done
+        [ -n "$available" ] && available="$(printf '%s\n' "$available" | LC_ALL=C sort -V)"
+    fi
+    local avail_csv="${available//$'\n'/, }"
+    [ -n "$avail_csv" ] || avail_csv="none"
+    if [ -n "${ARCA_BUILD_TOOLS:-}" ]; then
+        if [ -d "$sdk/build-tools/$ARCA_BUILD_TOOLS" ]; then
+            printf '%s\n' "$ARCA_BUILD_TOOLS"
+            return 0
+        fi
+        die "ARCA_BUILD_TOOLS='$ARCA_BUILD_TOOLS' not found at $sdk/build-tools/$ARCA_BUILD_TOOLS (installed: $avail_csv; e.g. set ARCA_BUILD_TOOLS=$TARGET_SDK.0.0)"
+    fi
+    [ -n "$available" ] || die "no build-tools installed under $sdk/build-tools (install build-tools;$TARGET_SDK.0.0)"
+    local sorted_desc
+    sorted_desc="$(printf '%s\n' "$available" | LC_ALL=C sort -V -r)"
+    while IFS= read -r cand; do
+        [ -n "$cand" ] || continue
+        if [ -x "$sdk/build-tools/$cand/aapt2" ]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done <<< "$sorted_desc"
+    die "no usable build-tools (with aapt2) found under $sdk/build-tools (installed: $avail_csv)"
+}
+
 # ---- tools -------------------------------------------------------------------------------------
-SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-[ -d "$SDK" ] || die "set ANDROID_HOME to the Android SDK"
-BT_NAME="${ARCA_BUILD_TOOLS:-$(ls "$SDK/build-tools" 2>/dev/null | sort -V | tail -n1)}"
+parse_abis
+SDK="$(resolve_sdk)"
+BT_NAME="$(resolve_build_tools "$SDK")"
 BT="$SDK/build-tools/$BT_NAME"
-[ -d "$BT" ] || die "no build-tools in $SDK/build-tools"
 AAPT2="$BT/aapt2"; D8="$BT/d8"; ZIPALIGN="$BT/zipalign"; APKSIGNER="$BT/apksigner"
 for t in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER"; do [ -x "$t" ] || die "missing $t"; done
 ANDROID_JAR="$SDK/platforms/android-$TARGET_SDK/android.jar"
 [ -f "$ANDROID_JAR" ] || die "missing $ANDROID_JAR (sdkmanager \"platforms;android-$TARGET_SDK\")"
 command -v zip >/dev/null || die "zip is required"
+command -v unzip >/dev/null || die "unzip is required"
 command -v javac >/dev/null || die "a JDK (javac) is required"
+command -v sha256sum >/dev/null || die "sha256sum is required"
 
 NATIVE="${ARCA_NATIVE_DIR:-}"
 [ -d "$NATIVE" ] || die "set ARCA_NATIVE_DIR to the directory with <abi>/libarca_jni.so"
@@ -176,7 +250,7 @@ REPORT="$OUT/arca-$VERSION_NAME.verify.txt"
     "$ZIPALIGN" -c -P 16 -v 4 "$APK" | grep -E "lib/|Verification" || true
     echo
     echo "-- aapt2 dump badging"
-    "$AAPT2" dump badging "$APK" | grep -E "^(package|sdkVersion|targetSdkVersion|uses-|native-code|application-label:|launchable|supports-screens|densities|feature-group|locales)" || true
+    "$AAPT2" dump badging "$APK" | grep -E "^(package|minSdkVersion|sdkVersion|targetSdkVersion|uses-|native-code|application-label:|launchable|supports-screens|densities|feature-group|locales)" || true
 } > "$REPORT" 2>&1 || { cat "$REPORT"; die "verification failed"; }
 cat "$REPORT"
 

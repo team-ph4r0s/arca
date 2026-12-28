@@ -379,6 +379,14 @@ public final class Fmt {
             case "Csv": return "csv";
             case "Tsv": return "tsv";
             case "Markdown": return "md";
+            case "Svg": return "svg";
+            case "Eml": return "eml";
+            case "Smil": return "smil";
+            case "Vcard": return "vcf";
+            case "Icalendar": return "ics";
+            case "MediaContainer": return "media";
+            case "Webp": return "webp";
+            case "Tiff": return "tiff";
             case "Png": case "Jpeg": case "Gif": case "Bmp": return "png";
             default: return "";
         }
@@ -395,6 +403,19 @@ public final class Fmt {
             case "Ppsx": case "Ppsm": return "application/vnd.openxmlformats-officedocument.presentationml.slideshow";
             case "Potx": case "Potm": return "application/vnd.openxmlformats-officedocument.presentationml.template";
             case "Vsdx": case "Vsdm": return "application/vnd.ms-visio.drawing";
+            case "Pdf": return "application/pdf";
+            case "Odt": return "application/vnd.oasis.opendocument.text";
+            case "Ods": return "application/vnd.oasis.opendocument.spreadsheet";
+            case "Odp": return "application/vnd.oasis.opendocument.presentation";
+            case "Odg": return "application/vnd.oasis.opendocument.graphics";
+            case "Svg": return "image/svg+xml";
+            case "Eml": return "message/rfc822";
+            case "Smil": return "application/smil+xml";
+            case "Vcard": return "text/vcard";
+            case "Icalendar": return "text/calendar";
+            case "MediaContainer": return "application/octet-stream";
+            case "Webp": return "image/webp";
+            case "Tiff": return "image/tiff";
             case "Png": case "Jpeg": case "Gif": case "Bmp": return "image/png";
             default: return "application/octet-stream";
         }

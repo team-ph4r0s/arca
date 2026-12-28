@@ -101,57 +101,14 @@ pub(crate) fn clsid_info(clsid: &str) -> Option<(&'static str, ThreatKind, Sever
 
 /// Extensions that denote executable or script content.
 pub(crate) fn is_dangerous_extension(ext: &str) -> bool {
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "exe"
-            | "dll"
-            | "scr"
-            | "pif"
-            | "com"
-            | "cpl"
-            | "msi"
-            | "msp"
-            | "bat"
-            | "cmd"
-            | "ps1"
-            | "psm1"
-            | "vbs"
-            | "vbe"
-            | "js"
-            | "jse"
-            | "wsf"
-            | "wsh"
-            | "hta"
-            | "jar"
-            | "lnk"
-            | "inf"
-            | "reg"
-            | "sct"
-            | "chm"
-            | "iso"
-            | "img"
-            | "vhd"
-            | "vhdx"
-            | "appx"
-            | "msix"
-            | "application"
-            | "gadget"
-            | "url"
-            | "settingcontent-ms"
-            | "library-ms"
-            | "xll"
-            | "wll"
-            | "scf"
-            | "cab"
-            | "msc"
-            | "py"
-            | "sh"
-            | "app"
-            | "command"
-            | "desktop"
-            | "apk"
-            | "ipa"
-    )
+    const EXTS: &str = concat!(
+        "exe dll scr pif com cpl msi msp bat cmd ps1 psm1 vbs vbe js jse wsf wsh hta jar ",
+        "lnk inf reg sct chm iso img vhd vhdx appx msix application gadget url ",
+        "settingcontent-ms library-ms xll wll scf cab msc py sh app command desktop ",
+        "apk ipa aab dex so bash elf dmg pkg appimage",
+    );
+    let lower = ext.to_ascii_lowercase();
+    EXTS.split(' ').any(|e| e == lower)
 }
 
 /// Scans a compound file.
@@ -562,7 +519,7 @@ pub(crate) fn scan_payload(
             );
             push_embedded(ctx, loc, EmbeddedKind::Other, file_name, data);
         }
-        Magic::Image(_) | Magic::Text => {
+        Magic::Image(_) | Magic::Text | Magic::Media => {
             ctx.scan_nested(data, loc)?;
             push_embedded(ctx, loc, EmbeddedKind::Other, file_name, data);
         }
@@ -760,8 +717,12 @@ fn ole_link(ctx: &mut Ctx<'_>, data: &[u8], loc: &str) {
 }
 
 fn encryption_info(cf: &CompoundFile<'_>) -> String {
-    let Some(i) = cf.find("EncryptionInfo") else { return String::from("unknown scheme") };
-    let Ok(data) = cf.read_stream(i) else { return String::from("unknown scheme") };
+    let Some(i) = cf.find("EncryptionInfo") else {
+        return String::from("unknown scheme");
+    };
+    let Ok(data) = cf.read_stream(i) else {
+        return String::from("unknown scheme");
+    };
     match (u16_le(&data, 0), u16_le(&data, 2)) {
         (Some(4), Some(4)) => String::from("Agile encryption"),
         (Some(3 | 4), Some(2)) => String::from("Standard encryption"),
@@ -771,14 +732,147 @@ fn encryption_info(cf: &CompoundFile<'_>) -> String {
     }
 }
 
-/// Access (Jet/ACE) triage: version, AutoExec macro objects, embedded OLE.
-pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Result<(), Abort> {
-    let fmt = match data.get(0x14).copied() {
-        Some(0) => FileFormat::AccessJet3,
-        Some(1) => FileFormat::AccessJet4,
-        _ => FileFormat::AccessAce,
+const MAX_REPORTED_ACCESS_NAMES: usize = 5;
+const MAX_ACCESS_QUERY_FINDINGS: usize = 16;
+
+/// Matches the magic-byte classification in `crate::format::sniff`.
+fn access_format(data: &[u8]) -> (FileFormat, bool) {
+    match data.get(4..19) {
+        Some(b"Standard Jet DB") => {
+            let fmt = if data.get(0x14).copied() == Some(0) {
+                FileFormat::AccessJet3
+            } else {
+                FileFormat::AccessJet4
+            };
+            (fmt, true)
+        }
+        Some(b"Standard ACE DB") => (FileFormat::AccessAce, true),
+        _ => (FileFormat::AccessAce, false),
+    }
+}
+
+fn format_name_sample(names: &[String], total: usize) -> String {
+    let shown: Vec<&str> = names.iter().map(String::as_str).collect();
+    let extra = total.saturating_sub(names.len());
+    if extra > 0 { format!("{} (+{extra} more)", shown.join(", ")) } else { shown.join(", ") }
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Checks an Access query expression string for code-execution or macro-invocation calls.
+fn find_access_expr_keyword(text: &str) -> Option<&'static str> {
+    const CALL_KEYWORDS: &[&str] =
+        &["shell", "eval", "createobject", "getobject", "runcode", "environ"];
+    const RAW_KEYWORDS: &[(&str, bool)] =
+        &[("application.run", true), ("docmd.", false), ("wscript.", false), ("sendkeys", true)];
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for &kw in CALL_KEYWORDS {
+        let mut from = 0usize;
+        while let Some(rel) = bytes.get(from..).and_then(|s| memfind(s, kw.as_bytes())) {
+            let at = from.saturating_add(rel);
+            let end = at.saturating_add(kw.len());
+            from = at.saturating_add(1);
+            if at > 0 && bytes.get(at - 1).is_some_and(|b| is_ident_byte(*b)) {
+                continue;
+            }
+            let next = bytes.get(end..).and_then(|s| s.iter().find(|b| !b.is_ascii_whitespace()));
+            if next == Some(&b'(') {
+                return Some(kw);
+            }
+        }
+    }
+    for &(kw, need_end_boundary) in RAW_KEYWORDS {
+        let mut from = 0usize;
+        while let Some(rel) = bytes.get(from..).and_then(|s| memfind(s, kw.as_bytes())) {
+            let at = from.saturating_add(rel);
+            let end = at.saturating_add(kw.len());
+            from = at.saturating_add(1);
+            if at > 0 && bytes.get(at - 1).is_some_and(|b| is_ident_byte(*b)) {
+                continue;
+            }
+            if need_end_boundary && bytes.get(end).is_some_and(|b| is_ident_byte(*b)) {
+                continue;
+            }
+            return Some(kw);
+        }
+    }
+    None
+}
+
+fn read_startup_form(db: &arca_container::jet::Db<'_>) -> Option<String> {
+    let props = db.properties_of("MSysDb")?;
+    for prop in props {
+        if prop.name.eq_ignore_ascii_case("StartUpForm")
+            && let arca_container::jet::PropValue::Text(form) = prop.value
+        {
+            let trimmed = form.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn scan_access_queries(
+    ctx: &mut Ctx<'_>,
+    db: &arca_container::jet::Db<'_>,
+    queries_page: u32,
+    location: &str,
+) {
+    let Some(table) = db.table(queries_page) else {
+        ctx.report.add(
+            ThreatKind::ScanLimitReached,
+            location,
+            "the MSysQueries table could not be parsed; saved query expressions were not inspected",
+        );
+        return;
     };
+    let mut hits = 0usize;
+    let stats = db.rows(&table, |vals| {
+        for val in vals {
+            let text = match val {
+                arca_container::jet::Value::Text(s) => s.as_str(),
+                arca_container::jet::Value::Link(_, s) => s.as_str(),
+                _ => continue,
+            };
+            if let Some(kw) = find_access_expr_keyword(text) {
+                hits = hits.saturating_add(1);
+                ctx.report.add(
+                    ThreatKind::EmbeddedScript,
+                    location,
+                    format!("MSysQueries contains suspicious expression using '{kw}'"),
+                );
+                if hits >= MAX_ACCESS_QUERY_FINDINGS {
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    if stats.stopped {
+        ctx.report.add(
+            ThreatKind::ScanLimitReached,
+            location,
+            "MSysQueries was only partly read; remaining query expressions were not inspected",
+        );
+    }
+}
+
+/// Access (Jet/ACE) triage: signature, macros, modules, queries, startup form, embedded OLE.
+pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Result<(), Abort> {
+    let (fmt, sig_ok) = access_format(data);
     ctx.identified(fmt);
+    if !sig_ok {
+        ctx.report.add(
+            ThreatKind::MalformedContainer,
+            location,
+            "the database header does not carry a recognized Jet or ACE signature",
+        );
+    }
     // The system catalog (MSysObjects) is what Access itself consults: a macro, a module and the
     // table of stored objects (MSysAccessStorage) exist if and only if the catalog lists them.
     // When the catalog was read completely it alone decides, so a harmless database whose rows
@@ -786,9 +880,15 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
     // reported as a coverage gap, so the file can never come out Clean on the strength of a
     // failed parse, and then the names are searched for as bytes instead.
     let mut autoexec = false;
+    let mut autokeys = false;
+    let mut other_macros = Vec::new();
+    let mut other_macro_count = 0usize;
     let mut vba_object = false;
+    let mut modules = Vec::new();
+    let mut module_count = 0usize;
     // The table that holds the saved forms, reports, macros and modules of an ACCDB.
     let mut access_storage = false;
+    let mut startup_form: Option<String> = None;
     let mut catalog_complete = false;
     // Databases are written in whole pages: a file that ends inside one was cut off.
     let page = if matches!(fmt, FileFormat::AccessJet3) { 2048 } else { 4096 };
@@ -811,6 +911,8 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
                 } else {
                     catalog_complete = true;
                 }
+                let mut queries_page = None;
+                let mut has_queries = false;
                 for o in &objects {
                     if o.name.eq_ignore_ascii_case("MSysAccessStorage") {
                         access_storage = true;
@@ -819,14 +921,33 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
                     if o.name.eq_ignore_ascii_case("VBAProject") {
                         vba_object = true;
                     }
-                    // A macro is a catalog object of kind -32766; Access runs the one named
-                    // AutoExec when the database opens (the name is case-insensitive).
-                    if o.kind == -32766 && o.name.eq_ignore_ascii_case("AutoExec") {
-                        autoexec = true;
+                    // Macros are catalog objects of kind -32766: AutoExec runs on open,
+                    // AutoKeys binds keystrokes on open, and all other macros are active content.
+                    if o.kind == -32766 {
+                        if o.name.eq_ignore_ascii_case("AutoExec") {
+                            autoexec = true;
+                        } else if o.name.eq_ignore_ascii_case("AutoKeys") {
+                            autokeys = true;
+                        } else {
+                            other_macro_count = other_macro_count.saturating_add(1);
+                            if other_macros.len() < MAX_REPORTED_ACCESS_NAMES {
+                                other_macros.push(o.name.clone());
+                            }
+                        }
                     }
                     // Modules are objects of kind -32761.
                     if o.kind == -32761 {
                         vba_object = true;
+                        module_count = module_count.saturating_add(1);
+                        if modules.len() < MAX_REPORTED_ACCESS_NAMES {
+                            modules.push(o.name.clone());
+                        }
+                    }
+                    if o.kind == 1 && o.name.eq_ignore_ascii_case("MSysQueries") && o.page != 0 {
+                        queries_page = Some(o.page);
+                    }
+                    if o.kind == 5 {
+                        has_queries = true;
                     }
                     // Linked tables (4: ODBC, 6: another Jet/ACE file or file-based source)
                     // fetch their rows from elsewhere when opened.
@@ -845,6 +966,16 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
                         );
                     }
                 }
+                if let Some(qpage) = queries_page {
+                    scan_access_queries(ctx, &db, qpage, location);
+                } else if has_queries {
+                    ctx.report.add(
+                        ThreatKind::ScanLimitReached,
+                        location,
+                        "catalog lists saved queries, but MSysQueries was not found; query expressions were not inspected",
+                    );
+                }
+                startup_form = read_startup_form(&db);
             }
             None => ctx.report.add(
                 ThreatKind::MalformedContainer,
@@ -876,6 +1007,7 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
                 || memfind_ci(data, &utf16le_bytes(name)).is_some()
         };
         autoexec |= seen("autoexec");
+        autokeys |= seen("autokeys");
         vba_object |= seen("vbaproject");
         access_storage |= seen("msysaccessstorage");
     }
@@ -887,12 +1019,30 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
             "database contains an object named AutoExec (Access runs this macro on open; Arca never does)",
         );
     }
-    if vba_object {
+    if autokeys {
+        ctx.report.add_with(
+            ThreatKind::MacroAutoExec,
+            Severity::High,
+            location,
+            "database contains an object named AutoKeys (Access binds these macro keystrokes on open; Arca never does)",
+        );
+    }
+    if other_macro_count > 0 {
+        let sample = format_name_sample(&other_macros, other_macro_count);
         ctx.report.add(
             ThreatKind::VbaMacros,
             location,
-            "database contains a VBA project or module (ignored by design)",
+            format!("database contains Access macro object(s): {sample} (never executed by Arca)"),
         );
+    }
+    if vba_object {
+        let detail = if modules.is_empty() {
+            String::from("database contains a VBA project or module (ignored by design)")
+        } else {
+            let sample = format_name_sample(&modules, module_count);
+            format!("database contains VBA module(s): {sample} (ignored by design)")
+        };
+        ctx.report.add(ThreatKind::VbaMacros, location, detail);
     }
     // OLE storages stored in database pages (OLE Object columns, saved form resources) are
     // scanned like any other embedded object, up to a limit.
@@ -901,9 +1051,9 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
     let mut from = 0usize;
     while let Some(rel) = data.get(from..).and_then(|d| memfind(d, &arca_container::cfb::SIGNATURE))
     {
-        let at = from + rel;
-        from = at + 8;
-        ole_blobs += 1;
+        let at = from.saturating_add(rel);
+        from = at.saturating_add(8);
+        ole_blobs = ole_blobs.saturating_add(1);
         if ole_blobs > MAX_OLE_BLOBS {
             ctx.report.add(
                 ThreatKind::ScanLimitReached,
@@ -912,12 +1062,21 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
             );
             break;
         }
-        // Jet stores long values in pages that need not be contiguous, so a signature is often
-        // not the start of a storage; only one that parses as a compound file is scanned.
-        if let Some(blob) = data.get(at..)
-            && CompoundFile::parse(blob, ctx.policy.cfb).is_ok()
-        {
-            ctx.scan_nested(blob, &format!("{location}#ole{ole_blobs}"))?;
+        // Jet stores long values in pages that need not be contiguous, so a signature may not
+        // start a complete compound file. Scan contiguous storages directly and record fragmented
+        // or unparseable ones as a coverage gap so unread payloads never receive Clean.
+        if let Some(blob) = data.get(at..) {
+            if CompoundFile::parse(blob, ctx.policy.cfb).is_ok() {
+                ctx.scan_nested(blob, &format!("{location}#ole{ole_blobs}"))?;
+            } else {
+                ctx.report.add(
+                    ThreatKind::ScanLimitReached,
+                    location,
+                    format!(
+                        "embedded OLE storage #{ole_blobs} could not be parsed contiguously (possibly fragmented across database pages)"
+                    ),
+                );
+            }
         }
     }
     if ole_blobs > 0 {
@@ -927,6 +1086,22 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
             format!(
                 "{} embedded OLE storage signature(s) in database pages",
                 ole_blobs.min(MAX_OLE_BLOBS)
+            ),
+        );
+    }
+    if access_storage {
+        ctx.report.add(
+            ThreatKind::ScanLimitReached,
+            location,
+            "database contains MSysAccessStorage (saved forms, reports, macros, data macros and modules are not interpreted)",
+        );
+    }
+    if let Some(form) = startup_form {
+        ctx.report.add(
+            ThreatKind::ScanLimitReached,
+            location,
+            format!(
+                "database configures StartUpForm '{form}' (opens automatically; form events and embedded macros are not interpreted)"
             ),
         );
     }
@@ -941,4 +1116,92 @@ pub(crate) fn scan_access(ctx: &mut Ctx<'_>, data: &[u8], location: &str) -> Res
         format!("Access databases are opened read-only; macros, modules and queries are never executed.{stored}"),
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::report::Verdict;
+    use crate::scan_default;
+
+    #[test]
+    fn access_format_matches_magic_signature() {
+        let with_sig = |sig: &[u8; 15], version: u8| {
+            let mut buf = [0u8; 32];
+            if let Some(dst) = buf.get_mut(4..19) {
+                dst.copy_from_slice(sig);
+            }
+            if let Some(dst) = buf.get_mut(0x14) {
+                *dst = version;
+            }
+            buf
+        };
+
+        let jet3 = with_sig(b"Standard Jet DB", 0);
+        assert_eq!(access_format(&jet3), (FileFormat::AccessJet3, true));
+
+        let jet4 = with_sig(b"Standard Jet DB", 1);
+        assert_eq!(access_format(&jet4), (FileFormat::AccessJet4, true));
+        let jet_unknown_ver = with_sig(b"Standard Jet DB", 0x7F);
+        assert_eq!(access_format(&jet_unknown_ver), (FileFormat::AccessJet4, true));
+
+        let ace = with_sig(b"Standard ACE DB", 5);
+        assert_eq!(access_format(&ace), (FileFormat::AccessAce, true));
+
+        let bad = [0u8; 32];
+        assert!(!access_format(&bad).1);
+    }
+
+    #[test]
+    fn access_macros_and_storage_are_never_clean() {
+        let helper_db = arca_container::jet::database_with_objects(1, &[(-32766, "HelperMacro")]);
+        let helper_report = scan_default(&helper_db);
+        assert_eq!(helper_report.format, FileFormat::AccessJet4);
+        assert!(helper_report.has(ThreatKind::VbaMacros), "{:#?}", helper_report.findings);
+        assert_ne!(helper_report.verdict, Verdict::Clean, "{:#?}", helper_report.findings);
+
+        let autokeys_db = arca_container::jet::database_with_objects(1, &[(-32766, "AutoKeys")]);
+        let autokeys_report = scan_default(&autokeys_db);
+        assert!(autokeys_report.has(ThreatKind::MacroAutoExec), "{:#?}", autokeys_report.findings);
+        assert_eq!(autokeys_report.verdict, Verdict::ActiveContentNeutralized);
+
+        let module_db = arca_container::jet::database_with_objects(1, &[(-32761, "Module1")]);
+        let module_report = scan_default(&module_db);
+        assert!(module_report.has(ThreatKind::VbaMacros), "{:#?}", module_report.findings);
+        assert_eq!(module_report.verdict, Verdict::ActiveContentNeutralized);
+
+        let storage_db = arca_container::jet::database_with_objects(1, &[(1, "MSysAccessStorage")]);
+        let storage_report = scan_default(&storage_db);
+        assert_eq!(storage_report.format, FileFormat::AccessJet4);
+        assert!(storage_report.has(ThreatKind::ScanLimitReached), "{:#?}", storage_report.findings);
+        assert_ne!(storage_report.verdict, Verdict::Clean, "{:#?}", storage_report.findings);
+    }
+
+    #[test]
+    fn fragmented_ole_signature_limits_coverage() {
+        let mut db = arca_container::jet::database_with_objects(1, &[(1, "Items")]);
+        db.extend_from_slice(&arca_container::cfb::SIGNATURE);
+        db.extend_from_slice(&[0u8; 64]);
+        let report = scan_default(&db);
+        assert!(report.has(ThreatKind::ScanLimitReached), "{:#?}", report.findings);
+        assert_ne!(report.verdict, Verdict::Clean, "{:#?}", report.findings);
+    }
+
+    #[test]
+    fn access_query_keyword_matching_avoids_substrings() {
+        assert_eq!(find_access_expr_keyword("=Shell(\"cmd.exe\")"), Some("shell"));
+        assert_eq!(find_access_expr_keyword("SELECT Eval (\"1+1\") FROM t"), Some("eval"));
+        assert_eq!(
+            find_access_expr_keyword("CreateObject(\"WScript.Shell\")"),
+            Some("createobject")
+        );
+        assert_eq!(find_access_expr_keyword("RunCode(\"foo\")"), Some("runcode"));
+        assert_eq!(find_access_expr_keyword("DoCmd.RunMacro \"M\""), Some("docmd."));
+        assert_eq!(find_access_expr_keyword("Application.Run \"fn\""), Some("application.run"));
+        assert_eq!(find_access_expr_keyword("SendKeys \"x\""), Some("sendkeys"));
+        assert_eq!(find_access_expr_keyword("Environ(\"PATH\")"), Some("environ"));
+
+        assert_eq!(find_access_expr_keyword("SELECT Evaluation, Seashell FROM Items"), None);
+        assert_eq!(find_access_expr_keyword("Application.Runner"), None);
+    }
 }

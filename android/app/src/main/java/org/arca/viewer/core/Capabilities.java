@@ -38,7 +38,11 @@ public final class Capabilities {
         // Access: the tables, schema, indexes and relationships as grids (the page view draws the relationship diagram); saved queries as rebuilt SQL; forms, reports, macros and modules are only listed
         "AccessJet3", "AccessJet4", "AccessAce",
         // Pictures: decoded in the sandbox, reduced, without their metadata
-        "Png", "Jpeg", "Gif", "Bmp",
+        "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff",
+        // Vector images and raw RFC 5322 / MIME emails
+        "Svg", "Eml",
+        // MMS / messaging text payloads (MediaContainer is scan-only)
+        "Smil", "Vcard", "Icalendar",
         // Text
         "Rtf", "PlainText", "Csv", "Tsv", "Markdown");
 
@@ -49,16 +53,30 @@ public final class Capabilities {
         "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm", "Odp", "Ppt");
 
     /**
-     * Formats that can be drawn page by page: PDF, slides, sheets, Visio drawings, the relationship
-     * diagram of Access databases, and text documents laid out from their reading view.
+     * Formats that can be drawn page by page: PDF, SVG, slides, sheets, Visio drawings, the
+     * relationship diagram of Access databases, and text documents laid out from their reading
+     * view.
      */
     private static final Set<String> RENDER = set(
-        "Pdf",
+        "Pdf", "Svg",
         "Docx", "Docm", "Dotx", "Dotm", "Odt", "Rtf", "Doc",
         "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm", "Odp", "Ppt",
         "Xlsx", "Xlsm", "Xltx", "Xltm", "Ods", "Xls",
         "Vsdx", "Vsdm", "VisioTemplateOrStencil", "Vsd",
         "AccessJet3", "AccessJet4", "AccessAce");
+
+    /**
+     * Formats whose primary view is the page or canvas layout rather than the extracted text or
+     * grid view: PDF, presentations, Visio drawings, OpenDocument graphics, Access relationship
+     * diagrams, and SVG.
+     */
+    private static final Set<String> PREFER_PAGES = set(
+        "Pdf",
+        "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm", "Odp", "Ppt",
+        "Vsdx", "Vsdm", "VisioTemplateOrStencil", "Vsd",
+        "Odg",
+        "AccessJet3", "AccessJet4", "AccessAce",
+        "Svg");
 
     private static final Set<String> SANITIZE = set(
         "Docx", "Docm", "Dotx", "Dotm",
@@ -66,17 +84,19 @@ public final class Capabilities {
         "Pptx", "Pptm", "Ppsx", "Ppsm", "Potx", "Potm",
         "Vsdx", "Vsdm", "VisioTemplateOrStencil",
         "Odt", "Ods", "Odp", "Odg", "OdfOther",
-        // PDF is rebuilt from its pages
-        "Pdf",
+        // PDF is rebuilt from its pages; SVG is rebuilt as sterile vector markup
+        "Pdf", "Svg",
         // the binary Office formats and RTF come out as .docx / .xlsx / .pptx written from what
         // the viewer reads of them
         "Doc", "Xls", "Ppt", "Rtf",
         // a picture file comes out as a new PNG written from the decoded pixels
-        "Png", "Jpeg", "Gif", "Bmp");
+        // (Eml, like Msg, is preview-only until the Rust core implements sanitization)
+        "Png", "Jpeg", "Gif", "Bmp", "Webp", "Tiff");
 
-    /** Whether {@code format} is a picture file (PNG, JPEG, GIF, BMP). */
+    /** Whether {@code format} is a raster picture file (PNG, JPEG, GIF, BMP, WebP, TIFF). */
     public static boolean isPicture(String format) {
-        return "Png".equals(format) || "Jpeg".equals(format) || "Gif".equals(format) || "Bmp".equals(format);
+        return "Png".equals(format) || "Jpeg".equals(format) || "Gif".equals(format)
+            || "Bmp".equals(format) || "Webp".equals(format) || "Tiff".equals(format);
     }
 
     /** Whether the engine can build a safe preview of {@code format}. */
@@ -87,6 +107,15 @@ public final class Capabilities {
     /** Whether the engine can draw {@code format} page by page. */
     public static boolean canRender(String format) {
         return RENDER.contains(format);
+    }
+
+    /**
+     * Whether {@code format} should open in the page/canvas view by default instead of the text
+     * or grid view. Returns {@code false} for text, spreadsheet, message, raster picture, unknown,
+     * and {@code null} formats.
+     */
+    public static boolean preferPages(String format) {
+        return PREFER_PAGES.contains(format);
     }
 
     public static boolean isPresentation(String format) {

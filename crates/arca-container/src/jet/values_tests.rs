@@ -667,7 +667,9 @@ fn property_lists_of_the_catalog_are_read() {
 
 #[test]
 fn zz_debug_dump_columns() {
-    let Ok(path) = std::env::var("ARCA_DEBUG_FILE") else { return };
+    let Ok(path) = std::env::var("ARCA_DEBUG_FILE") else {
+        return;
+    };
     let data = std::fs::read(path).unwrap();
     let db = Db::open(&data).unwrap();
     let mut out = String::new();

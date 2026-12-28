@@ -20,6 +20,22 @@ public final class PageDrawing {
     public static final int SAVE = 3;
     public static final int RESTORE = 4;
     public static final int CLIP = 5;
+    public static final int CLIP_PATH = 6;
+    public static final int PATH_EX = 7;
+
+    /** Stroke line-cap styles for {@link #PATH_EX}. */
+    public static final int CAP_BUTT = 0;
+    public static final int CAP_ROUND = 1;
+    public static final int CAP_SQUARE = 2;
+
+    /** Stroke line-join styles for {@link #PATH_EX}. */
+    public static final int JOIN_MITER = 0;
+    public static final int JOIN_ROUND = 1;
+    public static final int JOIN_BEVEL = 2;
+
+    /** Bounds on extended path strokes and gradients. */
+    public static final int MAX_DASH_LEN = 64;
+    public static final int MAX_GRADIENT_STOPS = 64;
 
     /** Text style bits. */
     public static final int BOLD = 1;
@@ -30,16 +46,35 @@ public final class PageDrawing {
     /** Most primitives accepted on one page. */
     public static final int MAX_PRIMS = 200_000;
 
+    /** Linear or radial gradient fill for {@link #PATH_EX} primitives. */
+    public static final class Gradient {
+        public boolean radial;
+        /** Canonical {@code [x0, y0, x1, y1, r0, r1]} in page points. */
+        public float[] coords;
+        /** Non-decreasing stop offsets clamped to {@code [0, 1]}. */
+        public float[] offsets;
+        /** Stop colours as ARGB. */
+        public int[] colors;
+    }
+
     /** One thing to draw; the fields that a kind does not use stay at their defaults. */
     public static final class Prim {
         public int kind;
-        /** Path: {@code 0 x y}, {@code 1 x y}, {@code 2 x1 y1 x2 y2 x y}, {@code 3}. */
+        /** Path / clip path: {@code 0 x y}, {@code 1 x y}, {@code 2 x1 y1 x2 y2 x y}, {@code 3}. */
         public float[] ops;
         /** Colours as ARGB. */
         public int fill;
         public int stroke;
         public float width;
         public boolean evenOdd;
+        /** Extended path: alternating dash and gap lengths, dash offset, cap, join, miter limit. */
+        public float[] dash;
+        public float dashOffset;
+        public int cap;
+        public int join;
+        public float miterLimit = 4f;
+        /** Extended path: optional gradient fill replacing solid {@link #fill}. */
+        public Gradient gradient;
         /** Text: baseline start, size, direction (radians), width along the baseline. */
         public float x;
         public float y;
@@ -56,6 +91,10 @@ public final class PageDrawing {
         public int id = -1;
         /** Cached platform object (an {@code android.graphics.Path}); the view's business. */
         public Object cache;
+        /** Cached platform shader (an {@code android.graphics.Shader}); the view's business. */
+        public Object shaderCache;
+        /** Cached platform dash effect (an {@code android.graphics.PathEffect}); the view's business. */
+        public Object dashCache;
     }
 
     public float width;
@@ -102,6 +141,130 @@ public final class PageDrawing {
         return o instanceof Number ? (int) (((Number) o).longValue() & 0xFFFFFFFFL) : 0;
     }
 
+    private static int clampInt(int v, int min, int max) {
+        return v < min ? min : v > max ? max : v;
+    }
+
+    private static float[] parseOps(Object o) {
+        List<Object> ops = Json.arr(o);
+        float[] out = new float[ops.size()];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = f(ops.get(i));
+        }
+        return out;
+    }
+
+    private static float[] parseDash(Object o) {
+        List<Object> list = Json.arr(o);
+        int n = Math.min(list.size(), MAX_DASH_LEN);
+        if (n == 0) {
+            return new float[0];
+        }
+        float[] tmp = new float[n];
+        int count = 0;
+        for (int i = 0; i < n; i++) {
+            float v = f(list.get(i));
+            if (v >= 0f) {
+                tmp[count++] = v;
+            }
+        }
+        if (count == n) {
+            return tmp;
+        }
+        float[] out = new float[count];
+        System.arraycopy(tmp, 0, out, 0, count);
+        return out;
+    }
+
+    private static Gradient parseGradient(Object o) {
+        if (!(o instanceof Map)) {
+            return null;
+        }
+        Map<String, Object> m = Json.obj(o);
+        String t = Json.str(m.get("t"), "");
+        boolean radial;
+        if ("l".equals(t)) {
+            radial = false;
+        } else if ("r".equals(t)) {
+            radial = true;
+        } else {
+            return null;
+        }
+        Object cRaw = m.get("c");
+        if (!(cRaw instanceof List)) {
+            return null;
+        }
+        List<Object> cList = Json.arr(cRaw);
+        int minCoords = radial ? 6 : 4;
+        if (cList.size() < minCoords) {
+            return null;
+        }
+        float[] coords = new float[6];
+        int limit = Math.min(cList.size(), 6);
+        for (int i = 0; i < limit; i++) {
+            Object item = cList.get(i);
+            if (!(item instanceof Number)) {
+                if (i < minCoords) {
+                    return null;
+                }
+                break;
+            }
+            coords[i] = f(item);
+        }
+        Object sRaw = m.get("s");
+        if (!(sRaw instanceof List)) {
+            return null;
+        }
+        List<Object> sList = Json.arr(sRaw);
+        int cap = Math.min(sList.size(), MAX_GRADIENT_STOPS);
+        if (cap < 2) {
+            return null;
+        }
+        float[] tmpOff = new float[cap];
+        int[] tmpCol = new int[cap];
+        int count = 0;
+        float prev = 0f;
+        for (int i = 0; i < sList.size() && count < MAX_GRADIENT_STOPS; i++) {
+            Object entry = sList.get(i);
+            if (!(entry instanceof List)) {
+                continue;
+            }
+            List<Object> pair = Json.arr(entry);
+            if (pair.size() < 2 || !(pair.get(0) instanceof Number) || !(pair.get(1) instanceof Number)) {
+                continue;
+            }
+            float off = f(pair.get(0));
+            if (off < 0f) {
+                off = 0f;
+            } else if (off > 1f) {
+                off = 1f;
+            }
+            if (off < prev) {
+                off = prev;
+            }
+            prev = off;
+            tmpOff[count] = off;
+            tmpCol[count] = argb(pair.get(1));
+            count++;
+        }
+        if (count < 2) {
+            return null;
+        }
+        Gradient g = new Gradient();
+        g.radial = radial;
+        g.coords = coords;
+        if (count == cap) {
+            g.offsets = tmpOff;
+            g.colors = tmpCol;
+        } else {
+            g.offsets = new float[count];
+            g.colors = new int[count];
+            System.arraycopy(tmpOff, 0, g.offsets, 0, count);
+            System.arraycopy(tmpCol, 0, g.colors, 0, count);
+        }
+        return g;
+    }
+
     /** Parses the JSON of a page. Throws {@link Json.JsonException} or {@link IllegalArgumentException}. */
     public static PageDrawing parse(byte[] json) {
         Map<String, Object> root = Json.obj(Json.parse(json));
@@ -136,11 +299,7 @@ public final class PageDrawing {
                     p.stroke = argb(a.get(2));
                     p.width = f(a.get(3));
                     p.evenOdd = f(a.get(4)) != 0f;
-                    List<Object> ops = Json.arr(a.get(5));
-                    p.ops = new float[ops.size()];
-                    for (int i = 0; i < p.ops.length; i++) {
-                        p.ops[i] = f(ops.get(i));
-                    }
+                    p.ops = parseOps(a.get(5));
                     break;
                 }
                 case "T": {
@@ -186,6 +345,36 @@ public final class PageDrawing {
                     }
                     p.kind = CLIP;
                     p.m = new float[] {f(a.get(1)), f(a.get(2)), f(a.get(3)), f(a.get(4))};
+                    break;
+                }
+                case "K": {
+                    if (a.size() < 3 || !(a.get(2) instanceof List)) {
+                        continue;
+                    }
+                    p.kind = CLIP_PATH;
+                    p.evenOdd = f(a.get(1)) != 0f;
+                    p.ops = parseOps(a.get(2));
+                    break;
+                }
+                case "X": {
+                    if (a.size() < 11) {
+                        continue;
+                    }
+                    p.kind = PATH_EX;
+                    p.fill = argb(a.get(1));
+                    p.stroke = argb(a.get(2));
+                    p.width = f(a.get(3));
+                    p.evenOdd = f(a.get(4)) != 0f;
+                    p.ops = parseOps(a.get(5));
+                    p.dash = parseDash(a.get(6));
+                    p.dashOffset = f(a.get(7));
+                    p.cap = clampInt((int) f(a.get(8)), CAP_BUTT, CAP_SQUARE);
+                    p.join = clampInt((int) f(a.get(9)), JOIN_MITER, JOIN_BEVEL);
+                    float miter = f(a.get(10));
+                    p.miterLimit = miter > 0f ? miter : 4f;
+                    if (a.size() > 11) {
+                        p.gradient = parseGradient(a.get(11));
+                    }
                     break;
                 }
                 default:

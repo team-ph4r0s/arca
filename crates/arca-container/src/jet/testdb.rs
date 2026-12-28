@@ -539,7 +539,9 @@ impl TestDb {
             Cv::Null,
         ]);
         for o in &self.objects {
-            let text = |s: &str| if s.is_empty() { Cv::Null } else { Cv::Text(s.to_owned()) };
+            let text = |s: &str| {
+                if s.is_empty() { Cv::Null } else { Cv::Text(s.to_owned()) }
+            };
             rows.push(vec![
                 Cv::Int(o.id),
                 Cv::Int(0),

@@ -13,7 +13,9 @@ use super::{
 };
 use crate::model::IMAGE_NONE;
 use crate::opc::Package;
-use crate::page::Prim;
+use crate::page::{
+    Gradient, GradientKind, GradientStop, MAX_DASH_LEN, MAX_GRADIENT_STOPS, Prim, cap, join,
+};
 use crate::{PreviewError, PreviewPolicy};
 
 /// Elements whose text is kept.
@@ -68,6 +70,269 @@ fn truthy(v: Option<&str>) -> bool {
     matches!(v.map(str::trim), Some("true" | "1"))
 }
 
+// ---- gradients and dashes --------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GradStyle {
+    Linear,
+    Axial,
+    Radial,
+    Ellipsoid,
+    Square,
+    Rectangular,
+}
+
+#[derive(Debug, Clone)]
+struct GradientDef {
+    style: GradStyle,
+    start_color: u32,
+    end_color: Option<u32>,
+    start_intensity: f64,
+    end_intensity: f64,
+    angle_deg: f64,
+    cx: f64,
+    cy: f64,
+    border: f64,
+}
+
+#[derive(Debug, Clone)]
+struct StrokeDash {
+    round: bool,
+    dots1: usize,
+    dots1_len: Option<String>,
+    dots2: usize,
+    dots2_len: Option<String>,
+    distance: Option<String>,
+}
+
+/// Multiplies the RGB channels of `c` by `intensity` (clamped to `0.0..=1.0`), preserving alpha.
+fn apply_intensity(c: u32, intensity: f64) -> u32 {
+    let a = c >> 24;
+    if a == 0 {
+        return c;
+    }
+    let k = if intensity.is_finite() { intensity.clamp(0.0, 1.0) } else { 1.0 };
+    if (k - 1.0).abs() < f64::EPSILON {
+        return c;
+    }
+    let ch = |shift: u32| -> u32 {
+        let v = f64::from((c >> shift) & 0xFF) * k;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            v.round().clamp(0.0, 255.0) as u32
+        }
+    };
+    (a << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
+/// Parses an ODF `draw:angle` into degrees in `0.0..360.0`.
+/// Handles explicit `deg`/`rad`/`grad` units and unitless values (treating magnitudes > 360 as
+/// ODF 1.1 tenths of a degree).
+fn angle_deg(s: &str) -> f64 {
+    let s = s.trim();
+    let deg = if let Some(v) = s.strip_suffix("deg") {
+        num(v)
+    } else if let Some(v) = s.strip_suffix("rad") {
+        num(v).map(f64::to_degrees)
+    } else if let Some(v) = s.strip_suffix("grad") {
+        num(v).map(|g| g * 0.9)
+    } else {
+        num(s).map(|v| if v.abs() > 360.0 { v / 10.0 } else { v })
+    };
+    match deg {
+        Some(v) if v.is_finite() => v.rem_euclid(360.0),
+        _ => 0.0,
+    }
+}
+
+fn parse_gradient(st: &Node) -> Option<(String, GradientDef)> {
+    let name = st.attr("draw:name")?.to_owned();
+    let start_color = st.attr("draw:start-color").and_then(color)?;
+    let style = match st.attr("draw:style").map(str::trim) {
+        None | Some("linear") => GradStyle::Linear,
+        Some("axial") => GradStyle::Axial,
+        Some("radial") => GradStyle::Radial,
+        Some("ellipsoid") => GradStyle::Ellipsoid,
+        Some("square") => GradStyle::Square,
+        Some("rectangular") => GradStyle::Rectangular,
+        Some(_) => return None,
+    };
+    let end_color = st.attr("draw:end-color").and_then(color);
+    let pct = |k: &str, default: f64| {
+        st.attr(k).and_then(percent).filter(|v| v.is_finite()).unwrap_or(default).clamp(0.0, 1.0)
+    };
+    Some((
+        name,
+        GradientDef {
+            style,
+            start_color,
+            end_color,
+            start_intensity: pct("draw:start-intensity", 1.0),
+            end_intensity: pct("draw:end-intensity", 1.0),
+            angle_deg: st.attr("draw:angle").map_or(0.0, angle_deg),
+            cx: pct("draw:cx", 0.5),
+            cy: pct("draw:cy", 0.5),
+            border: pct("draw:border", 0.0),
+        },
+    ))
+}
+
+/// Builds a [`Gradient`] in the shape's local frame `0..w × 0..h`, along with the flat fallback
+/// start colour (with intensity and `opacity` applied).
+fn build_gradient(def: &GradientDef, w: f64, h: f64, opacity: f64) -> (u32, Option<Gradient>) {
+    let start = super::fade(apply_intensity(def.start_color, def.start_intensity), opacity);
+    let Some(raw_end) = def.end_color else {
+        return (start, None);
+    };
+    if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+        return (start, None);
+    }
+    let end = super::fade(apply_intensity(raw_end, def.end_intensity), opacity);
+    let border = def.border.clamp(0.0, 0.99);
+    let (kind, coords, mut stops) = match def.style {
+        GradStyle::Linear => {
+            let rad = def.angle_deg.to_radians();
+            let (ux, uy) = (rad.sin(), rad.cos());
+            let (cx, cy) = (w / 2.0, h / 2.0);
+            let half = fin(0.5 * (w * ux.abs() + h * uy.abs()));
+            let coords = [
+                f32c(cx - ux * half),
+                f32c(cy - uy * half),
+                f32c(cx + ux * half),
+                f32c(cy + uy * half),
+                0.0,
+                0.0,
+            ];
+            let mut stops = vec![GradientStop { offset: 0.0, color: start }];
+            if border > 0.0 {
+                stops.push(GradientStop { offset: f32c(border), color: start });
+            }
+            stops.push(GradientStop { offset: 1.0, color: end });
+            (GradientKind::Linear, coords, stops)
+        }
+        GradStyle::Axial => {
+            let rad = def.angle_deg.to_radians();
+            let (ux, uy) = (rad.sin(), rad.cos());
+            let (cx, cy) = (w / 2.0, h / 2.0);
+            let half = fin(0.5 * (w * ux.abs() + h * uy.abs()));
+            let coords = [
+                f32c(cx - ux * half),
+                f32c(cy - uy * half),
+                f32c(cx + ux * half),
+                f32c(cy + uy * half),
+                0.0,
+                0.0,
+            ];
+            let b = (border * 0.5).clamp(0.0, 0.49);
+            let mut stops = vec![GradientStop { offset: 0.0, color: end }];
+            if b > 0.0 {
+                stops.push(GradientStop { offset: f32c(b), color: end });
+            }
+            stops.push(GradientStop { offset: 0.5, color: start });
+            if b > 0.0 {
+                stops.push(GradientStop { offset: f32c(1.0 - b), color: end });
+            }
+            stops.push(GradientStop { offset: 1.0, color: end });
+            (GradientKind::Linear, coords, stops)
+        }
+        GradStyle::Radial | GradStyle::Ellipsoid | GradStyle::Square | GradStyle::Rectangular => {
+            let px = fin(def.cx.clamp(0.0, 1.0) * w);
+            let py = fin(def.cy.clamp(0.0, 1.0) * h);
+            let dx = px.max(w - px);
+            let dy = py.max(h - py);
+            let r1 = fin(dx.hypot(dy)).max(0.5);
+            let coords = [f32c(px), f32c(py), f32c(px), f32c(py), 0.0, f32c(r1)];
+            let mut stops = vec![GradientStop { offset: 0.0, color: end }];
+            if border > 0.0 {
+                stops.push(GradientStop {
+                    offset: f32c((1.0 - border).clamp(0.0, 1.0)),
+                    color: start,
+                });
+            }
+            stops.push(GradientStop { offset: 1.0, color: start });
+            (GradientKind::Radial, coords, stops)
+        }
+    };
+    stops.truncate(MAX_GRADIENT_STOPS);
+    (start, Some(Gradient { kind, coords, stops }))
+}
+
+fn parse_stroke_dash(st: &Node) -> Option<(String, StrokeDash)> {
+    let name = st.attr("draw:name")?.to_owned();
+    let count = |k: &str| {
+        st.attr(k).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0).min(MAX_DASH_LEN / 2)
+    };
+    Some((
+        name,
+        StrokeDash {
+            round: st.attr("draw:style").map(str::trim) == Some("round"),
+            dots1: count("draw:dots1"),
+            dots1_len: st.attr("draw:dots1-length").map(str::to_owned),
+            dots2: count("draw:dots2"),
+            dots2_len: st.attr("draw:dots2-length").map(str::to_owned),
+            distance: st.attr("draw:distance").map(str::to_owned),
+        },
+    ))
+}
+
+fn dash_len(raw: Option<&str>, width: f64) -> Option<f64> {
+    let s = raw?.trim();
+    let v = if s.ends_with('%') { percent(s).map(|k| k * width) } else { len(s) }?;
+    (v.is_finite() && v >= 0.0).then_some(v.clamp(0.0, 10_000.0))
+}
+
+fn default_dash(width: f64) -> Vec<f32> {
+    let w = if width.is_finite() { width.max(0.5) } else { 1.0 };
+    vec![f32c((w * 4.0).clamp(0.5, 10_000.0)), f32c((w * 2.0).clamp(0.5, 10_000.0))]
+}
+
+impl StrokeDash {
+    fn build(&self, width: f64) -> Vec<f32> {
+        let w = if width.is_finite() { width.max(0.5) } else { 1.0 };
+        let gap = dash_len(self.distance.as_deref(), w)
+            .filter(|&v| v > 0.0)
+            .unwrap_or_else(|| (w * 2.0).clamp(0.5, 10_000.0));
+        let off = f32c(gap.clamp(0.25, 10_000.0));
+        let mut out: Vec<f32> = Vec::new();
+        let mut push_group = |count: usize, raw: Option<&str>| {
+            if count == 0 {
+                return;
+            }
+            let raw_len = dash_len(raw, w).unwrap_or(w);
+            let dot = if raw_len > 0.0 { raw_len } else { w };
+            let on = f32c(dot.clamp(0.25, 10_000.0));
+            for _ in 0..count {
+                if out.len() + 2 > MAX_DASH_LEN {
+                    return;
+                }
+                out.push(on);
+                out.push(off);
+            }
+        };
+        push_group(self.dots1, self.dots1_len.as_deref());
+        push_group(self.dots2, self.dots2_len.as_deref());
+        if out.is_empty() { default_dash(w) } else { out }
+    }
+}
+
+fn parse_cap(s: Option<&str>, default_round: bool) -> u8 {
+    match s.map(str::trim) {
+        Some("round") => cap::ROUND,
+        Some("square") => cap::SQUARE,
+        Some("butt") => cap::BUTT,
+        _ if default_round => cap::ROUND,
+        _ => cap::BUTT,
+    }
+}
+
+fn parse_join(s: Option<&str>) -> u8 {
+    match s.map(str::trim) {
+        Some("round") => join::ROUND,
+        Some("bevel") => join::BEVEL,
+        _ => join::MITER,
+    }
+}
+
 // ---- styles ----------------------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
@@ -86,7 +351,8 @@ struct ListLevel {
 struct Styles<'a> {
     by: BTreeMap<(String, String), (String, Props)>,
     lists: BTreeMap<String, BTreeMap<usize, ListLevel>>,
-    gradients: BTreeMap<String, String>,
+    gradients: BTreeMap<String, GradientDef>,
+    stroke_dashes: BTreeMap<String, StrokeDash>,
     /// `draw:fill-image` names and the package paths they point at.
     fill_images: BTreeMap<String, String>,
     layouts: BTreeMap<String, (Option<f64>, Option<f64>)>,
@@ -111,6 +377,7 @@ impl<'a> Styles<'a> {
             by: BTreeMap::new(),
             lists: BTreeMap::new(),
             gradients: BTreeMap::new(),
+            stroke_dashes: BTreeMap::new(),
             fill_images: BTreeMap::new(),
             layouts: BTreeMap::new(),
             masters: BTreeMap::new(),
@@ -189,9 +456,13 @@ impl<'a> Styles<'a> {
                     self.lists.insert(name.to_owned(), levels);
                 }
                 "gradient" => {
-                    if let (Some(n), Some(c)) = (st.attr("draw:name"), st.attr("draw:start-color"))
-                    {
-                        self.gradients.insert(n.to_owned(), c.to_owned());
+                    if let Some((n, def)) = parse_gradient(st) {
+                        self.gradients.insert(n, def);
+                    }
+                }
+                "stroke-dash" => {
+                    if let Some((n, def)) = parse_stroke_dash(st) {
+                        self.stroke_dashes.insert(n, def);
                     }
                 }
                 "fill-image" => {
@@ -220,7 +491,9 @@ impl<'a> Styles<'a> {
         let mut chain: Vec<&Props> = Vec::new();
         let mut cur = name.to_owned();
         for _ in 0..MAX_STYLE_DEPTH {
-            let Some((parent, props)) = self.by.get(&(fam.to_owned(), cur.clone())) else { break };
+            let Some((parent, props)) = self.by.get(&(fam.to_owned(), cur.clone())) else {
+                break;
+            };
             chain.push(props);
             if parent.is_empty() || *parent == cur {
                 break;
@@ -574,7 +847,9 @@ impl Draw<'_, '_> {
 
     /// The transform of `draw:transform`, applied first function first.
     fn transform(n: &Node) -> Mat {
-        let Some(t) = n.attr("draw:transform") else { return Mat::ID };
+        let Some(t) = n.attr("draw:transform") else {
+            return Mat::ID;
+        };
         let mut m = Mat::ID;
         let mut rest = t;
         for _ in 0..16 {
@@ -639,49 +914,111 @@ impl Draw<'_, '_> {
         self.cv.image(m, w, h, "", id);
     }
 
-    /// The paint of a shape from its properties: fill, stroke, stroke width.
-    fn paint(&mut self, p: &Props, line_default: bool) -> (u32, u32, f64) {
+    /// The paint of a shape from its properties: fill, optional gradient, stroke, width, dash,
+    /// line cap and line join.
+    fn paint_ex(&mut self, p: &Props, line_default: bool, w: f64, h: f64) -> Paint {
         let opacity = p.get("draw:opacity").and_then(|v| percent(v)).unwrap_or(1.0).clamp(0.0, 1.0);
-        let fill = match p.get("draw:fill").map(String::as_str) {
-            Some("solid") => p.get("draw:fill-color").and_then(|v| color(v)).unwrap_or(0xFF72_9FCF),
+        let (fill, gradient) = match p.get("draw:fill").map(String::as_str) {
+            Some("solid") => {
+                let c = p.get("draw:fill-color").and_then(|v| color(v)).unwrap_or(0xFF72_9FCF);
+                (super::fade(c, opacity), None)
+            }
             Some("gradient") => {
-                self.cv.approximated("a gradient is drawn with its first colour");
-                p.get("draw:fill-gradient-name")
-                    .and_then(|n| self.styles.gradients.get(n))
-                    .and_then(|c| color(c))
-                    .unwrap_or(0)
+                let def =
+                    p.get("draw:fill-gradient-name").and_then(|n| self.styles.gradients.get(n));
+                match def.map(|d| build_gradient(d, w, h, opacity)) {
+                    Some((start, Some(grad))) => (start, Some(grad)),
+                    Some((start, None)) => {
+                        self.cv.approximated("a gradient is drawn with its first colour");
+                        (start, None)
+                    }
+                    None => {
+                        self.cv.approximated("a gradient is drawn with its first colour");
+                        (0, None)
+                    }
+                }
             }
             Some("hatch") => {
                 self.cv.approximated("a hatch fill is not drawn");
-                0
+                (0, None)
             }
             Some("bitmap") => {
                 // The caller draws the picture (see `bitmap_fill`); only a lost one is noted here.
                 if self.bitmap_id(p).is_none() {
                     self.cv.approximated("a picture fill that is not in the file is not drawn");
                 }
-                0
+                (0, None)
             }
-            _ => 0,
+            _ => (0, None),
         };
-        let fill = super::fade(fill, opacity);
+        let raw_width = p.get("svg:stroke-width").and_then(|v| len(v)).unwrap_or(0.0);
+        let width = if raw_width < 0.25 { 0.5 } else { raw_width };
         let stroke_kind = p.get("draw:stroke").map(String::as_str);
-        let stroked = match stroke_kind {
-            Some("none") => false,
-            Some("dash") => {
-                self.cv.approximated("dashed lines are drawn solid");
-                true
-            }
-            Some(_) => true,
-            None => line_default,
+        let (stroked, dashed) = match stroke_kind {
+            Some("none") => (false, false),
+            Some("dash") => (true, true),
+            Some(_) => (true, false),
+            None => (line_default, false),
         };
         let stroke = if stroked {
             p.get("svg:stroke-color").and_then(|v| color(v)).unwrap_or(0xFF00_0000)
         } else {
             0
         };
-        let width = p.get("svg:stroke-width").and_then(|v| len(v)).unwrap_or(0.0);
-        (fill, stroke, if width < 0.25 { 0.5 } else { width })
+        let mut dash_round = false;
+        let dash = if stroked && dashed {
+            let name = p.get("draw:stroke-dash").map(String::as_str).or_else(|| {
+                p.get("draw:stroke-dash-names").and_then(|s| s.split_whitespace().next())
+            });
+            match name.and_then(|n| self.styles.stroke_dashes.get(n)) {
+                Some(def) => {
+                    dash_round = def.round;
+                    def.build(width)
+                }
+                None => default_dash(width),
+            }
+        } else {
+            Vec::new()
+        };
+        let line_cap = parse_cap(p.get("svg:stroke-linecap").map(String::as_str), dash_round);
+        let line_join = parse_join(p.get("svg:stroke-linejoin").map(String::as_str));
+        Paint { fill, stroke, width, dash, line_cap, line_join, gradient }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_styled(
+        &mut self,
+        props: &Props,
+        segs: &[Seg],
+        m: &Mat,
+        w: f64,
+        h: f64,
+        line_only: bool,
+        line_default: bool,
+    ) {
+        let mut p = self.paint_ex(props, line_default, w, h);
+        if line_only {
+            p.fill = 0;
+            p.gradient = None;
+        }
+        if p.gradient.is_some() || !p.dash.is_empty() {
+            self.cv.path_ex(
+                segs,
+                m,
+                p.fill,
+                p.stroke,
+                p.width,
+                false,
+                p.dash,
+                0.0,
+                p.line_cap,
+                p.line_join,
+                4.0,
+                p.gradient,
+            );
+        } else {
+            self.cv.path(segs, m, p.fill, p.stroke, p.width, false);
+        }
     }
 
     fn hidden_opacity(&mut self) -> f64 {
@@ -729,7 +1066,9 @@ impl Draw<'_, '_> {
         if !self.cv.take_shape() {
             return;
         }
-        let Some([x, y, w, h]) = self.frame_rect(f) else { return };
+        let Some([x, y, w, h]) = self.frame_rect(f) else {
+            return;
+        };
         let m = Mat::translate(x, y).then(Self::transform(f)).then(*parent);
         let props = self.props_of(f);
         let opacity = self.hidden_opacity();
@@ -757,8 +1096,7 @@ impl Draw<'_, '_> {
             return;
         }
         if let Some(tb) = f.child("text-box") {
-            let (fill, stroke, width) = self.paint(&props, false);
-            self.cv.path(&presets::rect(w, h), &m, fill, stroke, width, false);
+            self.draw_styled(&props, &presets::rect(w, h), &m, w, h, false, false);
             self.text(tb, &props, &m, w, h);
             return;
         }
@@ -772,7 +1110,9 @@ impl Draw<'_, '_> {
     }
 
     fn text(&mut self, container: &Node, props: &Props, m: &Mat, w: f64, h: f64) {
-        let Some(tb) = self.text_body(container, props) else { return };
+        let Some(tb) = self.text_body(container, props) else {
+            return;
+        };
         let (mt, tw, th) = text_frame(m, w, h, m.text_angle(), tb.flow);
         let laid = layout(&tb, tw, self.cv);
         draw_laid(self.cv, &tb, &laid, tw, th, &mt);
@@ -825,12 +1165,16 @@ impl Draw<'_, '_> {
                 vec![Seg::M(x1 - x, y1 - y), Seg::L(x2 - x, y2 - y)]
             }
             "polyline" | "polygon" => {
-                let Some(pts) = polyline_points(n, w, h) else { return };
+                let Some(pts) = polyline_points(n, w, h) else {
+                    return;
+                };
                 line_only = kind == "polyline";
                 presets::poly(&pts, !line_only)
             }
             "path" => {
-                let Some((segs, approx)) = path_data(n, w, h) else { return };
+                let Some((segs, approx)) = path_data(n, w, h) else {
+                    return;
+                };
                 if approx {
                     self.cv.approximated("a path uses commands that are only approximated");
                 }
@@ -863,11 +1207,10 @@ impl Draw<'_, '_> {
         segs: &[Seg],
         line_only: bool,
     ) {
-        let (fill, stroke, width) = self.paint(props, line_only || n.name == "path");
         if !line_only {
             self.bitmap_fill(props, m, w, h, n.name == "rect");
         }
-        self.cv.path(segs, m, if line_only { 0 } else { fill }, stroke, width, false);
+        self.draw_styled(props, segs, m, w, h, line_only, line_only || n.name == "path");
         let text_m = if n.name == "custom-shape" || n.name == "rect" || n.name == "caption" {
             // Text is not mirrored with the shape.
             Mat { a: m.a.abs().copysign(1.0), ..*m }
@@ -1034,7 +1377,7 @@ impl Draw<'_, '_> {
             span: usize,
             rspan: usize,
             fill: u32,
-            borders: [Option<(u32, f64)>; 4],
+            borders: [Option<BorderSpec>; 4],
             body: Option<TextBody>,
             laid: super::Laid,
         }
@@ -1049,20 +1392,12 @@ impl Draw<'_, '_> {
                 .map(|s| self.styles.resolve("table-cell", s))
                 .unwrap_or_default();
             let fill = props.get("fo:background-color").and_then(|v| color(v)).unwrap_or(0);
-            let border = |v: Option<&String>| -> Option<(u32, f64)> {
-                let v = v?;
-                let mut it = v.split_whitespace();
-                let w = it.next().and_then(len)?;
-                let style = it.next()?;
-                let c = it.next().and_then(color)?;
-                (style != "none" && style != "hidden").then_some((c, w.max(0.25)))
-            };
-            let all = border(props.get("fo:border"));
+            let all = parse_border(props.get("fo:border"));
             let borders = [
-                border(props.get("fo:border-left")).or(all),
-                border(props.get("fo:border-top")).or(all),
-                border(props.get("fo:border-right")).or(all),
-                border(props.get("fo:border-bottom")).or(all),
+                parse_border(props.get("fo:border-left")).or_else(|| all.clone()),
+                parse_border(props.get("fo:border-top")).or_else(|| all.clone()),
+                parse_border(props.get("fo:border-right")).or_else(|| all.clone()),
+                parse_border(props.get("fo:border-bottom")).or(all),
             ];
             let valign = match props_valign(&props) {
                 Anchor::Middle => "middle",
@@ -1109,6 +1444,37 @@ impl Draw<'_, '_> {
                 .collect()
         };
         let (col_x, row_y) = (offsets(&cols), offsets(&rows_h));
+        let has_dashed = prepared
+            .iter()
+            .any(|p| p.borders.iter().any(|b| b.as_ref().is_some_and(|s| s.dash.is_some())));
+        if has_dashed {
+            let cells: Vec<StyledCell> = prepared
+                .into_iter()
+                .map(|p| {
+                    let x0 = col_x.get(p.col).copied().unwrap_or(0.0);
+                    let x1 = col_x.get((p.col + p.span).min(cols.len())).copied().unwrap_or(x0);
+                    let y0 = row_y.get(p.row).copied().unwrap_or(0.0);
+                    let y1 = row_y.get((p.row + p.rspan).min(rows_h.len())).copied().unwrap_or(y0);
+                    let body = p.body.unwrap_or(TextBody {
+                        paras: Vec::new(),
+                        ins: [0.0; 4],
+                        anchor: Anchor::Top,
+                        wrap: true,
+                        scale: 1.0,
+                        flow: super::Flow::Horizontal,
+                    });
+                    StyledCell {
+                        rect: [fin(x0), fin(y0), fin((x1 - x0).max(0.0)), fin((y1 - y0).max(0.0))],
+                        fill: p.fill,
+                        borders: p.borders,
+                        body,
+                        laid: p.laid,
+                    }
+                })
+                .collect();
+            draw_cells_styled(self.cv, &cells, base);
+            return;
+        }
         let mut draws: Vec<CellDraw> = Vec::new();
         for p in prepared {
             let x0 = col_x.get(p.col).copied().unwrap_or(0.0);
@@ -1124,14 +1490,120 @@ impl Draw<'_, '_> {
                 flow: super::Flow::Horizontal,
             });
             draws.push(CellDraw {
-                rect: [x0, y0, x1 - x0, y1 - y0],
+                rect: [fin(x0), fin(y0), fin((x1 - x0).max(0.0)), fin((y1 - y0).max(0.0))],
                 fill: p.fill,
-                borders: p.borders,
+                borders: p.borders.map(|b| b.map(|s| (s.color, s.width))),
                 body,
                 laid: p.laid,
             });
         }
         draw_cells(self.cv, &draws, base);
+    }
+}
+
+struct Paint {
+    fill: u32,
+    stroke: u32,
+    width: f64,
+    dash: Vec<f32>,
+    line_cap: u8,
+    line_join: u8,
+    gradient: Option<Gradient>,
+}
+
+#[derive(Debug, Clone)]
+struct BorderSpec {
+    color: u32,
+    width: f64,
+    dash: Option<Vec<f32>>,
+}
+
+struct StyledCell {
+    rect: [f64; 4],
+    fill: u32,
+    borders: [Option<BorderSpec>; 4],
+    body: TextBody,
+    laid: super::Laid,
+}
+
+fn parse_border(v: Option<&String>) -> Option<BorderSpec> {
+    let v = v?;
+    let mut it = v.split_whitespace();
+    let w = it.next().and_then(len)?;
+    let style = it.next()?;
+    let c = it.next().and_then(color)?;
+    if matches!(style, "none" | "hidden") {
+        return None;
+    }
+    let width = w.clamp(0.25, 1_000.0);
+    let dash = match style {
+        "dashed" => {
+            Some(vec![f32c((width * 4.0).clamp(0.5, 100.0)), f32c((width * 2.5).clamp(0.5, 100.0))])
+        }
+        "dotted" => {
+            Some(vec![f32c(width.clamp(0.5, 100.0)), f32c((width * 1.5).clamp(0.5, 100.0))])
+        }
+        _ => None,
+    };
+    Some(BorderSpec { color: c, width, dash })
+}
+
+/// Draws table cells when at least one border is dashed or dotted: fills first, then borders
+/// (using [`Canvas::draw_path_ex`] for patterned edges), then text.
+fn draw_cells_styled(cv: &mut Canvas, cells: &[StyledCell], base: &Mat) {
+    for c in cells {
+        if c.fill >> 24 != 0 {
+            let [x, y, w, h] = c.rect;
+            cv.path(&presets::rect(w, h), &Mat::translate(x, y).then(*base), c.fill, 0, 0.0, false);
+        }
+    }
+    for c in cells {
+        let [x, y, w, h] = c.rect;
+        let edges = [
+            (x, y, x, y + h),
+            (x, y, x + w, y),
+            (x + w, y, x + w, y + h),
+            (x, y + h, x + w, y + h),
+        ];
+        for ((x0, y0, x1, y1), b) in edges.iter().zip(c.borders.iter()) {
+            let Some(spec) = b else { continue };
+            if let Some(dash) = &spec.dash {
+                let (ax, ay) = base.apply(*x0, *y0);
+                let (bx, by) = base.apply(*x1, *y1);
+                cv.draw_path_ex(
+                    &[Seg::M(ax, ay), Seg::L(bx, by)],
+                    0,
+                    spec.color,
+                    spec.width,
+                    dash.clone(),
+                    None,
+                );
+            } else {
+                cv.path(
+                    &[Seg::M(*x0, *y0), Seg::L(*x1, *y1)],
+                    base,
+                    0,
+                    spec.color,
+                    spec.width,
+                    false,
+                );
+            }
+        }
+    }
+    let angle = base.text_angle();
+    for c in cells {
+        if c.laid.paras.is_empty() {
+            continue;
+        }
+        let [x, y, w, h] = c.rect;
+        let ctr = base.apply(x + w / 2.0, y + h / 2.0);
+        let (sx, sy) = base.axis_scales();
+        let flow = c.body.flow;
+        let (tw, th) = if flow.sideways() { (h * sy, w * sx) } else { (w * sx, h * sy) };
+        let mt = Mat::translate(-tw / 2.0, -th / 2.0)
+            .then(Mat::rotate(angle + flow.turn()))
+            .then(Mat::translate(ctr.0, ctr.1));
+        draw_laid(cv, &c.body, &c.laid, tw, th, &mt);
     }
 }
 
@@ -1348,7 +1820,9 @@ fn path_data(n: &Node, w: f64, h: f64) -> Option<(Vec<Seg>, bool)> {
 /// A custom shape's `draw:enhanced-path` when it is plain numbers (no formulas): `M L C Z N`.
 fn enhanced_path(p: &str, view_box: Option<&str>, w: f64, h: f64) -> Option<Vec<Seg>> {
     let vb = numbers(view_box?);
-    let [vx, vy, vw, vh] = vb[..] else { return None };
+    let [vx, vy, vw, vh] = vb[..] else {
+        return None;
+    };
     if vw <= 0.0 || vh <= 0.0 {
         return None;
     }
@@ -1413,7 +1887,9 @@ fn enhanced_path(p: &str, view_box: Option<&str>, w: f64, h: f64) -> Option<Vec<
 // ---- the deck ------------------------------------------------------------------------------------
 
 fn read_part(pkg: &mut Package<'_>, part: &str) -> Result<Option<String>, PreviewError> {
-    let Some(bytes) = pkg.read(part)? else { return Ok(None) };
+    let Some(bytes) = pkg.read(part)? else {
+        return Ok(None);
+    };
     Ok(Some(pkg.decode(part, &bytes)?.into_owned()))
 }
 
@@ -1456,7 +1932,9 @@ pub(super) fn run(pkg: &mut Package<'_>, want: Option<usize>, policy: &PreviewPo
         .filter(|p| policy.reveal_hidden || !is_hidden(p))
         .collect();
     let count = pages.len();
-    let Some(index) = want else { return Ok((count, None)) };
+    let Some(index) = want else {
+        return Ok((count, None));
+    };
     let page = pages
         .get(index)
         .copied()
@@ -1492,9 +1970,24 @@ pub(super) fn run(pkg: &mut Package<'_>, want: Option<usize>, policy: &PreviewPo
         page_no: index + 1,
         master,
     };
-    let (bg, _, _) = d.paint(&bg_props, false);
-    if bg >> 24 != 0 && bg != 0xFFFF_FFFF {
-        d.cv.path(&presets::rect(w, h), &Mat::ID, bg, 0, 0.0, false);
+    let bg = d.paint_ex(&bg_props, false, w, h);
+    if bg.gradient.is_some() {
+        d.cv.path_ex(
+            &presets::rect(w, h),
+            &Mat::ID,
+            bg.fill,
+            0,
+            0.0,
+            false,
+            Vec::new(),
+            0.0,
+            cap::BUTT,
+            join::MITER,
+            4.0,
+            bg.gradient,
+        );
+    } else if bg.fill >> 24 != 0 && bg.fill != 0xFFFF_FFFF {
+        d.cv.path(&presets::rect(w, h), &Mat::ID, bg.fill, 0, 0.0, false);
     }
     d.bitmap_fill(&bg_props, &Mat::ID, w, h, true);
     if bg_props.get("presentation:background-objects-visible").map(String::as_str) != Some("false")
@@ -1511,4 +2004,143 @@ pub(super) fn run(pkg: &mut Package<'_>, want: Option<usize>, policy: &PreviewPo
     }
     let Rendered { page, notes } = cv.finish(w, h, index, count, damaged);
     Ok((count, Some(Rendered { page, notes })))
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+    use crate::slide_draw::render_slide_noted;
+    use crate::testkit::zip;
+
+    const ODF_NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0""#;
+
+    fn make_odp(styles_extra: &str, auto: &str, pages: &str) -> Vec<u8> {
+        let content = format!(
+            r#"<?xml version="1.0"?><office:document-content {ODF_NS}><office:automatic-styles>{auto}</office:automatic-styles><office:body><office:presentation>{pages}</office:presentation></office:body></office:document-content>"#
+        );
+        let styles = format!(
+            r#"<?xml version="1.0"?><office:document-styles {ODF_NS}><office:styles>{styles_extra}</office:styles><office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:page-width="20cm" fo:page-height="10cm"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM1"/></office:master-styles></office:document-styles>"#
+        );
+        zip(&[
+            ("mimetype", b"application/vnd.oasis.opendocument.presentation"),
+            ("content.xml", content.as_bytes()),
+            ("styles.xml", styles.as_bytes()),
+        ])
+    }
+
+    #[test]
+    fn gradient_variants_intensity_and_fallback() -> Result<(), PreviewError> {
+        let defs = concat!(
+            r##"<draw:gradient draw:name="gLin" draw:style="linear" draw:start-color="#ff0000" draw:end-color="#0000ff" draw:start-intensity="50%" draw:end-intensity="100%" draw:angle="90deg"/>"##,
+            r##"<draw:gradient draw:name="gAx" draw:style="axial" draw:start-color="#00ff00" draw:end-color="#000000" draw:angle="450" draw:border="20%"/>"##,
+            r##"<draw:gradient draw:name="gRad" draw:style="radial" draw:start-color="#ffffff" draw:end-color="#112233" draw:cx="25%" draw:cy="75%"/>"##,
+            r##"<draw:gradient draw:name="gEll" draw:style="ellipsoid" draw:start-color="#111111" draw:end-color="#eeeeee"/>"##,
+            r##"<draw:gradient draw:name="gBad" draw:style="linear" draw:start-color="#123456"/>"##,
+            r##"<draw:gradient draw:name="gHostile" draw:style="linear" draw:start-color="#00ff00" draw:end-color="#0000ff" draw:angle="1e999" draw:start-intensity="NaN%" draw:border="250%"/>"##,
+        );
+        let auto = concat!(
+            r#"<style:style style:name="s1" style:family="graphic"><style:graphic-properties draw:fill="gradient" draw:fill-gradient-name="gLin" draw:stroke="none"/></style:style>"#,
+            r#"<style:style style:name="s2" style:family="graphic"><style:graphic-properties draw:fill="gradient" draw:fill-gradient-name="gAx" draw:stroke="none"/></style:style>"#,
+            r#"<style:style style:name="s3" style:family="graphic"><style:graphic-properties draw:fill="gradient" draw:fill-gradient-name="gRad" draw:stroke="none"/></style:style>"#,
+            r#"<style:style style:name="s4" style:family="graphic"><style:graphic-properties draw:fill="gradient" draw:fill-gradient-name="gBad" draw:stroke="none"/></style:style>"#,
+            r#"<style:style style:name="s5" style:family="graphic"><style:graphic-properties draw:fill="gradient" draw:fill-gradient-name="gEll" draw:stroke="none"/></style:style>"#,
+            r#"<style:style style:name="s6" style:family="graphic"><style:graphic-properties draw:fill="gradient" draw:fill-gradient-name="gHostile" draw:stroke="none"/></style:style>"#,
+            r#"<style:style style:name="dpBg" style:family="drawing-page"><style:drawing-page-properties draw:fill="gradient" draw:fill-gradient-name="gLin"/></style:style>"#,
+        );
+        let pages = concat!(
+            r#"<draw:page draw:style-name="dpBg" draw:master-page-name="Default">"#,
+            r#"<draw:rect draw:style-name="s1" svg:x="1cm" svg:y="1cm" svg:width="4cm" svg:height="2cm"/>"#,
+            r#"<draw:rect draw:style-name="s2" svg:x="6cm" svg:y="1cm" svg:width="4cm" svg:height="2cm"/>"#,
+            r#"<draw:rect draw:style-name="s3" svg:x="11cm" svg:y="1cm" svg:width="4cm" svg:height="2cm"/>"#,
+            r#"<draw:rect draw:style-name="s4" svg:x="16cm" svg:y="1cm" svg:width="2cm" svg:height="2cm"/>"#,
+            r#"<draw:rect draw:style-name="s5" svg:x="1cm" svg:y="4cm" svg:width="4cm" svg:height="2cm"/>"#,
+            r#"<draw:rect draw:style-name="s6" svg:x="6cm" svg:y="4cm" svg:width="4cm" svg:height="2cm"/>"#,
+            r#"</draw:page>"#,
+        );
+        let r = render_slide_noted(&make_odp(defs, auto, pages), 0, &PreviewPolicy::default())?;
+        let grads: Vec<&Gradient> = r
+            .page
+            .prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::PathEx { gradient: Some(g), .. } => Some(g),
+                _ => None,
+            })
+            .collect();
+        // Background + s1 + s2 + s3 + s5 + s6 (s4 falls back to flat Path).
+        assert_eq!(grads.len(), 6);
+        assert!(grads.iter().all(|g| {
+            g.coords.iter().all(|v| v.is_finite())
+                && g.stops.len() <= MAX_GRADIENT_STOPS
+                && g.stops.iter().all(|s| s.offset.is_finite() && (0.0..=1.0).contains(&s.offset))
+        }));
+        assert_eq!(grads[0].kind, GradientKind::Linear);
+        assert_eq!(grads[0].stops[0].color, 0xFF80_0000);
+        assert_eq!(grads[0].stops[1].color, 0xFF00_00FF);
+        assert_eq!(grads[2].kind, GradientKind::Linear);
+        assert_eq!(grads[2].stops.len(), 5);
+        assert_eq!(grads[3].kind, GradientKind::Radial);
+        assert!(grads[3].coords[5] > 0.0);
+        assert_eq!(grads[4].kind, GradientKind::Radial);
+        assert!(r.page.approximate);
+        assert!(r.notes.contains(&"a gradient is drawn with its first colour"));
+        Ok(())
+    }
+
+    #[test]
+    fn dashes_caps_joins_and_table_borders() -> Result<(), PreviewError> {
+        let defs = concat!(
+            r#"<draw:stroke-dash draw:name="DashDot" draw:style="round" draw:dots1="1" draw:dots1-length="0.2cm" draw:dots2="1" draw:dots2-length="100%" draw:distance="0.1cm"/>"#,
+            r#"<draw:stroke-dash draw:name="Huge" draw:style="rect" draw:dots1="999999" draw:dots1-length="0.1cm" draw:distance="0.1cm"/>"#,
+        );
+        let auto = concat!(
+            r##"<style:style style:name="d1" style:family="graphic"><style:graphic-properties draw:fill="none" draw:stroke="dash" draw:stroke-dash="DashDot" svg:stroke-width="2pt" svg:stroke-color="#112233" svg:stroke-linejoin="bevel"/></style:style>"##,
+            r##"<style:style style:name="d2" style:family="graphic"><style:graphic-properties draw:fill="none" draw:stroke="dash" svg:stroke-width="3pt" svg:stroke-color="#445566"/></style:style>"##,
+            r##"<style:style style:name="d3" style:family="graphic"><style:graphic-properties draw:fill="none" draw:stroke="dash" draw:stroke-dash="Huge" svg:stroke-width="1pt" svg:stroke-color="#000000"/></style:style>"##,
+            r##"<style:style style:name="sSolid" style:family="graphic"><style:graphic-properties draw:fill="none" draw:stroke="solid" svg:stroke-width="1pt" svg:stroke-color="#000000"/></style:style>"##,
+            r#"<style:style style:name="co1" style:family="table-column"><style:table-column-properties style:column-width="4cm"/></style:style>"#,
+            r##"<style:style style:name="ce1" style:family="table-cell"><style:table-cell-properties fo:border-top="1pt dashed #ff0000" fo:border-bottom="1pt dotted #0000ff"/></style:style>"##,
+        );
+        let pages = concat!(
+            r#"<draw:page draw:master-page-name="Default">"#,
+            r#"<draw:line draw:style-name="d1" svg:x1="1cm" svg:y1="1cm" svg:x2="5cm" svg:y2="1cm"/>"#,
+            r#"<draw:line draw:style-name="d2" svg:x1="1cm" svg:y1="2cm" svg:x2="5cm" svg:y2="2cm"/>"#,
+            r#"<draw:line draw:style-name="d3" svg:x1="1cm" svg:y1="3cm" svg:x2="5cm" svg:y2="3cm"/>"#,
+            r#"<draw:line draw:style-name="sSolid" svg:x1="1cm" svg:y1="4cm" svg:x2="5cm" svg:y2="4cm"/>"#,
+            r#"<draw:frame svg:x="1cm" svg:y="5cm" svg:width="4cm" svg:height="2cm"><table:table><table:table-column table:style-name="co1"/><table:table-row><table:table-cell table:style-name="ce1"><text:p>Cell</text:p></table:table-cell></table:table-row></table:table></draw:frame>"#,
+            r#"</draw:page>"#,
+        );
+        let r = render_slide_noted(&make_odp(defs, auto, pages), 0, &PreviewPolicy::default())?;
+        let dashed: Vec<(&Vec<f32>, u8, u8)> = r
+            .page
+            .prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::PathEx { dash, cap: c, join: j, .. } if !dash.is_empty() => {
+                    Some((dash, *c, *j))
+                }
+                _ => None,
+            })
+            .collect();
+        // d1, d2, d3, plus top dashed + bottom dotted borders of cell
+        assert_eq!(dashed.len(), 5);
+        assert_eq!(dashed[0].0.len(), 4);
+        assert_eq!(dashed[0].1, cap::ROUND);
+        assert_eq!(dashed[0].2, join::BEVEL);
+        assert_eq!(dashed[1].0.len(), 2);
+        assert_eq!(dashed[2].0.len(), MAX_DASH_LEN);
+        for (d, ..) in &dashed {
+            assert!(d.iter().all(|v| v.is_finite() && *v > 0.0));
+        }
+        assert!(r.page.prims.iter().any(|p| matches!(p, Prim::Path { stroke: 0xFF00_0000, .. })));
+        let border_idx =
+            r.page.prims.iter().position(|p| matches!(p, Prim::PathEx { stroke: 0xFFFF_0000, .. }));
+        let text_idx = r
+            .page
+            .prims
+            .iter()
+            .position(|p| matches!(p, Prim::Text { text, .. } if text == "Cell"));
+        assert!(matches!((border_idx, text_idx), (Some(b), Some(t)) if b < t));
+        Ok(())
+    }
 }

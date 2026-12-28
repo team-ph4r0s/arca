@@ -10,8 +10,8 @@
      every other scheme in code too (it is exported, so any app can send it a file:// path). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.arca.viewer"
-    android:versionCode="8001"
-    android:versionName="0.8.1">
+    android:versionCode="1000000"
+    android:versionName="1.0.0">
 
     <!-- The supported API range is stated explicitly: aapt2 (build-tools 36) no longer writes a
          default sdkVersion into the package when <uses-sdk> is absent, so the built APK would carry
@@ -71,7 +71,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- "Open with": the common document types. -->
+            <!-- "Open with": the common document types. Both camelCase and lowercase macroenabled.12
+                 are listed for providers emitting RFC-case or Android 15 lowercase MIME types. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -79,18 +80,29 @@
                 <data android:mimeType="application/msword" />
                 <data android:mimeType="application/vnd.ms-word" />
                 <data android:mimeType="application/vnd.ms-word.document.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-word.document.macroenabled.12" />
                 <data android:mimeType="application/vnd.ms-word.template.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-word.template.macroenabled.12" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.template" />
                 <data android:mimeType="application/vnd.ms-excel" />
                 <data android:mimeType="application/vnd.ms-excel.sheet.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-excel.sheet.macroenabled.12" />
+                <data android:mimeType="application/vnd.ms-excel.template.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-excel.template.macroenabled.12" />
                 <data android:mimeType="application/vnd.ms-excel.sheet.binary.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-excel.sheet.binary.macroenabled.12" />
                 <data android:mimeType="application/vnd.ms-excel.addin.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-excel.addin.macroenabled.12" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.template" />
                 <data android:mimeType="application/vnd.ms-powerpoint" />
                 <data android:mimeType="application/vnd.ms-powerpoint.presentation.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-powerpoint.presentation.macroenabled.12" />
                 <data android:mimeType="application/vnd.ms-powerpoint.slideshow.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-powerpoint.slideshow.macroenabled.12" />
+                <data android:mimeType="application/vnd.ms-powerpoint.template.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-powerpoint.template.macroenabled.12" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.slideshow" />
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.template" />
@@ -100,6 +112,10 @@
                 <data android:mimeType="application/vnd.ms-outlook" />
                 <data android:mimeType="application/vnd.visio" />
                 <data android:mimeType="application/vnd.ms-visio.drawing" />
+                <data android:mimeType="application/vnd.ms-visio.drawing.macroEnabled.12" />
+                <data android:mimeType="application/vnd.ms-visio.drawing.macroenabled.12" />
+                <data android:mimeType="application/vnd.ms-access" />
+                <data android:mimeType="application/x-msaccess" />
                 <data android:mimeType="application/rtf" />
                 <data android:mimeType="text/rtf" />
                 <data android:mimeType="application/pdf" />
@@ -107,6 +123,31 @@
                 <data android:mimeType="text/csv" />
                 <data android:mimeType="text/tab-separated-values" />
                 <data android:mimeType="text/markdown" />
+                <data android:mimeType="image/svg+xml" />
+                <data android:mimeType="image/webp" />
+                <data android:mimeType="image/tiff" />
+                <data android:mimeType="image/png" />
+                <data android:mimeType="image/jpeg" />
+                <data android:mimeType="image/gif" />
+                <data android:mimeType="image/bmp" />
+                <data android:mimeType="image/heic" />
+                <data android:mimeType="image/heif" />
+                <data android:mimeType="image/avif" />
+                <data android:mimeType="audio/amr" />
+                <data android:mimeType="audio/mpeg" />
+                <data android:mimeType="audio/mp4" />
+                <data android:mimeType="audio/ogg" />
+                <data android:mimeType="audio/wav" />
+                <data android:mimeType="video/mp4" />
+                <data android:mimeType="video/3gpp" />
+                <data android:mimeType="video/webm" />
+                <data android:mimeType="text/vcard" />
+                <data android:mimeType="text/x-vcard" />
+                <data android:mimeType="text/calendar" />
+                <data android:mimeType="application/smil" />
+                <data android:mimeType="application/smil+xml" />
+                <data android:mimeType="application/vnd.wap.mms-message" />
+                <data android:mimeType="message/rfc822" />
             </intent-filter>
 
             <!-- Messengers and mail clients often hand a document over as a generic binary type,
@@ -152,6 +193,29 @@
                 <data android:pathPattern=".*\\.[vV][sS][dD]" />
                 <data android:pathPattern=".*\\.[aA][cC][cC][dD][bB]" />
                 <data android:pathPattern=".*\\.[mM][dD][bB]" />
+                <data android:pathPattern=".*\\.[sS][vV][gG]" />
+                <data android:pathPattern=".*\\.[eE][mM][lL]" />
+                <data android:pathPattern=".*\\.[wW][eE][bB][pP]" />
+                <data android:pathPattern=".*\\.[tT][iI][fF]" />
+                <data android:pathPattern=".*\\.[tT][iI][fF][fF]" />
+                <data android:pathPattern=".*\\.[sS][mM][iI][lL]" />
+                <data android:pathPattern=".*\\.[vV][cC][fF]" />
+                <data android:pathPattern=".*\\.[iI][cC][sS]" />
+                <data android:pathPattern=".*\\.[hH][eE][iI][cC]" />
+                <data android:pathPattern=".*\\.[hH][eE][iI][fF]" />
+                <data android:pathPattern=".*\\.[aA][vV][iI][fF]" />
+                <data android:pathPattern=".*\\.[aA][mM][rR]" />
+                <data android:pathPattern=".*\\.[mM][pP]4" />
+                <data android:pathPattern=".*\\.3[gG][pP]" />
+                <data android:pathPattern=".*\\.[wW][aA][vV]" />
+                <data android:pathPattern=".*\\.[oO][gG][gG]" />
+                <data android:pathPattern=".*\\.[mM][pP]3" />
+                <data android:pathPattern=".*\\.[wW][eE][bB][mM]" />
+                <data android:pathPattern=".*\\.[pP][nN][gG]" />
+                <data android:pathPattern=".*\\.[jJ][pP][gG]" />
+                <data android:pathPattern=".*\\.[jJ][pP][eE][gG]" />
+                <data android:pathPattern=".*\\.[gG][iI][fF]" />
+                <data android:pathPattern=".*\\.[bB][mM][pP]" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -189,6 +253,32 @@
                 <data android:pathPattern=".*\\.[vV][sS][dD][xX]" />
                 <data android:pathPattern=".*\\.[vV][sS][dD][mM]" />
                 <data android:pathPattern=".*\\.[mM][sS][gG]" />
+                <data android:pathPattern=".*\\.[vV][sS][dD]" />
+                <data android:pathPattern=".*\\.[aA][cC][cC][dD][bB]" />
+                <data android:pathPattern=".*\\.[mM][dD][bB]" />
+                <data android:pathPattern=".*\\.[sS][vV][gG]" />
+                <data android:pathPattern=".*\\.[eE][mM][lL]" />
+                <data android:pathPattern=".*\\.[wW][eE][bB][pP]" />
+                <data android:pathPattern=".*\\.[tT][iI][fF]" />
+                <data android:pathPattern=".*\\.[tT][iI][fF][fF]" />
+                <data android:pathPattern=".*\\.[sS][mM][iI][lL]" />
+                <data android:pathPattern=".*\\.[vV][cC][fF]" />
+                <data android:pathPattern=".*\\.[iI][cC][sS]" />
+                <data android:pathPattern=".*\\.[hH][eE][iI][cC]" />
+                <data android:pathPattern=".*\\.[hH][eE][iI][fF]" />
+                <data android:pathPattern=".*\\.[aA][vV][iI][fF]" />
+                <data android:pathPattern=".*\\.[aA][mM][rR]" />
+                <data android:pathPattern=".*\\.[mM][pP]4" />
+                <data android:pathPattern=".*\\.3[gG][pP]" />
+                <data android:pathPattern=".*\\.[wW][aA][vV]" />
+                <data android:pathPattern=".*\\.[oO][gG][gG]" />
+                <data android:pathPattern=".*\\.[mM][pP]3" />
+                <data android:pathPattern=".*\\.[wW][eE][bB][mM]" />
+                <data android:pathPattern=".*\\.[pP][nN][gG]" />
+                <data android:pathPattern=".*\\.[jJ][pP][gG]" />
+                <data android:pathPattern=".*\\.[jJ][pP][eE][gG]" />
+                <data android:pathPattern=".*\\.[gG][iI][fF]" />
+                <data android:pathPattern=".*\\.[bB][mM][pP]" />
             </intent-filter>
 
             <!-- "Share": any file may be sent here to be checked; a file that is not a document

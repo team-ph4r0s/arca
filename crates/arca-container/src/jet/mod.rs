@@ -458,7 +458,9 @@ impl<'a> Db<'a> {
         let lay: &'static Layout = match version {
             0 => &JET3,
             1..=6 => &JET4,
-            _ => return Err(OpenError::Malformed("an Access version this reader does not know")),
+            _ => {
+                return Err(OpenError::Malformed("an Access version this reader does not know"));
+            }
         };
         let mut head =
             data.get(..lay.page_size).ok_or(OpenError::Malformed("truncated header"))?.to_vec();
@@ -564,7 +566,9 @@ impl<'a> Db<'a> {
         let (Some(&row), Some(page)) = (ptr.first(), page3(ptr, 1)) else {
             return (out, true);
         };
-        let Some((_, map)) = self.row_at(page, usize::from(row)) else { return (out, true) };
+        let Some((_, map)) = self.row_at(page, usize::from(row)) else {
+            return (out, true);
+        };
         let mark = |out: &mut Vec<u32>, base: usize, bits: &[u8]| {
             for (i, byte) in bits.iter().enumerate() {
                 if *byte == 0 {
@@ -592,7 +596,9 @@ impl<'a> Db<'a> {
             Some(1) => {
                 let per_page = (self.lay.page_size - 4) * 8;
                 for k in 0..map.len().saturating_sub(1) / 4 {
-                    let Some(mp) = u32_le(map, 1 + 4 * k) else { break };
+                    let Some(mp) = u32_le(map, 1 + 4 * k) else {
+                        break;
+                    };
                     if mp == 0 {
                         continue;
                     }
@@ -695,7 +701,9 @@ impl<'a> Db<'a> {
         if page_no == CATALOG_PAGE || !columns.iter().any(Column::is_calculated) {
             return;
         }
-        let Some(catalog) = self.table(CATALOG_PAGE) else { return };
+        let Some(catalog) = self.table(CATALOG_PAGE) else {
+            return;
+        };
         let col = |n: &str| catalog.columns.iter().position(|c| c.name == n);
         let (Some(at_id), Some(at_kind), Some(at_prop)) = (col("Id"), col("Type"), col("LvProp"))
         else {
@@ -842,8 +850,12 @@ impl<'a> Db<'a> {
                 Some(Value::Int(v)) => Some(*v),
                 _ => None,
             };
-            let (Some(id), Some(kind)) = (int(at_id), int(at_kind)) else { return true };
-            let Some(Value::Text(name)) = vals.get(at_name) else { return true };
+            let (Some(id), Some(kind)) = (int(at_id), int(at_kind)) else {
+                return true;
+            };
+            let Some(Value::Text(name)) = vals.get(at_name) else {
+                return true;
+            };
             let flags = at_flags.and_then(int).unwrap_or(0);
             out.push(Object {
                 id,
@@ -917,7 +929,9 @@ impl<'a> Db<'a> {
                     stats.stopped = true;
                     break 'pages;
                 }
-                let Some((raw, bytes)) = self.row_in_page(page, i) else { continue };
+                let Some((raw, bytes)) = self.row_in_page(page, i) else {
+                    continue;
+                };
                 if raw & ROW_DELETED != 0 {
                     stats.deleted += 1;
                     continue;
@@ -963,29 +977,43 @@ impl<'a> Db<'a> {
     /// The offsets of the variable-length values of a row: value `i` is `offsets[i]..offsets[i+1]`.
     fn var_offsets(&self, row: &[u8], mask_len: usize) -> Vec<usize> {
         let mut out = Vec::new();
-        let Some(mask_at) = row.len().checked_sub(mask_len) else { return out };
+        let Some(mask_at) = row.len().checked_sub(mask_len) else {
+            return out;
+        };
         if self.lay.jet3 {
             // One byte per offset, with "jump" entries for rows longer than 255 bytes.
-            let Some(end) = row.len().checked_sub(1) else { return out };
-            let Some(count_at) = end.checked_sub(mask_len) else { return out };
+            let Some(end) = row.len().checked_sub(1) else {
+                return out;
+            };
+            let Some(count_at) = end.checked_sub(mask_len) else {
+                return out;
+            };
             let count = usize::from(row.get(count_at).copied().unwrap_or(0));
             let mut jumps = end / 256;
-            let Some(offsets_at) = count_at.checked_sub(jumps + 1) else { return out };
+            let Some(offsets_at) = count_at.checked_sub(jumps + 1) else {
+                return out;
+            };
             if offsets_at.saturating_sub(count) / 256 < jumps {
                 jumps = jumps.saturating_sub(1);
             }
             let mut used = 0usize;
             for i in 0..=count {
                 while used < jumps {
-                    let Some(at) = count_at.checked_sub(used + 1) else { break };
+                    let Some(at) = count_at.checked_sub(used + 1) else {
+                        break;
+                    };
                     if row.get(at).map(|b| usize::from(*b)) == Some(i) {
                         used += 1;
                     } else {
                         break;
                     }
                 }
-                let Some(at) = offsets_at.checked_sub(i) else { return Vec::new() };
-                let Some(b) = row.get(at) else { return Vec::new() };
+                let Some(at) = offsets_at.checked_sub(i) else {
+                    return Vec::new();
+                };
+                let Some(b) = row.get(at) else {
+                    return Vec::new();
+                };
                 out.push(usize::from(*b) + used * 256);
             }
         } else {
@@ -993,8 +1021,12 @@ impl<'a> Db<'a> {
                 return out;
             };
             for i in 0..=usize::from(count).min(4096) {
-                let Some(at) = mask_at.checked_sub(4 + 2 * i) else { return Vec::new() };
-                let Some(v) = u16_le(row, at) else { return Vec::new() };
+                let Some(at) = mask_at.checked_sub(4 + 2 * i) else {
+                    return Vec::new();
+                };
+                let Some(v) = u16_le(row, at) else {
+                    return Vec::new();
+                };
                 out.push(usize::from(v));
             }
         }
@@ -1204,8 +1236,12 @@ impl<'a> Db<'a> {
 /// whose last four bytes are the length of the result (the open-source Jackcess library documents
 /// this as `CalculatedColumnUtil`). A value too short to carry the header is returned as it is.
 fn unwrap_calculated(d: &[u8]) -> &[u8] {
-    let Some(len) = u32_le(d, CALC_LEN_AT) else { return d };
-    let Some(rest) = d.get(CALC_DATA_AT..) else { return d };
+    let Some(len) = u32_le(d, CALC_LEN_AT) else {
+        return d;
+    };
+    let Some(rest) = d.get(CALC_DATA_AT..) else {
+        return d;
+    };
     let len = usize::try_from(len).unwrap_or(usize::MAX);
     rest.get(..len.min(rest.len())).unwrap_or(&[])
 }

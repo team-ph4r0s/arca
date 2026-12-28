@@ -188,25 +188,10 @@ public final class Compat {
         if (Build.VERSION.SDK_INT >= 29) {
             Api29.noContentCapture(w);
         }
-        if (Theme.glass(owner)) {
-            // Liquid Glass: a glass panel for the dialog, blurred behind where the system allows it.
-            float density = owner.getResources().getDisplayMetrics().density;
-            boolean blurred = blurBehind(w, Math.round(24f * density));
-            boolean dark = Theme.dark(owner);
-            int surface = Theme.color(owner, org.arca.viewer.R.color.arca_surface);
-            int brand = Theme.color(owner, org.arca.viewer.R.color.arca_primary);
-            if (blurred) {
-                w.setBackgroundDrawable(Theme.glassPanel(owner, surface, brand, dark, 24f * density, true));
-            } else {
-                // Without a blur the panel is as opaque as can be told from a plain one, so that whatever
-                // shows through stays quiet.
-                android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
-                g.setColor(Theme.withAlpha(surface, 0xF2));
-                g.setCornerRadius(24f * density);
-                w.setBackgroundDrawable(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {
-                    g, Theme.glassPanel(owner, surface, brand, dark, 24f * density, true)}));
-            }
-        }
+        float density = owner.getResources().getDisplayMetrics().density;
+        int surface = Theme.color(owner, org.arca.viewer.R.color.arca_surface);
+        int outline = Theme.color(owner, org.arca.viewer.R.color.arca_outline);
+        w.setBackgroundDrawable(Theme.surfaceDrawable(owner, surface, outline, 18f * density));
     }
 
     /** Keeps the system text classifier (smart selection, link actions) away from untrusted text. */

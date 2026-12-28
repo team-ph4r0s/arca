@@ -1,0 +1,113 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# F-Droid metadata template for Arca (org.arca.viewer).
+# Submission checklist (fill before opening the fdroiddata MR):
+#   1. Replace `commit: v1.0.0` with the exact full 40-char git commit SHA of tag v1.0.0.
+#   2. Confirm versionCode matches the published APK:
+#      - AndroidManifest.xml and app/project.yml specify 1000000.
+#      - .github/workflows/android.yml (package-release) computes
+#        MAJOR*1000000 + MINOR*1000 + PATCH (= 1000000 for v1.0.0) when building from a tag.
+#      Update versionCode / CurrentVersionCode here to match the released APK before submitting.
+#   3. Decide signing mode with maintainers:
+#      - Default F-Droid signing: keep ARCA_THROWAWAY_KEY=1 in `build:` and keep Binaries /
+#        AllowedAPKSigningKeys commented out.
+#      - Reproducible upstream signing: uncomment Binaries and AllowedAPKSigningKeys below so
+#        F-Droid compares the unsigned aligned build against GitHub Releases and distributes the
+#        APK signed with the official key.
+#   4. Review `gradle: no`: F-Droid's current fdroidserver normally omits `gradle:` when building
+#      via custom `build:` steps; adjust if `fdroid lint` flags the field.
+
+Categories:
+  - Reading
+  - Security
+License: AGPL-3.0-only
+AuthorName: Pharos
+SourceCode: https://github.com/team-ph4r0s/arca
+IssueTracker: https://github.com/team-ph4r0s/arca/issues
+Changelog: https://github.com/team-ph4r0s/arca/releases
+# AntiFeatures omitted intentionally: none apply (no network, no ads, no tracking, no non-free deps).
+
+AutoName: Arca
+Summary: Offline document viewer with Wasm sandbox and threat inspection
+Description: |-
+  Arca opens Office, OpenDocument, PDF, RTF, Outlook, Visio, Access, and image
+  files offline by inspecting them inside a disposable WebAssembly sandbox with
+  zero imports. The parsers and core are written in memory-safe Rust with no
+  C/C++ dependencies. The Android app is pure Java with zero Gradle, zero
+  AndroidX, zero third-party Java dependencies, and zero requested permissions
+  (no INTERNET permission).
+
+  Key properties:
+  - Threat inspection report before viewing (macros, DDE, external links, trackers, metadata, polyglots)
+  - Read-only document preview and sanitized copy export (OOXML, ODF, PDF, PNG)
+  - Per-document isolated Android process (isolatedProcess) plus Wasm sandbox
+  - Zero telemetry and no network access; local aggregate counters are on by default and wiped immediately when disabled or reset
+
+  Additional terms under AGPLv3 section 7(b) require keeping upstream author
+  attribution and support link visible in the About screen (see
+  LICENSE_ADDITIONAL_TERMS.md in the repository).
+
+RepoType: git
+Repo: https://github.com/team-ph4r0s/arca.git
+
+# Uncomment for reproducible verification against official GitHub Releases APK:
+# Binaries: https://github.com/team-ph4r0s/arca/releases/download/v%v/arca-%v.apk
+# AllowedAPKSigningKeys: 3b3b819dea6a02ffdea05ac7ce53df9b2bdf004dac3082c048557383cfaf737e
+
+Builds:
+  - versionName: '1.0.0'
+    versionCode: 1000000
+    # Replace with full 40-char commit hash after creating annotated tag v1.0.0:
+    commit: v1.0.0
+    subdir: .
+    output: dist/arca-1.0.0.apk
+    gradle: no
+    srclibs: []
+    rm:
+      - tests/malware-test
+    # Pinned toolchain required by rust-toolchain.toml and .github/workflows/android.yml:
+    #   Rust:        1.97.0 (profile minimal)
+    #   Rust targets: wasm32-unknown-unknown, aarch64-linux-android,
+    #                 armv7-linux-androideabi, x86_64-linux-android
+    #   Android SDK: platforms;android-36, build-tools;36.0.0
+    #   Android NDK: 27.3.13750724 (linker only; zero C/C++ compiled)
+    #   JDK:         17+ (javac targets -source 8 -target 8)
+    #   CLI tools:   zip, unzip, sha256sum
+    sudo:
+      - apt-get update
+      - apt-get install -y --no-install-recommends curl ca-certificates zip unzip coreutils openjdk-17-jdk-headless
+      - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.97.0 --profile minimal
+      - . /root/.cargo/env && rustup target add wasm32-unknown-unknown aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+    prebuild:
+      # Fetch all pinned Rust dependencies from Cargo.lock before offline build step.
+      - . /root/.cargo/env && cargo fetch --locked
+    build:
+      # Reproducibility environment matching tools/guest-env.sh, tools/android/build-native.sh,
+      # and tools/android/build-apk.sh (unsigned aligned package hash written to
+      # dist/arca-1.0.0.unsigned.sha256; compare with tools/android/check-reproducible-apk.sh).
+      - export PATH="/root/.cargo/bin:$PATH"
+      - export SOURCE_DATE_EPOCH=1700000000 TZ=UTC LC_ALL=C
+      - export ANDROID_HOME="$$SDK$$"
+      - export ARCA_NDK="$$NDK$$"
+      - export ARCA_BUILD_TOOLS="36.0.0"
+      - export ARCA_ABIS="arm64-v8a armeabi-v7a x86_64"
+      - export ARCA_CARGO_FLAGS="--offline"
+      - export ARCA_RELEASE="1"
+      - export ARCA_VERSION_NAME="$$VERSION$$"
+      - export ARCA_VERSION_CODE="$$VERCODE$$"
+      - export ARCA_NATIVE_DIR="$PWD/native"
+      - export ARCA_OUT="$PWD/dist"
+      - bash tools/build-guest.sh
+      - export ARCA_GUEST_WASM="$PWD/target/wasm32-unknown-unknown/guest/arca_guest_xray.wasm"
+      - bash tools/android/build-native.sh
+      # F-Droid signs the output APK itself, so build-apk.sh uses a throwaway key here.
+      # For reproducible upstream verification, compare dist/arca-1.0.0.unsigned.sha256 against
+      # the official release or run tools/android/check-reproducible-apk.sh.
+      - ARCA_THROWAWAY_KEY=1 bash tools/android/build-apk.sh
+    # Pin exact NDK version in fdroidserver recipe (27.3.13750724 = r27d; linker only, no C/C++ built).
+    ndk: r27d
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+UpdateCheckData: ''
+CurrentVersion: '1.0.0'
+CurrentVersionCode: 1000000
